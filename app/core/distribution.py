@@ -34,11 +34,22 @@ MODE_LABELS = {
 TIE_LARGEST_REMAINDER = "largest_remainder"
 TIE_LARGEST_CLAIM = "largest_claim"
 TIE_SEQUENCE = "sequence"
+TIE_ROUND_HALF_UP = "round_half_up"
 
 TIE_LABELS = {
     TIE_LARGEST_REMAINDER: "最大余额法（按小数余额）",
     TIE_LARGEST_CLAIM: "最大债权法（按债权额）",
     TIE_SEQUENCE: "按案件顺序",
+    TIE_ROUND_HALF_UP: "逐笔四舍五入（差额最后调整）",
+}
+
+# 普通债权按比例分配时的计算基数
+BASIS_PRINCIPAL = "principal"
+BASIS_TOTAL = "total"
+
+BASIS_LABELS = {
+    BASIS_PRINCIPAL: "按尚未清偿本金",
+    BASIS_TOTAL: "按剩余债权总额（本金+利息+费用）",
 }
 
 # 普通债权的默认顺位
@@ -49,31 +60,49 @@ ORDINARY_RANK = 100
 class DistributionRequest:
     amount: Decimal                       # 本次到位可分配款项总额
     execution_fee: Decimal = ZERO         # 执行费用（先扣除）
+    court_costs: Decimal = ZERO           # 诉讼费/案件受理费（先扣除）
     mode: str = MODE_PROPORTIONAL
+    basis: str = BASIS_PRINCIPAL          # 比例分配的基数口径
     settle_priority_first: bool = True    # 是否先清偿优先债权
     tie_break: str = TIE_LARGEST_REMAINDER
     custom_weights: dict[str, Decimal] = field(default_factory=dict)
     custom_is_percentage: bool = True
     rank_map: dict[str, int] = field(default_factory=dict)
     enforcement_date: date | None = None  # 分配基准日（仅记录）
+    fee_case_no: str = ""                 # 上述费用所属案件（文书表述用）
+    fee_offsets_claim: bool = False       # 费用是否冲抵该案债权的"费用"项，避免重复受偿
     note: str = ""
 
     def __post_init__(self) -> None:
         self.amount = D(self.amount)
         self.execution_fee = D(self.execution_fee)
+        self.court_costs = D(self.court_costs)
         if self.amount < 0:
             raise ValueError("到位款项不能为负数")
         if self.execution_fee < 0:
             raise ValueError("执行费用不能为负数")
+        if self.court_costs < 0:
+            raise ValueError("诉讼费不能为负数")
         if self.mode not in MODE_LABELS:
             raise ValueError(f"未知的分配方式：{self.mode}")
+        if self.basis not in BASIS_LABELS:
+            raise ValueError(f"未知的分配基数：{self.basis}")
+
+    @property
+    def fee_total(self) -> Decimal:
+        """优先扣除的费用合计（执行费 + 诉讼费）。"""
+        return q2(self.execution_fee + self.court_costs)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "amount": str(self.amount),
             "execution_fee": str(self.execution_fee),
+            "court_costs": str(self.court_costs),
+            "fee_total": str(self.fee_total),
             "mode": self.mode,
             "mode_label": MODE_LABELS.get(self.mode, self.mode),
+            "basis": self.basis,
+            "basis_label": BASIS_LABELS.get(self.basis, self.basis),
             "settle_priority_first": self.settle_priority_first,
             "tie_break": self.tie_break,
             "tie_break_label": TIE_LABELS.get(self.tie_break, self.tie_break),
@@ -81,6 +110,8 @@ class DistributionRequest:
             "custom_is_percentage": self.custom_is_percentage,
             "rank_map": dict(self.rank_map),
             "enforcement_date": self.enforcement_date.isoformat() if self.enforcement_date else None,
+            "fee_case_no": self.fee_case_no,
+            "fee_offsets_claim": self.fee_offsets_claim,
             "note": self.note,
         }
 
@@ -97,6 +128,10 @@ class AllocationLine:
     priority_amount: Decimal
     ordinary_amount: Decimal
     measure_date: date | None
+    principal_before: Decimal = ZERO      # 尚未清偿本金
+    costs_before: Decimal = ZERO          # 尚未清偿费用（诉讼费等）
+    fee_offset: Decimal = ZERO            # 已由优先扣除费用冲抵的金额
+    basis_weight: Decimal = ZERO          # 参与比例分配的基数
 
     @property
     def total(self) -> Decimal:
@@ -104,7 +139,7 @@ class AllocationLine:
 
     @property
     def remaining_after(self) -> Decimal:
-        return q2(self.remaining_before - self.total)
+        return q2(self.remaining_before - self.fee_offset - self.total)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -114,6 +149,10 @@ class AllocationLine:
             "priority_type": self.priority_type,
             "priority_rank": self.priority_rank,
             "remaining_before": str(self.remaining_before),
+            "principal_before": str(self.principal_before),
+            "costs_before": str(self.costs_before),
+            "fee_offset": str(self.fee_offset),
+            "basis_weight": str(self.basis_weight),
             "priority_cap": str(self.priority_cap),
             "priority_amount": str(self.priority_amount),
             "ordinary_amount": str(self.ordinary_amount),
@@ -151,10 +190,26 @@ class DistributionResult:
     tiers: list[TierResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     trace: list[str] = field(default_factory=list)
+    basis_total: Decimal = ZERO           # 参与比例分配的基数合计
+    ordinary_pool: Decimal = ZERO         # 进入普通债权分配的款项
 
     @property
     def execution_fee_overflow(self) -> bool:
-        return self.request.execution_fee > self.request.amount
+        return self.request.fee_total > self.request.amount
+
+    @property
+    def settle_ratio(self) -> Decimal | None:
+        """清偿率 = 本次实际分配合计 ÷ 分配基数合计。"""
+        if self.basis_total <= ZERO:
+            return None
+        return (self.allocated_total / self.basis_total).quantize(Decimal("0.000001"))
+
+    @property
+    def settle_ratio_percent(self) -> str:
+        ratio = self.settle_ratio
+        if ratio is None:
+            return ""
+        return f"{(ratio * 100).quantize(Decimal('0.01'))}%"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -162,6 +217,10 @@ class DistributionResult:
             "distributable": str(self.distributable),
             "allocated_total": str(self.allocated_total),
             "unallocated": str(self.unallocated),
+            "basis_total": str(self.basis_total),
+            "ordinary_pool": str(self.ordinary_pool),
+            "settle_ratio": str(self.settle_ratio) if self.settle_ratio is not None else "",
+            "settle_ratio_percent": self.settle_ratio_percent,
             "lines": [l.to_dict() for l in self.lines],
             "tiers": [t.to_dict() for t in self.tiers],
             "warnings": list(self.warnings),
@@ -169,13 +228,18 @@ class DistributionResult:
         }
 
 
-def _proportional_split(pool: Decimal, weights: list[Decimal]) -> list[Decimal]:
+def _proportional_split(
+    pool: Decimal,
+    weights: list[Decimal],
+    caps: list[Decimal] | None = None,
+) -> list[Decimal]:
     """按权重把 pool 拆分为分，且各份之和严格等于 pool。"""
+    caps = list(caps) if caps is not None else list(weights)
     total_weight = sum(weights, ZERO)
     if total_weight <= ZERO or pool <= ZERO:
         return [ZERO for _ in weights]
     raw = [pool * w / total_weight for w in weights]
-    base = [q2_down(r) for r in raw]
+    base = [min(q2_down(r), c) for r, c in zip(raw, caps)]
     remainder = q2(pool - sum(base, ZERO))
     if remainder <= ZERO:
         return base
@@ -185,49 +249,83 @@ def _proportional_split(pool: Decimal, weights: list[Decimal]) -> list[Decimal]:
     )
     steps = int(remainder / CENT)
     for k in range(steps):
-        idx = order[k % len(order)]
-        if base[idx] + CENT <= weights[idx]:
-            base[idx] += CENT
-        else:
-            # 超出该债权余额时顺延到下一个可加的
-            for j in order:
-                if base[j] + CENT <= weights[j]:
-                    base[j] += CENT
-                    break
+        shift = k % len(order)
+        for j in order[shift:] + order[:shift]:
+            if base[j] + CENT <= caps[j]:
+                base[j] += CENT
+                break
     return base
 
 
-def _apply_tie_break(pool: Decimal, weights: list[Decimal], mode: str) -> list[Decimal]:
+def _round_half_up_split(
+    pool: Decimal,
+    weights: list[Decimal],
+    caps: list[Decimal] | None = None,
+) -> list[Decimal]:
+    """逐笔四舍五入，再用差额调整最大的一笔，使合计与可分配额严格相等。
+
+    这是实务文书最常见的口径：每笔按清偿率乘本金后四舍五入到分，
+    若因此产生分差，由金额最大的一笔吸收，保证"明细之和 = 合计"。
+    """
+    caps = list(caps) if caps is not None else list(weights)
+    total_weight = sum(weights, ZERO)
+    if total_weight <= ZERO or pool <= ZERO:
+        return [ZERO for _ in weights]
+    raw = [pool * w / total_weight for w in weights]
+    base = [min(q2(r), c) for r, c in zip(raw, caps)]
+    diff = q2(pool - sum(base, ZERO))
+    if diff != ZERO:
+        for i in sorted(range(len(weights)), key=lambda i: (-weights[i], i)):
+            if diff == ZERO:
+                break
+            target = base[i] + diff
+            target = ZERO if target < ZERO else (caps[i] if target > caps[i] else target)
+            diff = q2(diff - (target - base[i]))
+            base[i] = target
+    return base
+
+
+def _apply_tie_break(
+    pool: Decimal,
+    weights: list[Decimal],
+    mode: str,
+    caps: list[Decimal] | None = None,
+) -> list[Decimal]:
+    caps = list(caps) if caps is not None else list(weights)
+    if mode == TIE_ROUND_HALF_UP:
+        return _round_half_up_split(pool, weights, caps)
     if mode == TIE_LARGEST_CLAIM:
         total_weight = sum(weights, ZERO)
         if total_weight <= ZERO or pool <= ZERO:
             return [ZERO for _ in weights]
         raw = [pool * w / total_weight for w in weights]
-        base = [q2_down(r) for r in raw]
+        base = [min(q2_down(r), c) for r, c in zip(raw, caps)]
         remainder = q2(pool - sum(base, ZERO))
         order = sorted(range(len(weights)), key=lambda i: (-weights[i], i))
         steps = int(remainder / CENT)
         for k in range(steps):
-            idx = order[k % len(order)]
-            if base[idx] + CENT <= weights[idx]:
-                base[idx] += CENT
+            shift = k % len(order)
+            for j in order[shift:] + order[:shift]:
+                if base[j] + CENT <= caps[j]:
+                    base[j] += CENT
+                    break
         return base
     if mode == TIE_SEQUENCE:
         total_weight = sum(weights, ZERO)
         if total_weight <= ZERO or pool <= ZERO:
             return [ZERO for _ in weights]
         raw = [pool * w / total_weight for w in weights]
-        base = [q2_down(r) for r in raw]
+        base = [min(q2_down(r), c) for r, c in zip(raw, caps)]
         remainder = q2(pool - sum(base, ZERO))
         steps = int(remainder / CENT)
         idx = 0
         while steps > 0 and idx < len(base):
-            if base[idx] + CENT <= weights[idx]:
+            if base[idx] + CENT <= caps[idx]:
                 base[idx] += CENT
                 steps -= 1
             idx += 1
         return base
-    return _proportional_split(pool, weights)
+    return _proportional_split(pool, weights, caps)
 
 
 def distribute(
@@ -241,23 +339,47 @@ def distribute(
     warnings: list[str] = []
     trace: list[str] = []
 
-    distributable = q2(request.amount - request.execution_fee)
+    fee_total = request.fee_total
+    distributable = q2(request.amount - fee_total)
     if distributable < ZERO:
-        warnings.append("执行费用高于到位款项，可分配金额为 0，请核实执行费用。")
+        warnings.append("优先扣除的执行费、诉讼费高于到位款项，可分配金额为 0，请核实费用。")
         distributable = ZERO
-    trace.append(f"到位款项 {q2(request.amount)} 元，扣减执行费用 {q2(request.execution_fee)} 元，可分配金额 {distributable} 元。")
+    trace.append(
+        f"到位款项 {q2(request.amount)} 元，优先扣除执行费 {q2(request.execution_fee)} 元、"
+        f"诉讼费 {q2(request.court_costs)} 元（合计 {fee_total} 元），可分配金额 {distributable} 元。"
+    )
+
+    # 费用冲抵：只冲抵该案债权的"费用"项，不冲抵本金，避免同一笔费用重复受偿
+    offsets: dict[str, Decimal] = {}
+    if request.fee_offsets_claim and fee_total > ZERO and request.fee_case_no:
+        same_case = [r for r in results if r.case_no == request.fee_case_no]
+        if len(same_case) == 1:
+            offsets[same_case[0].claim_id] = min(fee_total, q2(same_case[0].outstanding_costs))
+            trace.append(f"优先收取的费用 {fee_total} 元冲抵 {request.fee_case_no} 债权中的费用项。")
+        elif len(same_case) > 1:
+            warnings.append("费用所属案件存在多笔债权，费用冲抵需人工指定到具体债权，本次未冲抵。")
 
     lines: list[AllocationLine] = []
     for r in results:
         remaining = q2(r.total_outstanding)
+        principal_before = q2(r.outstanding_principal)
+        costs_before = q2(r.outstanding_costs)
+        fee_offset = q2(offsets.get(r.claim_id, ZERO))
+        capacity = q2(remaining - fee_offset)
         rank = rank_of(r.priority_type) if r.is_priority else ORDINARY_RANK
         if r.is_priority and r.secured_amount is not None:
-            cap = min(q2(r.secured_amount), remaining)
+            cap = min(q2(r.secured_amount), capacity)
         elif r.is_priority:
-            cap = remaining
+            cap = capacity
             warnings.append(f"{r.creditor}（{r.case_no}）标注了优先权但未填写优先受偿限额，已按全部剩余债权作为优先限额，请人工确认。")
         else:
             cap = ZERO
+        if request.basis == BASIS_PRINCIPAL:
+            # 费用冲抵优先冲减费用项，超出部分再冲减本金
+            weight = q2(principal_before - max(ZERO, fee_offset - costs_before))
+        else:
+            weight = capacity
+        weight = weight if weight > ZERO else ZERO
         lines.append(
             AllocationLine(
                 claim_id=r.claim_id,
@@ -270,10 +392,13 @@ def distribute(
                 priority_amount=ZERO,
                 ordinary_amount=ZERO,
                 measure_date=r.measure_date,
+                principal_before=principal_before,
+                costs_before=costs_before,
+                fee_offset=fee_offset,
+                basis_weight=weight,
             )
         )
 
-    by_id = {l.claim_id: l for l in lines}
     pool = distributable
     tiers: list[TierResult] = []
 
@@ -291,7 +416,7 @@ def distribute(
             if pool >= total_need:
                 pay = needs
             else:
-                pay = _apply_tie_break(pool, needs, request.tie_break)
+                pay = _apply_tie_break(pool, needs, request.tie_break, needs)
             for l, amount in zip(group, pay):
                 l.priority_amount = amount
                 pool = q2(pool - amount)
@@ -310,10 +435,15 @@ def distribute(
             )
 
     # ---------- 第二段：普通债权 ----------
+    ordinary_pool = pool
     ordinary_lines = [
-        l for l in lines if q2(l.remaining_before - l.priority_amount) > ZERO
+        l for l in lines if q2(l.remaining_before - l.fee_offset - l.priority_amount) > ZERO
     ]
-    ordinary_weights = [q2(l.remaining_before - l.priority_amount) for l in ordinary_lines]
+    capacities = [
+        q2(l.remaining_before - l.fee_offset - l.priority_amount) for l in ordinary_lines
+    ]
+    ordinary_weights = [min(l.basis_weight, cap) for l, cap in zip(ordinary_lines, capacities)]
+    basis_total = sum((l.basis_weight for l in lines), ZERO)
 
     if pool > ZERO and ordinary_lines:
         if request.mode == MODE_SEQUENTIAL:
@@ -329,25 +459,25 @@ def distribute(
             for i in order:
                 if pool <= ZERO:
                     break
-                need = ordinary_weights[i]
+                need = capacities[i]
                 pay = need if need <= pool else pool
                 ordinary_lines[i].ordinary_amount = q2(pay)
                 pool = q2(pool - pay)
             trace.append("普通债权按执行措施先后顺序依次受偿。")
         elif request.mode == MODE_CUSTOM:
             weights: list[Decimal] = []
-            for l, w_remaining in zip(ordinary_lines, ordinary_weights):
+            for l, cap in zip(ordinary_lines, capacities):
                 w = D(request.custom_weights.get(l.claim_id, "0"))
                 if request.custom_is_percentage:
-                    weights.append(q2(w_remaining * w / Decimal("100")))
+                    weights.append(q2(cap * w / Decimal("100")))
                 else:
-                    weights.append(q2(min(w, w_remaining)))
+                    weights.append(q2(min(w, cap)))
             if sum(weights, ZERO) <= ZERO:
                 warnings.append("自定义分配权重全部为 0，普通债权未分配，请检查。")
             else:
                 total_w = sum(weights, ZERO)
-                cap = pool if pool < total_w else total_w
-                pay = _apply_tie_break(cap, weights, request.tie_break)
+                allocate = pool if pool < total_w else total_w
+                pay = _apply_tie_break(allocate, weights, request.tie_break, capacities)
                 for l, amount in zip(ordinary_lines, pay):
                     l.ordinary_amount = amount
                     pool = q2(pool - amount)
@@ -355,13 +485,20 @@ def distribute(
                     warnings.append("自定义分配金额合计小于可分配金额，存在未分配余额。")
                 trace.append("普通债权按自定义比例/金额分配。")
         else:
-            total_need = sum(ordinary_weights, ZERO)
-            cap = pool if pool < total_need else total_need
-            pay = _apply_tie_break(cap, ordinary_weights, request.tie_break)
-            for l, amount in zip(ordinary_lines, pay):
-                l.ordinary_amount = amount
-                pool = q2(pool - amount)
-            trace.append("普通债权按债权额比例分配，尾差按所选规则补足。")
+            total_w = sum(ordinary_weights, ZERO)
+            if total_w <= ZERO:
+                warnings.append("参与分配的债权基数为 0，普通债权未分配，请检查各案未清偿本金。")
+            else:
+                allocate = pool if pool < total_w else total_w
+                pay = _apply_tie_break(allocate, ordinary_weights, request.tie_break, capacities)
+                for l, amount in zip(ordinary_lines, pay):
+                    l.ordinary_amount = amount
+                    pool = q2(pool - amount)
+                trace.append(
+                    f"普通债权{BASIS_LABELS[request.basis]}占比分配，"
+                    f"基数合计 {total_w} 元，清偿率 "
+                    f"{(allocate / total_w * 100).quantize(Decimal('0.01'))}%，尾差按所选规则补足。"
+                )
 
     allocated_total = q2(sum((l.total for l in lines), ZERO))
     unallocated = q2(distributable - allocated_total)
@@ -374,7 +511,7 @@ def distribute(
             warnings.append("存在未填写执行措施日期的债权，已排在最后受偿，请核实。")
 
     for l in lines:
-        if l.total > l.remaining_before:
+        if l.total > q2(l.remaining_before - l.fee_offset):
             warnings.append(f"{l.creditor} 分配的金额超过其剩余债权，请核查。")
 
     return DistributionResult(
@@ -386,4 +523,6 @@ def distribute(
         tiers=tiers,
         warnings=warnings,
         trace=trace,
+        basis_total=basis_total,
+        ordinary_pool=q2(ordinary_pool),
     )

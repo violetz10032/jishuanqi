@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.distribution import (
+    BASIS_PRINCIPAL,
     MODE_PROPORTIONAL,
     TIE_LARGEST_REMAINDER,
     DistributionRequest,
@@ -148,6 +149,9 @@ class MobileController:
         mode: str = MODE_PROPORTIONAL,
         priority_first: bool = True,
         tie_break: str = TIE_LARGEST_REMAINDER,
+        court_costs: Decimal | str = "0",
+        basis: str = BASIS_PRINCIPAL,
+        fee_case_no: str = "",
     ):
         if self.workflow is None:
             self.last_error = "请先执行核算"
@@ -155,6 +159,9 @@ class MobileController:
         request = DistributionRequest(
             amount=D(amount),
             execution_fee=D(execution_fee),
+            court_costs=D(court_costs),
+            basis=basis,
+            fee_case_no=fee_case_no,
             mode=mode,
             settle_priority_first=priority_first,
             tie_break=tie_break,

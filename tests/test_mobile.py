@@ -169,7 +169,7 @@ def test_docx_lite_fallback_produces_valid_docx(session, tmp_path):
         xml = zf.read("word/document.xml").decode("utf-8")
     assert "word/document.xml" in names
     assert "[Content_Types].xml" in names
-    assert "执行款分配方案" in xml
-    assert "债权核算结果" in xml
-    assert "分配方案" in xml
+    assert "执行财产分配方案" in xml
+    assert "分配明细表" in xml
+    assert "分配法律依据" in xml
     assert c.workflow.snapshot["payload_hash"] in xml

@@ -72,7 +72,12 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         ("引擎版本", snapshot.get("engine_version", "")),
         ("规则版本", snapshot.get("rules_version", "")),
         ("程序版本", snapshot.get("app_version", "")),
+        ("到位款项", _num((snapshot.get("distribution") or {}).get("request", {}).get("amount", "0"))),
+        ("执行费（先扣除）", _num((snapshot.get("fee_summary") or {}).get("execution_fee", "0"))),
+        ("诉讼费（先扣除）", _num((snapshot.get("fee_summary") or {}).get("court_costs", "0"))),
         ("可分配金额", _num(snapshot.get("distributable", "0"))),
+        ("分配基数合计", _num(snapshot.get("basis_total", "0"))),
+        ("清偿率", snapshot.get("settle_ratio", "")),
         ("债权余额合计", _num(snapshot.get("total_outstanding", "0"))),
         ("快照指纹", snapshot.get("payload_hash", "")),
     ]
@@ -141,17 +146,23 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     # ---- 分配结果 ----
     dist = snapshot.get("distribution")
     if dist:
-        headers = ["案号", "债权人", "顺位", "优先债权分配", "普通债权分配",
-                   "本次分配合计", "分配前剩余", "分配后剩余"]
+        from .plan_content import detail_rows
+
+        headers = [
+            "序号", "案号", "申请执行人", "被执行人",
+            "尚未清偿本金（元）", "诉讼费（元）", "执行费（元）", "分配金额（元）",
+        ]
         rows = []
-        for line in dist.get("lines", []):
+        for row in detail_rows(snapshot):
             rows.append([
-                line["case_no"], line["creditor"], int(line["priority_rank"]),
-                _num(line["priority_amount"]), _num(line["ordinary_amount"]),
-                _num(line["total"]), _num(line["remaining_before"]), _num(line["remaining_after"]),
+                row["no"], row["case_no"], row["creditor"], row["debtor"],
+                _num(row["principal"]),
+                _num(row["court_costs"]) if row["court_costs"] else None,
+                _num(row["execution_fee"]) if row["execution_fee"] else None,
+                _num(row["amount"]),
             ])
-        rows.append(["合计", "", "", "", "", _num(dist["allocated_total"]), "", ""])
-        ws = _sheet(wb, "分配结果", headers, [18, 16, 8, 16, 16, 16, 16, 16], rows)
+        rows.append(["合计", "", "", "", None, None, None, _num(dist["allocated_total"])])
+        ws = _sheet(wb, "分配结果", headers, [8, 22, 18, 22, 18, 14, 14, 16], rows)
         last = ws.max_row
         for c in range(1, 9):
             ws.cell(row=last, column=c).font = Font(name="微软雅黑", size=10, bold=True)
@@ -162,9 +173,15 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         req = dist.get("request", {})
         detail = [
             ("分配方式", req.get("mode_label", "")),
+            ("分配基数", req.get("basis_label", "")),
             ("到位款项", _num(req.get("amount", "0"))),
-            ("执行费用", _num(req.get("execution_fee", "0"))),
+            ("执行费（先扣除）", _num(req.get("execution_fee", "0"))),
+            ("诉讼费（先扣除）", _num(req.get("court_costs", "0"))),
+            ("费用合计", _num(req.get("fee_total", "0"))),
+            ("费用所属案件", req.get("fee_case_no", "")),
             ("可分配金额", _num(dist.get("distributable", "0"))),
+            ("分配基数合计", _num(dist.get("basis_total", "0"))),
+            ("清偿率", dist.get("settle_ratio_percent", "")),
             ("已分配金额", _num(dist.get("allocated_total", "0"))),
             ("未分配余额", _num(dist.get("unallocated", "0"))),
             ("尾差规则", req.get("tie_break_label", req.get("tie_break", ""))),

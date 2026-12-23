@@ -69,6 +69,19 @@ def build_snapshot(
         "totals": {k: str(v) for k, v in totals.items()},
         "distributable": str(distribution.distributable) if distribution is not None else "",
         "total_outstanding": str(totals["total_outstanding"]),
+        "fee_summary": (
+            {
+                "execution_fee": str(distribution.request.execution_fee),
+                "court_costs": str(distribution.request.court_costs),
+                "fee_total": str(distribution.request.fee_total),
+                "fee_case_no": distribution.request.fee_case_no,
+            }
+            if distribution is not None
+            else None
+        ),
+        "settle_ratio": distribution.settle_ratio_percent if distribution is not None else "",
+        "settle_ratio_raw": str(distribution.settle_ratio) if distribution is not None and distribution.settle_ratio is not None else "",
+        "basis_total": str(distribution.basis_total) if distribution is not None else "",
         "meta": meta,
     }
     body["payload_hash"] = compute_payload_hash(body)

@@ -183,8 +183,16 @@ def run_review(
             report.add(
                 "FEE_OVER_AMOUNT",
                 LEVEL_ERROR,
-                "执行费用高于到位款项",
-                f"到位 {distribution.request.amount}，执行费用 {distribution.request.execution_fee}",
+                "优先扣除费用高于到位款项",
+                f"到位 {distribution.request.amount}，执行费 {distribution.request.execution_fee}，"
+                f"诉讼费 {distribution.request.court_costs}",
+            )
+        if distribution.basis_total <= ZERO and distribution.allocated_total > ZERO:
+            report.add(
+                "BASIS_ZERO",
+                LEVEL_ERROR,
+                "分配基数为 0 却发生分配",
+                f"分配基数合计为 0，本次分配 {distribution.allocated_total} 元，请核查基数口径。",
             )
         if distribution.allocated_total > distribution.distributable:
             report.add(
@@ -212,12 +220,12 @@ def run_review(
                     f"{r.case_no} / {r.creditor}",
                 )
         for line in distribution.lines:
-            if line.total > line.remaining_before:
+            if line.total > line.remaining_before - line.fee_offset:
                 report.add(
                     "ALLOC_EXCEEDS_CLAIM",
                     LEVEL_ERROR,
                     "分配金额超过该债权剩余额",
-                    f"分配 {line.total}，剩余 {line.remaining_before}",
+                    f"分配 {line.total}，剩余 {line.remaining_before - line.fee_offset}",
                     f"{line.case_no} / {line.creditor}",
                 )
             if line.remaining_after < ZERO:

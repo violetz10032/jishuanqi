@@ -74,3 +74,28 @@ def expiry_deadline(effective_date: date, perform_days: int) -> date:
     如法院另有说明应在界面上直接录入届满日）。
     """
     return effective_date + timedelta(days=max(perform_days, 0))
+
+
+_CN_DIGITS = "〇一二三四五六七八九"
+
+
+def cn_date(value: date | None) -> str:
+    """把日期转为公文落款的中文表述，如 2026-11-30 → 二〇二六年十一月三十日。"""
+    if value is None:
+        return ""
+    year = "".join(_CN_DIGITS[int(ch)] for ch in str(value.year))
+    return f"{year}年{cn_month_day(value.month, value.day)}"
+
+
+def cn_month_day(month: int, day: int) -> str:
+    return f"{_cn_number(month)}月{_cn_number(day)}日"
+
+
+def _cn_number(value: int) -> str:
+    """1 → 一，10 → 十，15 → 十五，20 → 二十，30 → 三十。"""
+    if value <= 10:
+        return "十" if value == 10 else _CN_DIGITS[value]
+    if value < 20:
+        return "十" + _CN_DIGITS[value - 10]
+    tens, ones = divmod(value, 10)
+    return _CN_DIGITS[tens] + "十" + (_CN_DIGITS[ones] if ones else "")

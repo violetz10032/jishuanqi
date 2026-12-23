@@ -562,6 +562,21 @@ KV = """
                         size_hint_y: None
                         height: dp(44)
                         spacing: dp(6)
+                        TextInput:
+                            id: dist_costs
+                            font_name: app.font_name
+                            multiline: False
+                            hint_text: "诉讼费"
+                            text: "0"
+                        Spinner:
+                            id: dist_basis
+                            font_name: app.font_name
+                            text: "按尚未清偿本金"
+                            values: ("按尚未清偿本金", "按剩余债权总额")
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(44)
+                        spacing: dp(6)
                         Spinner:
                             id: mode
                             font_name: app.font_name
@@ -1048,12 +1063,15 @@ class ExecFundApp(App):
             s.ids.dist_msg.text = "请先执行核算"
             return
         mode = "sequential" if "顺序" in s.ids.mode.text else "proportional"
+        basis = "principal" if "本金" in s.ids.dist_basis.text else "total"
         try:
             dist = self.controller.distribute(
                 s.ids.amount.text or "0",
                 s.ids.dist_fee.text or "0",
                 mode=mode,
                 priority_first=s.ids.priority_first.active,
+                court_costs=s.ids.dist_costs.text or "0",
+                basis=basis,
             )
         except Exception as exc:
             s.ids.dist_msg.text = str(exc)
@@ -1065,7 +1083,8 @@ class ExecFundApp(App):
             return
         passed = self.controller.review_passed()
         s.ids.dist_msg.text = (
-            f"可分配 {fmt(dist.distributable)}，已分 {fmt(dist.allocated_total)}，"
+            f"可分配 {fmt(dist.distributable)}，基数 {fmt(dist.basis_total)}，"
+            f"清偿率 {dist.settle_ratio_percent or '—'}；已分 {fmt(dist.allocated_total)}，"
             f"未分配 {fmt(dist.unallocated)}；复核{'通过' if passed else '存在错误'}"
         )
         for row in self.controller.distribution_rows():

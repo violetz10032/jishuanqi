@@ -88,7 +88,7 @@ def test_three_exports_share_snapshot(tmp_path):
     doc = Document(str(paths["word"]))
     text = "\n".join(p.text for p in doc.paragraphs)
     assert wf.snapshot["snapshot_id"] in text
-    assert "执行款分配方案" in text
+    assert "执行财产分配方案" in text
 
     # Excel 中应出现同一快照编号
     wb = load_workbook(str(paths["excel"]))

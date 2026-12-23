@@ -17,7 +17,6 @@ from .core.settlement import EngineParams, compute_cases
 from .export.excel_export import export_excel
 from .export.pdf_export import export_pdf
 from .export.snapshot import build_snapshot
-from .export.word_export import export_word
 from .rules.engine import RuleSet, build_facts
 
 BUCKET_LABELS = {
@@ -127,12 +126,27 @@ def write_reports(
     *,
     debtor: str = "",
     prefix: str = "",
+    court: str = "",
 ) -> dict[str, Path]:
+    """按同一份快照生成 Word（方案+笔录）、Excel、PDF。"""
+    from .export.docx_lite import build_docx
+    from .export.word_export import DOCX_AVAILABLE, export_minutes, export_word
+
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     base = prefix or snapshot.get("snapshot_id", "snapshot")
+    court = court or (snapshot.get("meta") or {}).get("court", "")
+    word_path = out / f"{base}.docx"
+    minutes_path = out / f"{base}-评议笔录.docx"
+    if DOCX_AVAILABLE:
+        export_word(snapshot, word_path, court=court, debtor=debtor)
+        export_minutes(snapshot, minutes_path, court=court, debtor=debtor)
+    else:
+        build_docx(snapshot, word_path, debtor=debtor, court=court)
+        build_docx(snapshot, minutes_path, debtor=debtor, court=court, kind="minutes")
     return {
-        "word": export_word(snapshot, out / f"{base}.docx", debtor=debtor),
+        "word": word_path,
+        "minutes": minutes_path,
         "excel": export_excel(snapshot, out / f"{base}.xlsx"),
-        "pdf": export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor),
+        "pdf": export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court),
     }

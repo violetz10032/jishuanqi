@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.distribution import (
+    BASIS_LABELS,
+    BASIS_PRINCIPAL,
     MODE_CUSTOM,
     MODE_LABELS,
     MODE_PROPORTIONAL,
@@ -580,8 +582,17 @@ class MainWindow(QMainWindow):
         form = QFormLayout(box)
         self.ed_amount = QLineEdit("0")
         self.ed_dist_fee = QLineEdit("0")
+        self.ed_dist_costs = QLineEdit("0")
+        self.ed_fee_case = QLineEdit("")
+        self.ed_fee_case.setPlaceholderText("如：（2026）某地08**执1933号")
         form.addRow("到位款项：", self.ed_amount)
-        form.addRow("执行费用（先扣除）：", self.ed_dist_fee)
+        form.addRow("执行费（先扣除）：", self.ed_dist_fee)
+        form.addRow("诉讼费（先扣除）：", self.ed_dist_costs)
+        form.addRow("费用所属案件：", self.ed_fee_case)
+        self.cb_basis = QComboBox()
+        for key, label in BASIS_LABELS.items():
+            self.cb_basis.addItem(label, key)
+        form.addRow("分配基数：", self.cb_basis)
         self.cb_mode = QComboBox()
         for key, label in MODE_LABELS.items():
             self.cb_mode.addItem(label, key)
@@ -643,6 +654,7 @@ class MainWindow(QMainWindow):
         try:
             amount = parse_money(self.ed_amount.text(), "到位款项")
             fee = parse_money(self.ed_dist_fee.text(), "执行费用")
+            costs = parse_money(self.ed_dist_costs.text(), "诉讼费")
         except ValueError as exc:
             QMessageBox.warning(self, "输入有误", str(exc))
             return
@@ -655,6 +667,9 @@ class MainWindow(QMainWindow):
         request = DistributionRequest(
             amount=amount,
             execution_fee=fee,
+            court_costs=costs,
+            fee_case_no=self.ed_fee_case.text().strip(),
+            basis=self.cb_basis.currentData() or BASIS_PRINCIPAL,
             mode=self.cb_mode.currentData(),
             settle_priority_first=self.chk_priority_first.isChecked(),
             tie_break=self.cb_tie.currentData(),
@@ -679,6 +694,10 @@ class MainWindow(QMainWindow):
             for c, v in enumerate(values):
                 self.tb_dist.setItem(i, c, _item(v, c >= 3))
         trace = list(dist.trace)
+        trace.append(
+            f"可分配 {fmt(dist.distributable)} 元，分配基数 {fmt(dist.basis_total)} 元，"
+            f"清偿率 {dist.settle_ratio_percent or '—'}。"
+        )
         trace.append(f"分配合计 {fmt(dist.allocated_total)} 元，未分配 {fmt(dist.unallocated)} 元。")
         trace.extend(dist.warnings)
         self.txt_trace.setPlainText("\n".join(trace))
@@ -736,7 +755,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(form)
 
         bar = QHBoxLayout()
-        b_all = QPushButton("一键生成 Word / Excel / PDF")
+        b_all = QPushButton("一键生成 方案 / 笔录 / Excel / PDF")
         b_all.clicked.connect(self._export_all)
         b_save = QPushButton("保存快照到数据库")
         b_save.clicked.connect(self._save_snapshot)
