@@ -202,3 +202,64 @@ def test_interest_base_fixed_option():
     r = compute_claim(c, cl, date(2024, 3, 31), LPR)
     # 全程 91 天均以 10000 为基数：10000 × 6% ÷ 365 × 91 = 149.59
     assert r.general_interest == Decimal("149.59")
+
+
+def test_double_base_fixed_interest_excludes_new_general_interest():
+    """开启加倍基数含固定利息时，只包含判决固定利息余额，绝不把新增一般利息滚入产生复利。"""
+    c = case(expiry="2024-01-01")
+    cl = claim(
+        principal="100000",
+        fixed_interest="5000",
+        segments=[seg("2024-01-01", "2024-06-30", "0.06"), seg("2024-07-01", None, "0.06")],
+        interest_start="2024-01-01",
+    )
+    params = EngineParams(double_base_includes_fixed_interest=True)
+    r = compute_claim(c, cl, date(2024, 12, 31), LPR, params)
+    for iv in r.intervals:
+        if iv.double_interest > 0:
+            # 基数应恒为 100000 + 5000 = 105000，不能混入上半年新产生的一般利息
+            assert iv.double_base == Decimal("105000.00")
+
+
+def test_five_year_lpr_term():
+    """支持按五年期以上 LPR 计息。"""
+    from app.core.models import RateSegment
+
+    lpr_5y = LprTable([LprEntry(date(2024, 2, 20), D("0.0345"), D("0.0395"))])
+    c = case()
+    cl = claim(
+        principal="100000",
+        segments=[RateSegment(start=date(2024, 3, 1), lpr_multiple=D("1"), lpr_term="5y")],
+        interest_start="2024-03-01",
+    )
+    r = compute_claim(c, cl, date(2024, 3, 31), lpr_5y)
+    # 100000 × 3.95% ÷ 365 × 31 = 335.48
+    assert r.intervals[0].annual_rate == D("0.0395")
+    assert r.general_interest == Decimal("335.48")
+
+
+def test_open_ended_segment_transitions_to_newer_segment():
+    """前一段截止日留空时，到达下一分段起算日应自动切换至新分段利率。"""
+    c = case()
+    cl = claim(
+        principal="100000",
+        segments=[seg("2024-01-01", None, "0.06"), seg("2024-07-01", None, "0.04")],
+        interest_start="2024-01-01",
+    )
+    r = compute_claim(c, cl, date(2024, 12, 31), LPR)
+    assert len(r.intervals) == 2
+    assert r.intervals[0].annual_rate == D("0.06")
+    assert r.intervals[1].annual_rate == D("0.04")
+    assert not any("重叠" in w for w in r.warnings)
+
+
+def test_explicit_overlapping_segments_warn():
+    """两段均填写了截止日且发生重叠时应给出告警。"""
+    c = case()
+    cl = claim(
+        principal="100000",
+        segments=[seg("2024-01-01", "2024-08-31", "0.06"), seg("2024-07-01", "2024-12-31", "0.04")],
+        interest_start="2024-01-01",
+    )
+    r = compute_claim(c, cl, date(2024, 12, 31), LPR)
+    assert any("重叠" in w for w in r.warnings)

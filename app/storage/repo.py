@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -12,10 +13,20 @@ from typing import Any
 from ..core.interest import LprEntry, LprTable
 from ..core.models import Case
 from ..core.money import D
-from .crypto import EncryptionError, open_bytes, seal_bytes, sha256_file
+from .crypto import EncryptionError, atomic_write_bytes, open_bytes, seal_bytes, sha256_file
 from .db import Database
 
 BUNDLE_MAGIC = b"EXECFUNDDB1"
+DEFAULT_CONFIRM_SCOPE = "__global__"
+
+
+def confirmation_scope_for_cases(cases: list[Case]) -> str:
+    """根据本次参与核算/分配的案件集生成稳定的规则确认作用域，避免跨案继承旧确认。"""
+    ids = sorted({c.id for c in cases if getattr(c, "id", None)})
+    if not ids:
+        return DEFAULT_CONFIRM_SCOPE
+    digest = hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16]
+    return f"batch:{digest}"
 
 
 # ---------- 案件 ----------
@@ -152,26 +163,43 @@ def import_lpr_json(db: Database, path: str | Path) -> LprTable:
 
 
 # ---------- 规则确认 ----------
-def get_confirmations(db: Database) -> dict[str, list[str]]:
+def get_confirmations(db: Database, scope: str = DEFAULT_CONFIRM_SCOPE) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {}
-    for rule_id, item in db.query("SELECT rule_id, item FROM rule_confirmations"):
+    for rule_id, item in db.query(
+        "SELECT rule_id, item FROM rule_confirmations WHERE scope=?", (scope,)
+    ):
         result.setdefault(rule_id, []).append(item)
     return result
 
 
-def set_confirmation(db: Database, rule_id: str, item: str, confirmed: bool) -> None:
+def set_confirmation(
+    db: Database,
+    rule_id: str,
+    item: str,
+    confirmed: bool,
+    scope: str = DEFAULT_CONFIRM_SCOPE,
+) -> None:
     if confirmed:
         db.execute(
-            "INSERT OR REPLACE INTO rule_confirmations(rule_id, item, confirmed_at) VALUES (?,?,?)",
-            (rule_id, item, datetime.now().isoformat(timespec="seconds")),
+            "INSERT OR REPLACE INTO rule_confirmations(scope, rule_id, item, confirmed_at) VALUES (?,?,?,?)",
+            (scope, rule_id, item, datetime.now().isoformat(timespec="seconds")),
         )
     else:
-        db.execute("DELETE FROM rule_confirmations WHERE rule_id=? AND item=?", (rule_id, item))
-    db.log("规则确认" if confirmed else "取消确认", rule_id, item)
+        db.execute(
+            "DELETE FROM rule_confirmations WHERE scope=? AND rule_id=? AND item=?",
+            (scope, rule_id, item),
+        )
+    db.log("规则确认" if confirmed else "取消确认", f"{rule_id} ({scope})", item)
 
 
-def clear_confirmations(db: Database, rule_id: str | None = None) -> None:
-    if rule_id:
+def clear_confirmations(
+    db: Database, rule_id: str | None = None, scope: str | None = None
+) -> None:
+    if scope is not None and rule_id is not None:
+        db.execute("DELETE FROM rule_confirmations WHERE scope=? AND rule_id=?", (scope, rule_id))
+    elif scope is not None:
+        db.execute("DELETE FROM rule_confirmations WHERE scope=?", (scope,))
+    elif rule_id is not None:
         db.execute("DELETE FROM rule_confirmations WHERE rule_id=?", (rule_id,))
     else:
         db.execute("DELETE FROM rule_confirmations")
@@ -184,38 +212,39 @@ def create_backup(db: Database, dest: str | Path, passphrase: str) -> Path:
     备份内容 = 魔数 + 数据库盐(16 字节) + 数据库文件。
     盐不是秘密，但必须与库一起保存，否则在另一台电脑恢复后无法用原口令派生密钥。
     """
-    try:
-        db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except Exception:
-        pass
-    db.conn.commit()
+    db.flush()
     salt_path = db.path.with_name(db.path.name + ".salt")
     salt = salt_path.read_bytes() if salt_path.exists() else b"\x00" * 16
     data = db.path.read_bytes()
     blob = seal_bytes(BUNDLE_MAGIC + salt[:16] + data, passphrase)
-    dest_path = Path(dest)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.write_bytes(blob)
+    dest_path = atomic_write_bytes(dest, blob)
     db.log("创建备份", dest_path.name, f"sha256={sha256_file(dest_path)[:16]}")
     return dest_path
 
 
 def restore_backup(db_path: str | Path, src: str | Path, passphrase: str) -> Path:
-    """从备份文件恢复数据库；调用前必须先关闭现有连接。"""
+    """从备份文件原子恢复数据库；调用前必须先关闭现有连接。"""
     blob = Path(src).read_bytes()
     data = open_bytes(blob, passphrase)
     if not data.startswith(BUNDLE_MAGIC):
         raise EncryptionError("备份内容格式不正确")
     body = data[len(BUNDLE_MAGIC):]
-    salt, db_bytes = body[:16], body[16:]
-    if len(db_bytes) < 512:
+    if len(body) < 16 + 64:
         raise EncryptionError("备份中的数据库文件不完整")
+    salt, db_bytes = body[:16], body[16:]
+
     target = Path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    salt_target = target.with_name(target.name + ".salt")
+
     if target.exists():
         shutil.copy2(target, target.with_suffix(target.suffix + ".before-restore"))
-    target.write_bytes(db_bytes)
+    if salt_target.exists():
+        shutil.copy2(salt_target, salt_target.with_suffix(salt_target.suffix + ".before-restore"))
+
+    atomic_write_bytes(target, db_bytes, chmod_600=True)
     if salt != b"\x00" * 16:
-        target.with_name(target.name + ".salt").write_bytes(salt)
+        atomic_write_bytes(salt_target, salt, chmod_600=True)
     for suffix in ("-wal", "-shm"):
         leftover = Path(str(target) + suffix)
         if leftover.exists():

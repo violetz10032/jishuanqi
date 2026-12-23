@@ -83,6 +83,12 @@ def run_workflow(
             request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
         distribution = distribute(results, request, rank_of=rule_set.priority_rank)
 
+    debtors: list[str] = []
+    for c in cases:
+        name = (c.debtor or "").strip()
+        if name and name not in debtors:
+            debtors.append(name)
+
     review = run_review(
         results,
         distribution,
@@ -90,6 +96,7 @@ def run_workflow(
         {
             "lpr_verified": facts_extra.get("lpr_verified"),
             "params": params.to_dict(),
+            "debtors": debtors,
         },
     )
 

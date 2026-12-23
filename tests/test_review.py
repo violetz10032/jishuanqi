@@ -60,3 +60,25 @@ def test_claim_missing_from_distribution():
     out.lines = [l for l in out.lines if l.claim_id == "a"]
     report = run_review(results, out, None, {})
     assert any(i.code == "CLAIM_NOT_IN_DISTRIBUTION" for i in report.errors)
+
+
+def test_zero_principal_priority_or_sequential_not_flagged_as_basis_zero():
+    """本金已清偿、仅剩利息时，优先受偿或顺序受偿不应被误报 BASIS_ZERO 错误。"""
+    from decimal import Decimal
+    from app.core.distribution import MODE_SEQUENTIAL
+
+    r = claim_result("a", "甲", "0", priority="mortgage", secured="500")
+    r.general_interest = Decimal("500")
+    r.total_claim = Decimal("500")
+    r.outstanding_general_interest = Decimal("500")
+    out = distribute([r], DistributionRequest(amount=500, mode=MODE_SEQUENTIAL), rank_of=lambda t: 40)
+    report = run_review([r], out, None, {})
+    assert report.passed
+    assert not any(i.code == "BASIS_ZERO" for i in report.items)
+
+
+def test_mixed_debtors_warns():
+    """同批次存在多个不同被执行人时应发出 MIXED_DEBTORS 警告。"""
+    results = [claim_result("a", "甲", "100")]
+    report = run_review(results, None, None, {"debtors": ["张三", "李四"]})
+    assert any(i.code == "MIXED_DEBTORS" and i.level == "warning" for i in report.items)

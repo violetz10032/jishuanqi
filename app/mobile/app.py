@@ -38,6 +38,7 @@ from ..core.models import (
     Payment,
     Priority,
     RateSegment,
+    new_entity_id,
 )
 from ..core.money import fmt
 from .controller import MobileController, open_session
@@ -312,6 +313,13 @@ KV = """
                     height: dp(52)
                     background_color: 0.29, 0.24, 0.89, 1
                     on_release: app.save_case()
+                Button:
+                    text: "删除当前案件"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(46)
+                    background_color: 0.78, 0.22, 0.22, 1
+                    on_release: app.delete_current_case()
                 Label:
                     id: case_msg
                     text: ""
@@ -397,7 +405,7 @@ KV = """
                     size_hint_y: None
                     height: dp(44)
                 Label:
-                    text: "年利率(%) 或 LPR 倍数（填其一）"
+                    text: "年利率(%) 或 LPR 倍数（填其一）及 LPR 期限"
                     font_name: app.font_name
                     size_hint_y: None
                     height: dp(22)
@@ -416,6 +424,13 @@ KV = """
                         font_name: app.font_name
                         multiline: False
                         hint_text: "如 1.5"
+                    Spinner:
+                        id: lpr_term
+                        font_name: app.font_name
+                        text: "1年期"
+                        values: ("1年期", "5年期以上")
+                        size_hint_x: None
+                        width: dp(100)
                 Label:
                     text: "清偿记录（每行：日期,金额,方式）"
                     font_name: app.font_name
@@ -464,6 +479,13 @@ KV = """
                     height: dp(52)
                     background_color: 0.29, 0.24, 0.89, 1
                     on_release: app.save_claim()
+                Button:
+                    text: "删除当前债权"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(44)
+                    background_color: 0.78, 0.22, 0.22, 1
+                    on_release: app.delete_current_claim()
 
 <WorkScreen>:
     name: "work"
@@ -620,12 +642,18 @@ KV = """
                     padding: dp(8)
                     spacing: dp(6)
                     Button:
-                        text: "生成 Word / Excel / PDF"
+                        text: "生成 方案 / 笔录 / Excel / PDF"
                         font_name: app.font_name
                         size_hint_y: None
                         height: dp(52)
                         background_color: 0.29, 0.24, 0.89, 1
                         on_release: app.do_export()
+                    Button:
+                        text: "系统分享已导出文件"
+                        font_name: app.font_name
+                        size_hint_y: None
+                        height: dp(44)
+                        on_release: app.share_last_export()
                     Button:
                         text: "保存快照到本机"
                         font_name: app.font_name
@@ -743,6 +771,7 @@ class ExecFundApp(App):
         self.controller: MobileController | None = None
         self.current_case = None
         self.claim_index: int | None = None
+        self._last_export_paths: dict[str, Path] = {}
 
     # ---------- 生命周期 ----------
     def build(self):
@@ -881,6 +910,14 @@ class ExecFundApp(App):
         self.toast("案件已保存")
         self.refresh_cases()
 
+    def delete_current_case(self) -> None:
+        if not self.controller or not self.current_case:
+            return
+        self.controller.delete_case(self.current_case.id)
+        self.current_case = None
+        self.refresh_cases()
+        self.sm.current = "cases"
+
     # ---------- 债权 ----------
     def new_claim(self) -> None:
         self.claim_index = None
@@ -903,6 +940,7 @@ class ExecFundApp(App):
         seg = claim.rate_segments[0] if claim and claim.rate_segments else None
         s.ids.annual_rate.text = f"{float(seg.annual_rate) * 100:g}" if seg and seg.annual_rate is not None else ""
         s.ids.lpr_multiple.text = str(seg.lpr_multiple) if seg and seg.lpr_multiple is not None else ""
+        s.ids.lpr_term.text = "5年期以上" if (seg and seg.lpr_term == "5y") else "1年期"
         s.ids.payments.text = (
             "\n".join(f"{p.date.isoformat()},{p.amount},{p.kind}" for p in claim.payments) if claim else ""
         )
@@ -910,23 +948,44 @@ class ExecFundApp(App):
         s.ids.secured.text = str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
         self.sm.current = "claim_edit"
 
+    def delete_current_claim(self) -> None:
+        if not self.controller or not self.current_case or self.claim_index is None:
+            self.sm.current = "case_edit"
+            return
+        self.controller.remove_claim(self.current_case, self.claim_index)
+        self.claim_index = None
+        self.refresh_claims()
+        self.refresh_cases()
+        self.sm.current = "case_edit"
+
     def save_claim(self) -> None:
         s = self.sm.get_screen("claim_edit")
         if not self.current_case:
             return
+        existing = (
+            self.current_case.claims[self.claim_index]
+            if self.claim_index is not None and self.claim_index < len(self.current_case.claims)
+            else None
+        )
         try:
-            segments = []
             start = _parse_date(s.ids.interest_start.text, "计息起算日")
             annual = s.ids.annual_rate.text.strip()
             mult = s.ids.lpr_multiple.text.strip()
+            lpr_term = "5y" if "5" in s.ids.lpr_term.text else "1y"
+            # 编辑已有债权时，无损保留后续多段利率或原 LPR 加点分段
+            segments = list(existing.rate_segments[1:]) if existing and len(existing.rate_segments) > 1 else []
             if start and (annual or mult):
-                segments.append(
-                    RateSegment(
-                        start=start,
-                        annual_rate=Decimal(annual) / Decimal("100") if annual else None,
-                        lpr_multiple=Decimal(mult) if mult else None,
-                    )
+                first_seg = RateSegment(
+                    start=start,
+                    end=existing.rate_segments[0].end if existing and existing.rate_segments else None,
+                    annual_rate=Decimal(annual) / Decimal("100") if annual else None,
+                    lpr_multiple=Decimal(mult) if mult else None,
+                    lpr_term=lpr_term,
+                    label=existing.rate_segments[0].label if existing and existing.rate_segments else "",
                 )
+                segments.insert(0, first_seg)
+            elif existing and existing.rate_segments and existing.rate_segments[0].lpr_plus is not None:
+                segments.insert(0, existing.rate_segments[0])
             payments = []
             for line in (s.ids.payments.text or "").splitlines():
                 line = line.strip()
@@ -944,22 +1003,26 @@ class ExecFundApp(App):
                 )
             ptype = PRIORITY_VALUES[PRIORITY_DISPLAY.index(s.ids.priority_type.text)]
             claim = Claim(
-                id=(
-                    self.current_case.claims[self.claim_index].id
-                    if self.claim_index is not None
-                    else f"CL-{len(self.current_case.claims) + 1:03d}"
-                ),
+                id=existing.id if existing is not None else new_entity_id("CL"),
                 creditor=s.ids.creditor.text.strip() or "未命名债权人",
                 principal=_parse_money(s.ids.principal.text, "判决本金"),
                 court_costs=_parse_money(s.ids.costs.text, "诉讼费等费用"),
                 fixed_interest=_parse_money(s.ids.fixed_interest.text, "固定利息"),
+                fixed_interest_date=existing.fixed_interest_date if existing else None,
                 rate_segments=segments,
                 interest_start=start,
+                interest_end=existing.interest_end if existing else None,
                 payments=payments,
                 priority=Priority(
                     type=ptype,
                     secured_amount=_parse_money(s.ids.secured.text, "优先受偿限额") if s.ids.secured.text.strip() else None,
+                    subject=existing.priority.subject if existing else "",
+                    registered=existing.priority.registered if existing else None,
+                    rank=existing.priority.rank if existing else None,
+                    note=existing.priority.note if existing else "",
                 ),
+                note=existing.note if existing else "",
+                interest_base_fixed=existing.interest_base_fixed if existing else False,
             )
         except ValueError as exc:
             s.ids.claim_msg.text = str(exc)
@@ -1150,12 +1213,38 @@ class ExecFundApp(App):
         except Exception as exc:
             s.ids.export_msg.text = str(exc)
             return
+        self._last_export_paths = paths
         lines = ["已生成（同一快照）："]
         for key, p in paths.items():
             lines.append(f"{key.upper()}  {p.name}")
         lines.append(f"目录：{out}")
         s.ids.export_msg.text = "\n".join(lines)
         self.refresh_snapshots()
+
+    def share_last_export(self) -> None:
+        """在 Android 11+ 通过系统 Intent 分享导出文件，避免私有目录外部不可见。"""
+        s = self.sm.get_screen("work")
+        if not self._last_export_paths:
+            s.ids.export_msg.text = "请先导出文书再分享"
+            return
+        target = self._last_export_paths.get("pdf") or next(iter(self._last_export_paths.values()))
+        try:
+            from jnius import autoclass  # type: ignore
+
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            Intent = autoclass("android.content.Intent")
+            File = autoclass("java.io.File")
+            FileProvider = autoclass("androidx.core.content.FileProvider")
+            activity = PythonActivity.mActivity
+            authority = f"{activity.getPackageName()}.fileprovider"
+            uri = FileProvider.getUriForFile(activity, authority, File(str(target)))
+            intent = Intent(Intent.ACTION_SEND)
+            intent.setType("*/*")
+            intent.putExtra(Intent.EXTRA_STREAM, uri)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            activity.startActivity(Intent.createChooser(intent, "分享执行款分配文书"))
+        except Exception:
+            s.ids.export_msg.text = f"当前环境不支持系统分享，文件保存在：{target.parent}"
 
     def export_dir(self) -> Path:
         base = None

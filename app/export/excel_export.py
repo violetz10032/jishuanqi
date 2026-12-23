@@ -15,6 +15,9 @@ from openpyxl.utils import get_column_letter
 from ..core.money import D
 
 MONEY_FMT = "#,##0.00"
+INT_FMT = "#,##0"
+RATE_FMT = "0.0000"
+_FORMULA_TRIGGERS = ("=", "+", "-", "@")
 TITLE_FONT = Font(name="微软雅黑", size=14, bold=True)
 HEAD_FONT = Font(name="微软雅黑", size=10, bold=True, color="FFFFFF")
 BODY_FONT = Font(name="微软雅黑", size=10)
@@ -30,7 +33,26 @@ def _num(value: Any) -> float:
     return float(D(value))
 
 
-def _sheet(wb: Workbook, title: str, headers: list[str], widths: list[int], rows: list[list[Any]]):
+def _write_cell(ws, row: int, col: int, value: Any):
+    """安全写入单元格，防止以 =/+/-/@ 开头的业务文本触发 Excel 公式注入。"""
+    if isinstance(value, str) and value.startswith(_FORMULA_TRIGGERS):
+        cell = ws.cell(row=row, column=col)
+        cell.value = value
+        cell.data_type = "s"
+        cell.quotePrefix = True
+        return cell
+    return ws.cell(row=row, column=col, value=value)
+
+
+def _sheet(
+    wb: Workbook,
+    title: str,
+    headers: list[str],
+    widths: list[int],
+    rows: list[list[Any]],
+    col_formats: dict[int, str] | None = None,
+):
+    col_formats = col_formats or {}
     ws = wb.create_sheet(title)
     for idx, head in enumerate(headers, start=1):
         cell = ws.cell(row=1, column=idx, value=head)
@@ -42,11 +64,16 @@ def _sheet(wb: Workbook, title: str, headers: list[str], widths: list[int], rows
     ws.row_dimensions[1].height = 30
     for r_idx, row in enumerate(rows, start=2):
         for c_idx, value in enumerate(row, start=1):
-            cell = ws.cell(row=r_idx, column=c_idx, value=value)
+            cell = _write_cell(ws, r_idx, c_idx, value)
             cell.font = BODY_FONT
             cell.border = BORDER
-            if isinstance(value, (int, float)):
-                cell.number_format = MONEY_FMT
+            if isinstance(value, bool):
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif isinstance(value, int):
+                cell.number_format = col_formats.get(c_idx, INT_FMT)
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif isinstance(value, float):
+                cell.number_format = col_formats.get(c_idx, MONEY_FMT)
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
@@ -83,7 +110,7 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     ]
     for i, (k, v) in enumerate(info, start=3):
         ws.cell(row=i, column=1, value=k).font = Font(name="微软雅黑", size=10, bold=True)
-        cell = ws.cell(row=i, column=2, value=v)
+        cell = _write_cell(ws, i, 2, v)
         cell.font = BODY_FONT
         if isinstance(v, float):
             cell.number_format = MONEY_FMT
@@ -118,7 +145,7 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     _sheet(wb, "债权核算明细", headers, [18, 16, 14, 14, 14, 14, 14, 12, 14, 14, 14, 14, 14], rows)
 
     # ---- 利息分段明细 ----
-    headers = ["案号", "债权人", "起始日", "截止日", "天数", "计息基数", "年利率",
+    headers = ["案号", "债权人", "起始日", "截止日", "天数", "计息基数", "年利率(%)",
                "一般利息", "加倍计息基数", "加倍利息"]
     rows = []
     for r in snapshot.get("results", []):
@@ -128,7 +155,7 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
                 _num(it["principal_base"]), float(D(it["annual_rate"])) * 100,
                 _num(it["general_interest"]), _num(it["double_base"]), _num(it["double_interest"]),
             ])
-    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 10, 14, 16, 14], rows)
+    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 12, 14, 16, 14], rows, col_formats={7: RATE_FMT})
 
     # ---- 清偿流水 ----
     headers = ["案号", "债权人", "清偿日期", "清偿金额", "方式",
@@ -189,14 +216,14 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         ]
         for i, (k, v) in enumerate(detail, start=start + 1):
             ws.cell(row=i, column=1, value=k).font = BODY_FONT
-            cell = ws.cell(row=i, column=2, value=v)
+            cell = _write_cell(ws, i, 2, v)
             cell.font = BODY_FONT
             if isinstance(v, float):
                 cell.number_format = MONEY_FMT
         step = start + len(detail) + 2
         ws.cell(row=step, column=1, value="分配过程").font = Font(name="微软雅黑", size=10, bold=True)
         for i, line in enumerate(dist.get("trace", []), start=step + 1):
-            cell = ws.cell(row=i, column=1, value=line)
+            cell = _write_cell(ws, i, 1, line)
             cell.font = BODY_FONT
             cell.alignment = Alignment(wrap_text=True)
 

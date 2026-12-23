@@ -66,11 +66,16 @@ def test_record_cannot_be_moved_between_keys(tmp_path):
     path = tmp_path / "v.db"
     s = EncryptedStore(path, "Right-123456").open()
     s.put("case", "k1", {"v": 1})
-    blob = s.conn.execute("SELECT blob FROM records WHERE ns='case' AND k='k1'").fetchone()[0]
-    s.conn.execute("INSERT INTO records(ns,k,blob) VALUES ('case','k2',?)", (blob,))
+    sk1 = s._storage_key("case", "k1")
+    sk2 = s._storage_key("case", "k2")
+    assert sk1 != "k1"  # v2 启用 HMAC 盲索引，SQLite 内不存明文键
+    blob = s.conn.execute("SELECT blob FROM records WHERE ns='case' AND k=?", (sk1,)).fetchone()[0]
+    s.conn.execute("INSERT INTO records(ns,k,blob) VALUES ('case',?,?)", (sk2, blob))
     s.conn.commit()
     with pytest.raises(VaultError):
         s.get("case", "k2")
+    with pytest.raises(VaultError):
+        s.list("case")
     s.close()
 
 
@@ -173,3 +178,40 @@ def test_docx_lite_fallback_produces_valid_docx(session, tmp_path):
     assert "分配明细表" in xml
     assert "分配法律依据" in xml
     assert c.workflow.snapshot["payload_hash"] in xml
+
+
+def test_mobile_new_case_ids_unique_after_delete_and_export_minutes(session, tmp_path):
+    c = session.controller
+    c1 = c.new_case("（2025）执1号", "张三")
+    c2 = c.new_case("（2025）执2号", "张三")
+    c3 = c.new_case("（2025）执3号", "张三")
+    c.delete_case(c2.id)
+    c4 = c.new_case("（2025）执4号", "张三")
+    assert len({c1.id, c3.id, c4.id}) == 3
+    assert c.case(c3.id) is not None  # 删除中间案件再新增不会覆盖 c3
+
+    c1.claims.append(_claim(cid="cl-a"))
+    c4.claims.append(_claim(cid="cl-b"))
+    c.save_case(c1)
+    c.save_case(c4)
+    c.compute(date(2025, 12, 31))
+    c.distribute("60000", "500")
+    paths = c.export(tmp_path / "out_minutes", debtor="张三")
+    assert paths["minutes"].exists()
+
+
+def test_mobile_change_passphrase_and_no_plaintext_keys(tmp_path):
+    path = tmp_path / "m_rekey.db"
+    s = open_session(path, "Old-Mob-123")
+    s.repo.set_confirmation("R-01", "确认敏感事实文本", True)
+    s.controller.change_passphrase("Old-Mob-123", "New-Mob-456")
+    s.store.close()
+
+    raw = path.read_bytes()
+    assert "确认敏感事实文本".encode("utf-8") not in raw
+
+    with pytest.raises(VaultError):
+        open_session(path, "Old-Mob-123")
+    s2 = open_session(path, "New-Mob-456")
+    assert "R-01" in s2.repo.get_confirmations()
+    s2.store.close()

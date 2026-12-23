@@ -34,6 +34,7 @@ from ..core.models import (
     Payment,
     Priority,
     RateSegment,
+    new_entity_id,
 )
 
 
@@ -131,10 +132,55 @@ class PassphraseDialog(QDialog):
         return self.pw1.text()
 
 
+class ChangePassphraseDialog(QDialog):
+    """修改数据库口令对话框。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("修改数据库口令")
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        tip = QLabel("修改口令后会重新生成加密盐并重加密数据库。请务必妥善保管新口令。")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        form = QFormLayout()
+        self.old_pw = QLineEdit()
+        self.old_pw.setEchoMode(QLineEdit.Password)
+        self.new_pw1 = QLineEdit()
+        self.new_pw1.setEchoMode(QLineEdit.Password)
+        self.new_pw2 = QLineEdit()
+        self.new_pw2.setEchoMode(QLineEdit.Password)
+        form.addRow("原口令：", self.old_pw)
+        form.addRow("新口令：", self.new_pw1)
+        form.addRow("确认新口令：", self.new_pw2)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _accept(self) -> None:
+        if not self.old_pw.text():
+            QMessageBox.warning(self, "提示", "请输入原口令")
+            return
+        if len(self.new_pw1.text()) < 6:
+            QMessageBox.warning(self, "提示", "新口令至少 6 位")
+            return
+        if self.new_pw1.text() != self.new_pw2.text():
+            QMessageBox.warning(self, "提示", "两次输入的新口令不一致")
+            return
+        self.accept()
+
+    def values(self) -> tuple[str, str]:
+        return self.old_pw.text(), self.new_pw1.text()
+
+
 class ClaimDialog(QDialog):
     """录入 / 编辑一条债权。"""
 
-    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "备注"]
+    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注"]
     PAY_HEADERS = ["日期", "金额", "方式", "备注"]
 
     def __init__(self, claim: Claim | None = None, case_id: str = "", parent: QWidget | None = None) -> None:
@@ -282,7 +328,8 @@ class ClaimDialog(QDialog):
             self.tb_seg.setItem(r, 2, QTableWidgetItem(f"{seg.annual_rate * 100}" if seg.annual_rate is not None else ""))
             self.tb_seg.setItem(r, 3, QTableWidgetItem(str(seg.lpr_multiple) if seg.lpr_multiple is not None else ""))
             self.tb_seg.setItem(r, 4, QTableWidgetItem(f"{seg.lpr_plus * 100}" if seg.lpr_plus is not None else ""))
-            self.tb_seg.setItem(r, 5, QTableWidgetItem(seg.label))
+            self.tb_seg.setItem(r, 5, QTableWidgetItem(seg.lpr_term or "1y"))
+            self.tb_seg.setItem(r, 6, QTableWidgetItem(seg.label))
 
         for pay in claim.payments:
             r = self.tb_pay.rowCount()
@@ -309,7 +356,7 @@ class ClaimDialog(QDialog):
 
         segments: list[RateSegment] = []
         for r in range(self.tb_seg.rowCount()):
-            cells = [self._cell(self.tb_seg, r, c) for c in range(6)]
+            cells = [self._cell(self.tb_seg, r, c) for c in range(7)]
             if not any(cells):
                 continue
             start = parse_date(cells[0], "分段起始日")
@@ -319,10 +366,25 @@ class ClaimDialog(QDialog):
             annual = parse_rate_percent(cells[2], "年利率")
             mult = parse_decimal(cells[3], "LPR 倍数")
             plus = parse_rate_percent(cells[4], "LPR 加点")
+            lpr_term = (cells[5] or "1y").lower()
+            if lpr_term in ("5", "5年", "五年", "五年期", "5年期"):
+                lpr_term = "5y"
+            elif lpr_term in ("1", "1年", "一年", "一年期", "1年期"):
+                lpr_term = "1y"
             filled = [x for x in (annual, mult, plus) if x is not None]
             if len(filled) != 1:
                 raise ValueError(f"第 {r + 1} 行分段必须且只能填写年利率 / LPR倍数 / LPR加点 中的一项")
-            segments.append(RateSegment(start=start, end=end, annual_rate=annual, lpr_multiple=mult, lpr_plus=plus, label=cells[5]))
+            segments.append(
+                RateSegment(
+                    start=start,
+                    end=end,
+                    annual_rate=annual,
+                    lpr_multiple=mult,
+                    lpr_plus=plus,
+                    lpr_term=lpr_term,
+                    label=cells[6],
+                )
+            )
 
         payments: list[Payment] = []
         for r in range(self.tb_pay.rowCount()):
@@ -346,7 +408,7 @@ class ClaimDialog(QDialog):
         )
 
         return Claim(
-            id=self._claim.id if self._claim else f"CL-{date.today().strftime('%Y%m%d')}-{abs(hash(self.ed_creditor.text())) % 100000}",
+            id=self._claim.id if self._claim else new_entity_id("CL"),
             creditor=self.ed_creditor.text().strip(),
             principal=parse_money(self.ed_principal.text(), "判决本金"),
             court_costs=parse_money(self.ed_costs.text(), "诉讼费等费用"),

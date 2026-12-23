@@ -138,3 +138,84 @@ def test_excel_distribution_sheet_matches_document(tmp_path):
     info = {row[0].value: row[1].value for row in wb["基本信息"].iter_rows()}
     assert info["清偿率"] == "4.59%"
     assert info["可分配金额"] == 11633.11
+
+
+def test_sequential_mode_document_uses_sequential_text_and_fixed_typo(tmp_path):
+    """企业法人顺序受偿应输出顺序受偿表述与对应法条，且第五百一十条无漏字。"""
+    from app.core.distribution import MODE_SEQUENTIAL
+    from app.core.models import DEBTOR_LEGAL_PERSON
+
+    cases = [
+        case(cid="c1", case_no="（2025）执1号", debtor_type=DEBTOR_LEGAL_PERSON, measure="2025-01-01",
+             claims=[claim(cid="q1", creditor="甲公司", principal="50000")]),
+        case(cid="c2", case_no="（2025）执2号", debtor_type=DEBTOR_LEGAL_PERSON, measure="2025-02-01",
+             claims=[claim(cid="q2", creditor="乙公司", principal="50000")]),
+    ]
+    req = DistributionRequest(amount=Decimal("60000"), mode=MODE_SEQUENTIAL)
+    wf = run_workflow(cases=cases, cutoff=date(2025, 12, 31), lpr=LprTable([]), rule_set=RuleSet.load(), request=req)
+    paths = write_reports(wf.snapshot, tmp_path, debtor="某公司", prefix="seq")
+    text = "\n".join(p.text for p in Document(str(paths["word"])).paragraphs)
+    assert "查封、扣押、冻结等执行措施的先后顺序依次受偿" in text
+    assert "第五百一十四条" in text
+    assert "十五日内未提出反对意见" in text
+    assert "十五内" not in text
+
+
+def test_multi_claim_same_case_no_fee_duplication(tmp_path):
+    """同一案件下多名债权人时，诉讼费与执行费在分配明细表合计行不得重复累加。"""
+    cases = [
+        case(
+            cid="c1",
+            case_no="（2025）执88号",
+            execution_fee="1000",
+            claims=[
+                claim(cid="cl1", creditor="债权人A", principal="30000", costs="500"),
+                claim(cid="cl2", creditor="债权人B", principal="70000", costs="300"),
+            ],
+        )
+    ]
+    req = DistributionRequest(amount=Decimal("21000"), execution_fee=Decimal("1000"), fee_case_no="（2025）执88号")
+    wf = run_workflow(cases=cases, cutoff=date(2025, 12, 31), lpr=LprTable([]), rule_set=RuleSet.load(), request=req)
+    paths = write_reports(wf.snapshot, tmp_path, debtor="李四", prefix="multi")
+    doc = Document(str(paths["word"]))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert "案件共1件（涉及债权2笔）" in text
+    rows = [[c.text for c in row.cells] for row in doc.tables[0].rows]
+    # 合计行：诉讼费应为 500 + 300 = 800.00，执行费应为 1,000.00（不能翻倍为 2,000.00）
+    assert rows[-1][5] == "800.00"
+    assert rows[-1][6] == "1,000.00"
+
+
+def test_excel_formats_integers_rates_and_blocks_formula_injection(tmp_path):
+    """Excel 序号/天数应为整数格式，年利率 4 位小数，且 = 开头文本不作为公式写入。"""
+    from helpers import seg
+
+    cases = [
+        case(
+            cid="c1",
+            case_no="（2025）执99号",
+            claims=[
+                claim(
+                    cid="cl1",
+                    creditor="=CMD|' /C calc'!A0",
+                    principal="10000",
+                    segments=[seg("2025-01-01", None, "0.05175")],
+                    interest_start="2025-01-01",
+                )
+            ],
+        )
+    ]
+    req = DistributionRequest(amount=Decimal("5000"))
+    wf = run_workflow(cases=cases, cutoff=date(2025, 1, 31), lpr=LprTable([]), rule_set=RuleSet.load(), request=req)
+    paths = write_reports(wf.snapshot, tmp_path, debtor="测试", prefix="safe")
+    wb = load_workbook(str(paths["excel"]))
+
+    ws_dist = wb["分配结果"]
+    assert ws_dist.cell(row=2, column=1).number_format == "#,##0"
+    creditor_cell = ws_dist.cell(row=2, column=3)
+    assert creditor_cell.data_type == "s"
+    assert creditor_cell.quotePrefix is True
+
+    ws_int = wb["利息分段明细"]
+    assert ws_int.cell(row=2, column=5).number_format == "#,##0"
+    assert ws_int.cell(row=2, column=7).number_format == "0.0000"

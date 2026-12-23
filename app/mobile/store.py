@@ -1,17 +1,17 @@
 """安卓端本地加密存储。
 
 与桌面端的差异（已在交付说明中披露）：
-- 桌面端用 SQLCipher 对整个数据库文件加密；
+- 桌面端优先用 SQLCipher（或跨平台整库 AES-256-GCM）对整个数据库文件加密；
 - 安卓端因 python-for-android 打包链上 SQLCipher 不稳定，改为
-  「SQLite + 逐条记录 AES-256-GCM 加密」，密钥由口令经 PBKDF2 派生。
-  安全强度等价（AES-256-GCM 带认证），且 AAD 绑定"命名空间:主键"，
-  可以防止行被调换或移植。
-
-所有业务对象整体序列化后加密，库内不含任何明文（包括案号、当事人在内）。
+  「SQLite + 逐条记录 AES-256-GCM 加密 + 主键 HMAC-SHA256 盲索引」，
+  密钥由口令经 PBKDF2-HMAC-SHA256 派生，AAD 绑定「命名空间:存储主键」，
+  既可防止行被调换或移植，也避免规则确认原文与审计时间戳等元数据以明文落盘。
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import sqlite3
 import time
@@ -28,7 +28,8 @@ NS_AUDIT = "audit"
 NS_CONFIRM = "confirm"
 
 VAULT_TAG = b"EXECFUND-VAULT-v1"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+DEFAULT_CONFIRM_SCOPE = "__global__"
 
 
 class VaultError(RuntimeError):
@@ -53,6 +54,7 @@ class EncryptedStore:
         self.passphrase = passphrase
         self._key: bytes | None = None
         self._conn: sqlite3.Connection | None = None
+        self._format_version: int = SCHEMA_VERSION
 
     # ---------- 打开 / 关闭 ----------
     def open(self) -> "EncryptedStore":
@@ -69,6 +71,7 @@ class EncryptedStore:
             except Exception as exc:
                 raise VaultError("口令错误或数据文件已损坏") from exc
             self._key = key
+            self._format_version = int(meta.get("v", 1))
         else:
             if not self.passphrase:
                 raise VaultError("新建存储需要口令")
@@ -80,6 +83,7 @@ class EncryptedStore:
                 encoding="utf-8",
             )
             self._key = key
+            self._format_version = SCHEMA_VERSION
 
         self._conn = sqlite3.connect(str(self.path))
         self._conn.execute(
@@ -118,39 +122,69 @@ class EncryptedStore:
             raise RuntimeError("存储尚未解锁")
         return self._key
 
-    # ---------- 基本读写 ----------
-    def _aad(self, ns: str, key: str) -> bytes:
-        return f"{ns}:{key}".encode("utf-8")
+    # ---------- 盲索引与加解密 ----------
+    def _storage_key(self, ns: str, key: str, *, key_bytes: bytes | None = None, version: int | None = None) -> str:
+        ver = self._format_version if version is None else version
+        if ver < 2:
+            return key
+        k = self.key if key_bytes is None else key_bytes
+        return hmac.new(k, f"{ns}:{key}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def _aad(self, ns: str, storage_key: str) -> bytes:
+        return f"{ns}:{storage_key}".encode("utf-8")
+
+    def _encode_envelope(self, key: str, value: Any, *, version: int | None = None) -> bytes:
+        ver = self._format_version if version is None else version
+        if ver < 2:
+            return json.dumps(value, ensure_ascii=False).encode("utf-8")
+        return json.dumps({"k": key, "v": value}, ensure_ascii=False).encode("utf-8")
+
+    def _decode_envelope(self, ns: str, storage_key: str, raw: bytes) -> tuple[str, Any]:
+        decoded = json.loads(raw.decode("utf-8"))
+        if self._format_version < 2:
+            return storage_key, decoded
+        if not isinstance(decoded, dict) or "k" not in decoded or "v" not in decoded:
+            raise VaultError(f"存储记录格式损坏：{ns}")
+        return str(decoded["k"]), decoded["v"]
 
     def put(self, ns: str, key: str, value: Any) -> None:
-        payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        blob = seal(self.key, payload, self._aad(ns, key))
+        sk = self._storage_key(ns, key)
+        payload = self._encode_envelope(key, value)
+        blob = seal(self.key, payload, self._aad(ns, sk))
         self.conn.execute(
-            "INSERT OR REPLACE INTO records(ns, k, blob) VALUES (?,?,?)", (ns, key, blob)
+            "INSERT OR REPLACE INTO records(ns, k, blob) VALUES (?,?,?)", (ns, sk, blob)
         )
         self.conn.commit()
 
     def get(self, ns: str, key: str) -> Any | None:
-        row = self.conn.execute("SELECT blob FROM records WHERE ns=? AND k=?", (ns, key)).fetchone()
+        sk = self._storage_key(ns, key)
+        row = self.conn.execute("SELECT blob FROM records WHERE ns=? AND k=?", (ns, sk)).fetchone()
         if not row:
             return None
         try:
-            return json.loads(unseal(self.key, row[0], self._aad(ns, key)).decode("utf-8"))
+            raw = unseal(self.key, row[0], self._aad(ns, sk))
+            _, val = self._decode_envelope(ns, sk, raw)
+            return val
+        except VaultError:
+            raise
         except Exception as exc:
-            raise VaultError(f"记录解密失败：{ns}/{key}") from exc
+            raise VaultError(f"记录解密失败：{ns}") from exc
 
     def list(self, ns: str) -> list[tuple[str, Any]]:
         rows = self.conn.execute("SELECT k, blob FROM records WHERE ns=?", (ns,)).fetchall()
         out: list[tuple[str, Any]] = []
-        for key, blob in rows:
+        for sk, blob in rows:
             try:
-                out.append((key, json.loads(unseal(self.key, blob, self._aad(ns, key)).decode("utf-8"))))
-            except Exception:
-                continue
+                raw = unseal(self.key, blob, self._aad(ns, sk))
+                biz_key, val = self._decode_envelope(ns, sk, raw)
+                out.append((biz_key, val))
+            except Exception as exc:
+                raise VaultError(f"记录完整性校验失败，数据可能已被篡改：{ns}") from exc
         return out
 
     def delete(self, ns: str, key: str) -> None:
-        self.conn.execute("DELETE FROM records WHERE ns=? AND k=?", (ns, key))
+        sk = self._storage_key(ns, key)
+        self.conn.execute("DELETE FROM records WHERE ns=? AND k=?", (ns, sk))
         self.conn.commit()
 
     def clear(self) -> None:
@@ -159,6 +193,50 @@ class EncryptedStore:
 
     def count(self, ns: str) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM records WHERE ns=?", (ns,)).fetchone()[0]
+
+    def change_passphrase(self, old_passphrase: str, new_passphrase: str) -> None:
+        """修改移动端存储口令，并使用新盐全量重加密（同时升级到 v2 盲索引格式）。"""
+        if len(new_passphrase or "") < 6:
+            raise VaultError("新口令至少 6 位")
+        meta_path = self.path.with_name(self.path.name + ".meta")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        old_salt = bytes.fromhex(meta["salt"])
+        old_key = derive_key(old_passphrase, old_salt)
+        if not hmac.compare_digest(old_key, self.key):
+            raise VaultError("原口令不正确")
+
+        # 先全量解密校验，确保数据完整无损
+        rows = self.conn.execute("SELECT ns, k, blob FROM records").fetchall()
+        decrypted: list[tuple[str, str, Any]] = []
+        for ns, sk, blob in rows:
+            try:
+                raw = unseal(self.key, blob, self._aad(ns, sk))
+                biz_key, val = self._decode_envelope(ns, sk, raw)
+                decrypted.append((ns, biz_key, val))
+            except Exception as exc:
+                raise VaultError("存在损坏记录，无法完成口令重加密") from exc
+
+        salt_new = new_salt()
+        key_new = derive_key(new_passphrase, salt_new)
+        verifier_new = seal(key_new, b"ok", VAULT_TAG)
+
+        reencrypted: list[tuple[str, str, bytes]] = []
+        for ns, biz_key, val in decrypted:
+            sk_new = self._storage_key(ns, biz_key, key_bytes=key_new, version=SCHEMA_VERSION)
+            payload = self._encode_envelope(biz_key, val, version=SCHEMA_VERSION)
+            reencrypted.append((ns, sk_new, seal(key_new, payload, self._aad(ns, sk_new))))
+
+        with self.conn:
+            self.conn.execute("DELETE FROM records")
+            self.conn.executemany("INSERT INTO records(ns, k, blob) VALUES (?,?,?)", reencrypted)
+
+        meta_path.write_text(
+            json.dumps({"salt": salt_new.hex(), "verifier": verifier_new.hex(), "v": SCHEMA_VERSION}),
+            encoding="utf-8",
+        )
+        self._key = key_new
+        self.passphrase = new_passphrase
+        self._format_version = SCHEMA_VERSION
 
 
 class MobileRepository:
@@ -246,35 +324,53 @@ class MobileRepository:
         rows.sort(key=lambda r: r.get("ts", ""), reverse=True)
         return rows[:limit]
 
-    # ---- 规则确认 ----
-    def get_confirmations(self) -> dict[str, list[str]]:
+    # ---- 规则确认（支持按案件批次作用域隔离） ----
+    def get_confirmations(self, scope: str = DEFAULT_CONFIRM_SCOPE) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
         for _, value in self.store.list(NS_CONFIRM):
+            rec_scope = value.get("scope", DEFAULT_CONFIRM_SCOPE)
+            if rec_scope != scope:
+                continue
             rule_id = value.get("rule_id", "")
             item = value.get("item", "")
             if rule_id and item:
                 result.setdefault(rule_id, []).append(item)
         return result
 
-    def set_confirmation(self, rule_id: str, item: str, confirmed: bool) -> None:
-        key = f"{rule_id}|{item}"
+    def set_confirmation(
+        self,
+        rule_id: str,
+        item: str,
+        confirmed: bool,
+        scope: str = DEFAULT_CONFIRM_SCOPE,
+    ) -> None:
+        key = f"{scope}|{rule_id}|{item}"
         if confirmed:
             self.store.put(
                 NS_CONFIRM,
                 key,
-                {"rule_id": rule_id, "item": item, "confirmed_at": datetime.now().isoformat(timespec="seconds")},
+                {
+                    "scope": scope,
+                    "rule_id": rule_id,
+                    "item": item,
+                    "confirmed_at": datetime.now().isoformat(timespec="seconds"),
+                },
             )
         else:
             self.store.delete(NS_CONFIRM, key)
-        self.log("规则确认" if confirmed else "取消确认", rule_id, item)
+            # 兼容清理早期不带 scope 前缀的旧记录
+            if scope == DEFAULT_CONFIRM_SCOPE:
+                self.store.delete(NS_CONFIRM, f"{rule_id}|{item}")
+        self.log("规则确认" if confirmed else "取消确认", f"{rule_id} ({scope})", item)
 
-    def clear_confirmations(self) -> None:
-        for key, _ in self.store.list(NS_CONFIRM):
-            self.store.delete(NS_CONFIRM, key)
+    def clear_confirmations(self, scope: str | None = None) -> None:
+        for key, value in self.store.list(NS_CONFIRM):
+            if scope is None or value.get("scope", DEFAULT_CONFIRM_SCOPE) == scope:
+                self.store.delete(NS_CONFIRM, key)
 
     # ---- LPR ----
     def load_lpr(self):
-        from ..core.interest import LprEntry, LprTable
+        from ..core.interest import LprTable
 
         data = self.store.get(NS_SETTING, "__lpr__")
         if not data:

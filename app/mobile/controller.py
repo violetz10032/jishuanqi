@@ -19,10 +19,11 @@ from ..core.distribution import (
     DistributionRequest,
     DistributionResult,
 )
-from ..core.models import DEBTOR_NATURAL, Case
+from ..core.models import DEBTOR_NATURAL, Case, new_entity_id
 from ..core.money import D, fmt
 from ..rules.engine import RuleSet
 from ..service import params_from_settings, run_workflow, write_reports
+from ..storage.repo import DEFAULT_CONFIRM_SCOPE, confirmation_scope_for_cases
 from .store import EncryptedStore, MobileRepository
 
 
@@ -69,6 +70,7 @@ class MobileController:
         self.cases: list[Case] = []
         self.cutoff: date = date.today()
         self.workflow = None
+        self._confirm_scope: str = DEFAULT_CONFIRM_SCOPE
         self.last_error: str = ""
         self.refresh()
 
@@ -81,7 +83,7 @@ class MobileController:
 
     def new_case(self, case_no: str, debtor: str = "", debtor_type: str = DEBTOR_NATURAL) -> Case:
         case = Case(
-            id=f"CASE-{date.today().strftime('%Y%m%d')}-{len(self.cases) + 1:03d}",
+            id=new_entity_id("CASE"),
             case_no=case_no or "新案件",
             debtor=debtor,
             debtor_type=debtor_type,
@@ -111,13 +113,24 @@ class MobileController:
         self.repo.save_case(case)
 
     # ---------- 核算 ----------
-    def compute(self, cutoff: date, facts_extra: dict | None = None):
+    def compute(
+        self,
+        cutoff: date,
+        facts_extra: dict | None = None,
+        case_ids: list[str] | None = None,
+    ):
         self.cutoff = cutoff
-        cases = [c for c in self.repo.list_cases()]
-        self.cases = cases
+        all_cases = [c for c in self.repo.list_cases()]
+        self.cases = all_cases
+        if case_ids is not None:
+            selected = set(case_ids)
+            cases = [c for c in all_cases if c.id in selected]
+        else:
+            cases = all_cases
         if not cases or not any(c.claims for c in cases):
             self.last_error = "请先录入案件与债权"
             return None
+        self._confirm_scope = confirmation_scope_for_cases(cases)
         params = params_from_settings(self.repo.all_settings())
         facts = {
             "lpr_verified": self.repo.get_setting("lpr_verified") == "1",
@@ -129,7 +142,7 @@ class MobileController:
                 cutoff=cutoff,
                 lpr=self.repo.load_lpr(),
                 rule_set=self.rules,
-                confirmations=self.repo.get_confirmations(),
+                confirmations=self.repo.get_confirmations(scope=self._confirm_scope),
                 params=params,
                 request=None,
                 facts_extra=facts,
@@ -152,6 +165,7 @@ class MobileController:
         court_costs: Decimal | str = "0",
         basis: str = BASIS_PRINCIPAL,
         fee_case_no: str = "",
+        fee_offsets_claim: bool = False,
     ):
         if self.workflow is None:
             self.last_error = "请先执行核算"
@@ -162,6 +176,7 @@ class MobileController:
             court_costs=D(court_costs),
             basis=basis,
             fee_case_no=fee_case_no,
+            fee_offsets_claim=fee_offsets_claim,
             mode=mode,
             settle_priority_first=priority_first,
             tie_break=tie_break,
@@ -173,7 +188,7 @@ class MobileController:
                 cutoff=self.cutoff,
                 lpr=self.repo.load_lpr(),
                 rule_set=self.rules,
-                confirmations=self.repo.get_confirmations(),
+                confirmations=self.repo.get_confirmations(scope=self._confirm_scope),
                 params=params_from_settings(self.repo.all_settings()),
                 request=request,
                 facts_extra={
@@ -193,6 +208,7 @@ class MobileController:
         if not self.workflow:
             return []
         rows = []
+        current_conf = self.repo.get_confirmations(scope=self._confirm_scope)
         for ev in self.workflow.evaluations:
             rows.append(
                 {
@@ -202,7 +218,7 @@ class MobileController:
                     "status_code": ev.status,
                     "pending": len(ev.pending_confirmations),
                     "confirmations": list(ev.rule.manual_confirm),
-                    "confirmed": list(self.repo.get_confirmations().get(ev.rule.id, [])),
+                    "confirmed": list(current_conf.get(ev.rule.id, [])),
                     "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
                     "summary": ev.rule.summary,
                     "notes": ev.rule.notes,
@@ -211,7 +227,7 @@ class MobileController:
         return rows
 
     def confirm(self, rule_id: str, item: str, confirmed: bool) -> None:
-        self.repo.set_confirmation(rule_id, item, confirmed)
+        self.repo.set_confirmation(rule_id, item, confirmed, scope=self._confirm_scope)
         if self.workflow:
             from ..rules.engine import build_facts
 
@@ -219,7 +235,9 @@ class MobileController:
                 self.workflow.cases,
                 {"lpr_verified": self.repo.get_setting("lpr_verified") == "1"},
             )
-            self.workflow.evaluations = self.rules.evaluate(facts, self.repo.get_confirmations())
+            self.workflow.evaluations = self.rules.evaluate(
+                facts, self.repo.get_confirmations(scope=self._confirm_scope)
+            )
 
     # ---------- 展示数据 ----------
     def result_rows(self) -> list[ComputeSummary]:
@@ -273,28 +291,14 @@ class MobileController:
         if not self.workflow.review.passed:
             raise RuntimeError("复核存在错误项，禁止导出正式文书")
         snapshot = self.workflow.snapshot
-        out = Path(out_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        base = snapshot["snapshot_id"]
-        paths: dict[str, Path] = {}
-
-        from ..export.word_export import DOCX_AVAILABLE, export_word
-
-        if DOCX_AVAILABLE:
-            paths["word"] = export_word(snapshot, out / f"{base}.docx", debtor=debtor)
-        else:
-            from ..export.docx_lite import build_docx
-
-            paths["word"] = build_docx(snapshot, out / f"{base}.docx", debtor=debtor)
-
-        from ..export.excel_export import export_excel
-        from ..export.pdf_export import export_pdf
-
-        paths["excel"] = export_excel(snapshot, out / f"{base}.xlsx")
-        paths["pdf"] = export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor)
-
+        paths = write_reports(snapshot, out_dir, debtor=debtor)
         self.repo.save_snapshot(snapshot)
         return paths
+
+    # ---------- 安全 ----------
+    def change_passphrase(self, old_passphrase: str, new_passphrase: str) -> None:
+        self.repo.store.change_passphrase(old_passphrase, new_passphrase)
+        self.repo.log("修改存储口令")
 
     # ---------- 设置 ----------
     def settings(self) -> dict[str, str]:

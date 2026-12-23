@@ -192,6 +192,8 @@ class DistributionResult:
     trace: list[str] = field(default_factory=list)
     basis_total: Decimal = ZERO           # 参与比例分配的基数合计
     ordinary_pool: Decimal = ZERO         # 进入普通债权分配的款项
+    ordinary_basis_total: Decimal = ZERO  # 普通债权实际参与比例分配的基数合计
+    ordinary_allocated: Decimal = ZERO    # 普通债权实际分配合计
 
     @property
     def execution_fee_overflow(self) -> bool:
@@ -199,10 +201,14 @@ class DistributionResult:
 
     @property
     def settle_ratio(self) -> Decimal | None:
-        """清偿率 = 本次实际分配合计 ÷ 分配基数合计。"""
+        """清偿率：比例分配下优先取普通债权池实际清偿比例，避免优先受偿含息导致比例失真或超过 100%。"""
+        if self.request.mode == MODE_PROPORTIONAL and self.ordinary_basis_total > ZERO:
+            ratio = self.ordinary_allocated / self.ordinary_basis_total
+            return min(ratio, Decimal("1")).quantize(Decimal("0.000001"))
         if self.basis_total <= ZERO:
             return None
-        return (self.allocated_total / self.basis_total).quantize(Decimal("0.000001"))
+        ratio = self.allocated_total / self.basis_total
+        return min(ratio, Decimal("1")).quantize(Decimal("0.000001"))
 
     @property
     def settle_ratio_percent(self) -> str:
@@ -318,12 +324,15 @@ def _apply_tie_break(
         base = [min(q2_down(r), c) for r, c in zip(raw, caps)]
         remainder = q2(pool - sum(base, ZERO))
         steps = int(remainder / CENT)
-        idx = 0
-        while steps > 0 and idx < len(base):
-            if base[idx] + CENT <= caps[idx]:
-                base[idx] += CENT
-                steps -= 1
-            idx += 1
+        for _ in range(steps):
+            placed = False
+            for idx in range(len(base)):
+                if base[idx] + CENT <= caps[idx]:
+                    base[idx] += CENT
+                    placed = True
+                    break
+            if not placed:
+                break
         return base
     return _proportional_split(pool, weights, caps)
 
@@ -366,7 +375,10 @@ def distribute(
         costs_before = q2(r.outstanding_costs)
         fee_offset = q2(offsets.get(r.claim_id, ZERO))
         capacity = q2(remaining - fee_offset)
-        rank = rank_of(r.priority_type) if r.is_priority else ORDINARY_RANK
+        if r.is_priority:
+            rank = int(r.priority_rank) if getattr(r, "priority_rank", None) is not None else rank_of(r.priority_type)
+        else:
+            rank = ORDINARY_RANK
         if r.is_priority and r.secured_amount is not None:
             cap = min(q2(r.secured_amount), capacity)
         elif r.is_priority:
@@ -443,6 +455,7 @@ def distribute(
         q2(l.remaining_before - l.fee_offset - l.priority_amount) for l in ordinary_lines
     ]
     ordinary_weights = [min(l.basis_weight, cap) for l, cap in zip(ordinary_lines, capacities)]
+    ordinary_basis_total = q2(sum(ordinary_weights, ZERO))
     basis_total = sum((l.basis_weight for l in lines), ZERO)
 
     if pool > ZERO and ordinary_lines:
@@ -476,12 +489,13 @@ def distribute(
                 warnings.append("自定义分配权重全部为 0，普通债权未分配，请检查。")
             else:
                 total_w = sum(weights, ZERO)
+                pool_before_custom = pool
                 allocate = pool if pool < total_w else total_w
                 pay = _apply_tie_break(allocate, weights, request.tie_break, capacities)
                 for l, amount in zip(ordinary_lines, pay):
                     l.ordinary_amount = amount
                     pool = q2(pool - amount)
-                if total_w < pool:
+                if total_w < pool_before_custom and pool > ZERO:
                     warnings.append("自定义分配金额合计小于可分配金额，存在未分配余额。")
                 trace.append("普通债权按自定义比例/金额分配。")
         else:
@@ -500,6 +514,7 @@ def distribute(
                     f"{(allocate / total_w * 100).quantize(Decimal('0.01'))}%，尾差按所选规则补足。"
                 )
 
+    ordinary_allocated = q2(sum((l.ordinary_amount for l in lines), ZERO))
     allocated_total = q2(sum((l.total for l in lines), ZERO))
     unallocated = q2(distributable - allocated_total)
     if unallocated < ZERO:
@@ -525,4 +540,6 @@ def distribute(
         trace=trace,
         basis_total=basis_total,
         ordinary_pool=q2(ordinary_pool),
+        ordinary_basis_total=ordinary_basis_total,
+        ordinary_allocated=ordinary_allocated,
     )

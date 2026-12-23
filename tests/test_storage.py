@@ -8,11 +8,11 @@ import pytest
 
 from app.storage import repo
 from app.storage.crypto import EncryptionError
-from app.storage.db import HAVE_SQLCIPHER, Database
+from app.storage.db import HAVE_ENCRYPTION, Database
 
 from helpers import case, claim
 
-pytestmark = pytest.mark.skipif(not HAVE_SQLCIPHER, reason="需要 SQLCipher 驱动")
+pytestmark = pytest.mark.skipif(not HAVE_ENCRYPTION, reason="需要数据库加密后端")
 
 
 def open_db(tmp_path, password="Test-Pass-123"):
@@ -99,3 +99,37 @@ def test_lpr_seed_loaded(tmp_path):
     table = repo.load_lpr(db)
     assert len(table) >= 10
     db.close()
+
+
+def test_change_passphrase_reencrypts_database(tmp_path):
+    db = open_db(tmp_path, "Old-Pass-123")
+    repo.save_case(db, case(cid="c1", claims=[claim(cid="cl1", principal="8888")]))
+    db.change_passphrase("Old-Pass-123", "New-Pass-456")
+    db.close()
+
+    with pytest.raises(EncryptionError):
+        Database(tmp_path / "data.db", "Old-Pass-123").open()
+
+    db2 = Database(tmp_path / "data.db", "New-Pass-456").open()
+    loaded = repo.list_cases(db2)
+    assert len(loaded) == 1
+    assert loaded[0].claims[0].principal == Decimal("8888")
+    db2.close()
+
+
+def test_confirmation_scopes_isolated(tmp_path):
+    db = open_db(tmp_path)
+    scope_a = repo.confirmation_scope_for_cases([case(cid="c1")])
+    scope_b = repo.confirmation_scope_for_cases([case(cid="c2")])
+    assert scope_a != scope_b
+    repo.set_confirmation(db, "R-01", "确认事项1", True, scope=scope_a)
+    assert "R-01" in repo.get_confirmations(db, scope=scope_a)
+    assert "R-01" not in repo.get_confirmations(db, scope=scope_b)
+    db.close()
+
+
+def test_truncated_backup_raises_encryption_error(tmp_path):
+    from app.storage.crypto import BUNDLE_MAGIC, open_bytes
+
+    with pytest.raises(EncryptionError):
+        open_bytes(BUNDLE_MAGIC + b"short", "any-pass")

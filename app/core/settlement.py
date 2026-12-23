@@ -22,7 +22,7 @@ from decimal import Decimal
 from typing import Any
 
 from .calendar_utils import d2s, half_open_end
-from .interest import LprTable, resolve_annual_rate
+from .interest import LprTable, detect_segment_overlaps, resolve_annual_rate
 from .models import (
     PAY_AUCTION,
     PAY_SEIZURE,
@@ -155,6 +155,7 @@ class ClaimResult:
     outstanding_general_interest: Decimal
     outstanding_double_interest: Decimal
     priority_type: str = PRIORITY_NONE
+    priority_rank: int | None = None
     secured_amount: Decimal | None = None
     measure_date: date | None = None
     intervals: list[AccrualInterval] = field(default_factory=list)
@@ -193,6 +194,7 @@ class ClaimResult:
             "outstanding_double_interest": str(self.outstanding_double_interest),
             "total_outstanding": str(self.total_outstanding),
             "priority_type": self.priority_type,
+            "priority_rank": self.priority_rank,
             "secured_amount": str(self.secured_amount) if self.secured_amount is not None else None,
             "measure_date": d2s(self.measure_date),
             "intervals": [i.to_dict() for i in self.intervals],
@@ -219,6 +221,7 @@ class ClaimResult:
             outstanding_general_interest=D(data.get("outstanding_general_interest", "0")),
             outstanding_double_interest=D(data.get("outstanding_double_interest", "0")),
             priority_type=data.get("priority_type", PRIORITY_NONE),
+            priority_rank=int(data["priority_rank"]) if data.get("priority_rank") is not None else None,
             secured_amount=D(data["secured_amount"]) if data.get("secured_amount") else None,
             measure_date=date.fromisoformat(data["measure_date"]) if data.get("measure_date") else None,
             warnings=list(data.get("warnings", [])),
@@ -260,6 +263,21 @@ def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str
     for bucket in order:
         if remaining <= ZERO:
             break
+        if bucket == "general_interest":
+            # 先冲抵生效文书已确定的固定利息，再冲抵迟延履行期间新增的一般债务利息
+            fixed_avail = state.get("fixed_interest", ZERO)
+            accrued_avail = state["general_interest"]
+            available = q2(fixed_avail + accrued_avail)
+            if available <= ZERO:
+                continue
+            take = available if available < remaining else remaining
+            take_fixed = fixed_avail if fixed_avail < take else take
+            take_accrued = q2(take - take_fixed)
+            state["fixed_interest"] = q2(fixed_avail - take_fixed)
+            state["general_interest"] = q2(accrued_avail - take_accrued)
+            remaining = q2(remaining - take)
+            app.to_general_interest = take
+            continue
         available = state[bucket]
         if available <= ZERO:
             continue
@@ -268,8 +286,6 @@ def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str
         remaining = q2(remaining - take)
         if bucket == "cost":
             app.to_cost = take
-        elif bucket == "general_interest":
-            app.to_general_interest = take
         elif bucket == "principal":
             app.to_principal = take
         else:
@@ -318,13 +334,17 @@ def compute_claim(
         )
     valid_payments.sort(key=lambda p: (p.date, p.amount))
 
-    # ---- 初始状态 ----
+    # ---- 初始状态（固定利息与新增一般利息分桶，避免加倍基数把新增一般利息滚入产生复利） ----
     state = {
         "cost": q2(claim.court_costs),
-        "general_interest": q2(claim.fixed_interest),
+        "fixed_interest": q2(claim.fixed_interest),
+        "general_interest": ZERO,
         "principal": q2(claim.principal),
         "double_interest": ZERO,
     }
+
+    if detect_segment_overlaps(claim.rate_segments):
+        warnings.append("利率分段存在日期重叠，重叠期间已按起始日较晚的分段计息，请核对分段起止日。")
 
     # ---- 构建时间轴切点（内部为左闭右开区间） ----
     anchors: list[date] = [cutoff]
@@ -386,7 +406,7 @@ def compute_claim(
             if params.double_base_includes_costs:
                 double_base += state["cost"]
             if params.double_base_includes_fixed_interest:
-                double_base += state["general_interest"]
+                double_base += state["fixed_interest"]
             if double_base > ZERO:
                 double_interest = q2(double_base * params.double_rate_daily * days)
 
@@ -441,9 +461,10 @@ def compute_claim(
         total_paid=total_paid,
         outstanding_principal=q2(state["principal"]),
         outstanding_costs=q2(state["cost"]),
-        outstanding_general_interest=q2(state["general_interest"]),
+        outstanding_general_interest=q2(state["fixed_interest"] + state["general_interest"]),
         outstanding_double_interest=q2(state["double_interest"]),
         priority_type=claim.priority.type,
+        priority_rank=claim.priority.rank,
         secured_amount=claim.priority.secured_amount,
         measure_date=case.measure_date,
         intervals=intervals,

@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from .storage.crypto import EncryptionError, EncryptionUnavailable
-from .storage.db import HAVE_SQLCIPHER, Database
+from .storage.db import HAVE_ENCRYPTION, Database
 from .ui.dialogs import PassphraseDialog
 from .ui.main_window import MainWindow
 from .version import APP_NAME, APP_VERSION
@@ -27,12 +27,12 @@ def open_database(db_path: Path, allow_plaintext: bool) -> Database | None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not db_path.exists()
 
-    if not HAVE_SQLCIPHER and not allow_plaintext:
+    if not HAVE_ENCRYPTION and not allow_plaintext:
         QMessageBox.critical(
             None,
-            "缺少加密驱动",
-            "未检测到 SQLCipher 驱动，为避免以明文保存案件数据，程序拒绝启动。\n"
-            "请安装 sqlcipher3 后重试；确需在无加密环境演示时，可使用 --plaintext 参数。",
+            "缺少加密能力",
+            "未检测到可用的数据库加密后端，为避免以明文保存案件数据，程序拒绝启动。\n"
+            "请确认已安装 cryptography 或 sqlcipher3；确需在无加密环境演示时，可使用 --plaintext 参数。",
         )
         return None
 

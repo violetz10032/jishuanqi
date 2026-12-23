@@ -50,30 +50,35 @@ def _doc_date(snapshot: dict[str, Any], meta: dict[str, Any]) -> str:
 
 
 def detail_rows(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, Any]]:
-    """分配明细表的数据行：一案一行。"""
+    """分配明细表的数据行：每条债权一行，同案费用不重复计入。"""
     ctx = _snapshot_parts(snapshot, "", debtor)
     results, cases, dist, req = ctx["results"], ctx["cases"], ctx["dist"], ctx["req"]
     fee_case = req.get("fee_case_no") or ""
     case_by_no = {c.get("case_no"): c for c in cases}
     paid = {line["claim_id"]: D(line["total"]) for line in dist.get("lines") or []}
+    seen_cases: set[str] = set()
 
     rows: list[dict[str, Any]] = []
     for index, r in enumerate(results, start=1):
-        case = case_by_no.get(r["case_no"], {})
-        case_cost = sum((D(cl.get("court_costs", "0")) for cl in case.get("claims") or []), D("0"))
-        case_fee = D(case.get("execution_fee", "0"))
-        if fee_case and r["case_no"] == fee_case:
-            # 参考文稿中执行费、受理费只在扣划来源案件项下收取
-            case_cost = max(case_cost, D(req.get("court_costs", "0")))
+        case_no = r["case_no"]
+        case = case_by_no.get(case_no, {})
+        first_in_case = case_no not in seen_cases
+        seen_cases.add(case_no)
+
+        claim_cost = D(r.get("court_costs_in", "0"))
+        case_fee = D(case.get("execution_fee", "0")) if first_in_case else D("0")
+        if first_in_case and fee_case and case_no == fee_case:
+            # 参考文稿中优先收取的执行费、受理费归属在扣划来源案件首行展示，避免同案多债权重复累加
+            claim_cost = max(claim_cost, D(req.get("court_costs", "0")))
             case_fee = max(case_fee, D(req.get("execution_fee", "0")))
         rows.append(
             {
                 "no": index,
-                "case_no": r["case_no"],
+                "case_no": case_no,
                 "creditor": r["creditor"],
                 "debtor": case.get("debtor") or ctx["debtor"],
                 "principal": D(r["outstanding_principal"]),
-                "court_costs": case_cost,
+                "court_costs": claim_cost,
                 "execution_fee": case_fee,
                 "amount": paid.get(r["claim_id"], D("0")),
             }
@@ -127,6 +132,24 @@ def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "widths": [1.0, 3.4, 1.7, 2.5, 2.3, 1.6, 1.6, 2.0], "align": "center"}
 
 
+def _principle_clause(dist: dict[str, Any], req: dict[str, Any]) -> str:
+    """根据实际分配方式与优先债权受偿情况生成分配原则表述。"""
+    priority_paid = sum((D(l.get("priority_amount", "0")) for l in dist.get("lines") or []), D("0"))
+    prefix = "依法先行清偿享有优先受偿权的债权后，" if priority_paid > 0 else ""
+    mode = req.get("mode") or "proportional"
+    if mode == "sequential":
+        body = "对于普通债权，按照执行法院采取查封、扣押、冻结等执行措施的先后顺序依次受偿"
+    elif mode == "custom":
+        body = "按照经审查确认的自定义比例或金额方案进行分配"
+    else:
+        body = (
+            "以申请执行案件尚未清偿的本金为基数按比例分配"
+            if req.get("basis") == "principal"
+            else "以各债权人尚未清偿的债权总额为基数按比例分配"
+        )
+    return prefix + body
+
+
 def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[str, Any]]:
     """方案正文的第一至第四部分（评议笔录复用同样内容）。"""
     ctx = _snapshot_parts(snapshot, court, debtor)
@@ -139,11 +162,17 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
     # 一、案件情况及财产执行情况
     blocks.append({"kind": "head", "text": f"一、涉及{name}的案件情况及财产执行情况"})
     total_principal = sum((r["principal"] for r in rows), D("0"))
+    unique_cases = len({r["case_no"] for r in rows})
+    count_desc = (
+        f"{unique_cases}件"
+        if unique_cases == len(rows)
+        else f"{unique_cases}件（涉及债权{len(rows)}笔）"
+    )
     blocks.append(
         {
             "kind": "para",
             "text": (
-                f"（一）本院执行的以{name}为被执行人的尚未执行完毕的案件共{len(rows)}件，"
+                f"（一）本院执行的以{name}为被执行人的尚未执行完毕的案件共{count_desc}，"
                 f"尚未清偿债务本金{fmt(total_principal)}元。具体如下："
             ),
         }
@@ -176,11 +205,7 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
     # 二、分配原则
     blocks.append({"kind": "head", "text": "二、分配原则"})
     if dist:
-        basis_text = (
-            "以申请执行案件尚未清偿的本金为基数按比例分配"
-            if req.get("basis") == "principal"
-            else "以各债权人尚未清偿的债权总额为基数按比例分配"
-        )
+        basis_text = _principle_clause(dist, req)
         blocks.append(
             {
                 "kind": "para",
@@ -196,7 +221,10 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
         fee_total = D(req.get("fee_total", "0"))
         distributable = D(dist.get("distributable", "0"))
         basis_total = D(dist.get("basis_total", "0"))
+        ordinary_pool = D(dist.get("ordinary_pool", str(distributable)))
+        priority_paid = sum((D(l.get("priority_amount", "0")) for l in dist.get("lines") or []), D("0"))
         ratio = dist.get("settle_ratio_percent", "")
+        mode = req.get("mode") or "proportional"
         fee_case = req.get("fee_case_no") or ""
         lead = f"{fee_case}执行案件" if fee_case else "本案执行所得款"
         sentence = (
@@ -204,10 +232,40 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
             f"案件受理费{fmt(req.get('court_costs', '0'))}元，此次分配中优先收取，"
             f"合计{fmt(fee_total)}元。剩余可分配金额为：{fmt(distributable)}元。"
         )
-        if ratio:
+        if priority_paid > 0:
+            sentence += f"其中优先债权先行受偿{fmt(priority_paid)}元，剩余普通债权可分配金额为{fmt(ordinary_pool)}元。"
+        if mode == "proportional" and ratio:
+            if priority_paid > 0:
+                ord_basis = sum(
+                    (
+                        min(
+                            D(l.get("basis_weight", "0")),
+                            D(l.get("remaining_before", "0")) - D(l.get("fee_offset", "0")) - D(l.get("priority_amount", "0")),
+                        )
+                        for l in dist.get("lines") or []
+                        if D(l.get("remaining_before", "0")) - D(l.get("fee_offset", "0")) - D(l.get("priority_amount", "0")) > 0
+                    ),
+                    D("0"),
+                )
+                if ord_basis > 0 and ordinary_pool > 0:
+                    sentence += (
+                        f"普通债权参与分配基数合计为：{fmt(ord_basis)}元。"
+                        f"普通债权清偿率为{fmt(min(ordinary_pool, ord_basis))}÷{fmt(ord_basis)}≈{ratio}。"
+                    )
+            else:
+                sentence += (
+                    f"参与分配基数合计为：{fmt(basis_total)}元。"
+                    f"清偿率为{fmt(distributable)}÷{fmt(basis_total)}≈{ratio}。"
+                )
+        elif mode == "sequential":
             sentence += (
-                f"参与分配基数合计为：{fmt(basis_total)}元。"
-                f"清偿率为{fmt(distributable)}÷{fmt(basis_total)}≈{ratio}。"
+                f"按执行措施先后顺序分配合计{fmt(dist.get('allocated_total', '0'))}元，"
+                f"未分配余额{fmt(dist.get('unallocated', '0'))}元。"
+            )
+        elif mode == "custom":
+            sentence += (
+                f"按自定义方案实际分配合计{fmt(dist.get('allocated_total', '0'))}元，"
+                f"未分配余额{fmt(dist.get('unallocated', '0'))}元。"
             )
         blocks.append({"kind": "para", "text": sentence})
     else:
@@ -230,8 +288,9 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
     blocks.extend(_sections(snapshot, court, debtor))
 
     # 五、分配法律依据
+    mode = ctx["req"].get("mode") or "proportional"
     blocks.append({"kind": "head", "text": "五、分配法律依据"})
-    for item in legal_texts.ARTICLES:
+    for item in legal_texts.articles_for_mode(mode):
         blocks.append({"kind": "small", "text": legal_texts.format_article(item)})
     blocks.append(
         {
@@ -258,7 +317,7 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
     ]
     for note in notes:
         blocks.append({"kind": "small", "text": note})
-    pending = legal_texts.unverified()
+    pending = legal_texts.unverified(mode)
     if pending:
         blocks.append(
             {
@@ -299,11 +358,11 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
             blocks.append(block)
 
     blocks.append({"kind": "para", "text": "请合议庭评议？"})
-    basis_text = (
-        "执行所得款优先扣除执行费、诉讼费，以申请执行案件尚未清偿的本金为基数按比例分配"
-        if ctx["req"].get("basis") == "principal"
-        else "执行所得款优先扣除执行费、诉讼费，以尚未清偿的债权总额为基数按比例分配"
-    )
+    mode = ctx["req"].get("mode") or "proportional"
+    if ctx["dist"]:
+        basis_text = f"执行所得款优先扣除执行费、诉讼费，{_principle_clause(ctx['dist'], ctx['req'])}"
+    else:
+        basis_text = "本次仅对各案债权金额进行核算确认"
     blocks.append(
         {
             "kind": "para",
@@ -316,7 +375,7 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
         {
             "kind": "para",
             "text": (
-                f"{handler}：经合议庭评议，形成一致意见：依照{legal_texts.citation_chain()}，"
+                f"{handler}：经合议庭评议，形成一致意见：依照{legal_texts.citation_chain(mode)}，"
                 f"对被执行人{name}执行到位款项进行分配，明细表如下："
             ),
         }

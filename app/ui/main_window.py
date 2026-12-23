@@ -56,13 +56,15 @@ from ..core.models import (
     PRIORITY_LABELS,
     Case,
     Claim,
+    new_entity_id,
 )
 from ..core.money import D, fmt
 from ..rules.engine import RuleSet, build_facts
 from ..service import params_from_settings, run_workflow, write_reports
 from ..storage import repo
 from ..storage.db import Database
-from .dialogs import ClaimDialog, parse_money
+from ..version import APP_VERSION
+from .dialogs import ChangePassphraseDialog, ClaimDialog, parse_money
 
 DEBTOR_CHOICES = [DEBTOR_NATURAL, DEBTOR_OTHER_ORG, DEBTOR_LEGAL_PERSON]
 
@@ -74,6 +76,36 @@ def _date_edit(value: date | None = None) -> QDateEdit:
     picked = value or date.today()
     edit.setDate(QDate(picked.year, picked.month, picked.day))
     return edit
+
+
+class _OptionalDateEdit(QWidget):
+    """支持留空（None）的日期选择控件，避免未填日期时默认填入今日或跨案件残留。"""
+
+    def __init__(self, value: date | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.chk = QCheckBox()
+        self.edit = _date_edit(value)
+        self.chk.toggled.connect(self.edit.setEnabled)
+        lay.addWidget(self.chk)
+        lay.addWidget(self.edit, 1)
+        self.set_date(value)
+
+    def set_date(self, value: date | None) -> None:
+        if value is None:
+            self.chk.setChecked(False)
+            self.edit.setEnabled(False)
+        else:
+            self.chk.setChecked(True)
+            self.edit.setEnabled(True)
+            self.edit.setDate(QDate(value.year, value.month, value.day))
+
+    def get_date(self) -> date | None:
+        if not self.chk.isChecked():
+            return None
+        return self.edit.date().toPython()
 
 
 def _item(text: object, align_right: bool = False) -> QTableWidgetItem:
@@ -90,16 +122,25 @@ class MainWindow(QMainWindow):
         self.db = db
         self.cases: list[Case] = []
         self.rule_set = RuleSet.load()
-        self.confirmations: dict[str, list[str]] = repo.get_confirmations(db)
+        self._confirm_scope: str = repo.DEFAULT_CONFIRM_SCOPE
+        self.confirmations: dict[str, list[str]] = repo.get_confirmations(db, scope=self._confirm_scope)
         self.workflow = None
         self._last_request: DistributionRequest | None = None
         self._current_case: Case | None = None
         self._snapshot_saved = True
+        self._saved_weights: dict[str, str] = {}
 
-        self.setWindowTitle("执行款核算与分配工具 V1.0（离线）")
+        self.setWindowTitle(f"执行款核算与分配工具 V{APP_VERSION}（离线）")
         self.resize(1280, 860)
         self._build_ui()
         self._load_cases()
+
+    def _encryption_label(self) -> str:
+        if not self.db.encrypted:
+            return "⚠ 未加密（明文模式）"
+        if self.db.encryption_backend == "sqlcipher":
+            return "SQLCipher 已加密"
+        return "AES-256-GCM 整库加密"
 
     # ================= 界面骨架 =================
     def _build_ui(self) -> None:
@@ -114,7 +155,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
 
         status = self.statusBar()
-        enc = "SQLCipher 已加密" if self.db.encrypted else "⚠ 未加密（明文模式）"
+        enc = self._encryption_label()
         status.showMessage(f"数据库：{self.db.path} ｜ {enc} ｜ 规则版本 {self.rule_set.version}")
         if not self.db.encrypted:
             status.setStyleSheet("color:#B45309;")
@@ -125,10 +166,17 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(w)
 
         left = QVBoxLayout()
-        left.addWidget(QLabel("案件列表"))
+        left.addWidget(QLabel("案件列表（勾选参与本次核算与分配）"))
         self.lst_cases = QListWidget()
         self.lst_cases.currentRowChanged.connect(self._on_case_selected)
         left.addWidget(self.lst_cases, 1)
+        sel_btns = QHBoxLayout()
+        b_sel_all = QPushButton("全选")
+        b_sel_debtor = QPushButton("仅选同被执行人")
+        b_sel_all.clicked.connect(self._check_all_cases)
+        b_sel_debtor.clicked.connect(self._check_same_debtor_cases)
+        sel_btns.addWidget(b_sel_all); sel_btns.addWidget(b_sel_debtor)
+        left.addLayout(sel_btns)
         btns = QHBoxLayout()
         b_new = QPushButton("新增")
         b_batch = QPushButton("批量新增")
@@ -151,10 +199,10 @@ class MainWindow(QMainWindow):
             self.cb_debtor_type.addItem(DEBTOR_TYPE_LABELS[key], key)
         self.ed_court = QLineEdit()
         self.ed_judgment = QLineEdit()
-        self.de_effective = _date_edit()
+        self.de_effective = _OptionalDateEdit()
         self.sp_perform = QLineEdit("0")
-        self.de_expiry = _date_edit()
-        self.de_measure = _date_edit()
+        self.de_expiry = _OptionalDateEdit()
+        self.de_measure = _OptionalDateEdit()
         self.ed_fee = QLineEdit("0")
         self.ed_case_note = QLineEdit()
 
@@ -210,13 +258,48 @@ class MainWindow(QMainWindow):
         holder.setLayout(layout)
         return holder
 
-    def _load_cases(self) -> None:
+    def _load_cases(self, *, select_id: str | None = None) -> None:
+        prev_checked = {
+            self.lst_cases.item(i).data(Qt.UserRole): self.lst_cases.item(i).checkState() == Qt.Checked
+            for i in range(self.lst_cases.count())
+        }
         self.cases = repo.list_cases(self.db)
         self.lst_cases.clear()
-        for c in self.cases:
-            self.lst_cases.addItem(f"{c.case_no}　{c.debtor or '（未填被执行人）'}")
+        select_row = 0
+        for idx, c in enumerate(self.cases):
+            item = QListWidgetItem(f"{c.case_no}　{c.debtor or '（未填被执行人）'}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            checked = prev_checked.get(c.id, True)
+            item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+            item.setData(Qt.UserRole, c.id)
+            self.lst_cases.addItem(item)
+            if select_id and c.id == select_id:
+                select_row = idx
         if self.cases:
-            self.lst_cases.setCurrentRow(0)
+            self.lst_cases.setCurrentRow(select_row)
+
+    def _check_all_cases(self) -> None:
+        for i in range(self.lst_cases.count()):
+            self.lst_cases.item(i).setCheckState(Qt.Checked)
+
+    def _check_same_debtor_cases(self) -> None:
+        if not self._current_case:
+            return
+        target = (self.ed_debtor.text().strip() or self._current_case.debtor or "").strip()
+        if not target:
+            QMessageBox.information(self, "提示", "当前案件尚未填写被执行人名称")
+            return
+        for i, c in enumerate(self.cases):
+            state = Qt.Checked if (c.debtor or "").strip() == target else Qt.Unchecked
+            self.lst_cases.item(i).setCheckState(state)
+
+    def _selected_cases_for_run(self) -> list[Case]:
+        checked_ids = {
+            self.lst_cases.item(i).data(Qt.UserRole)
+            for i in range(self.lst_cases.count())
+            if self.lst_cases.item(i).checkState() == Qt.Checked
+        }
+        return [c for c in self.cases if c.id in checked_ids]
 
     def _on_case_selected(self, row: int) -> None:
         if row < 0 or row >= len(self.cases):
@@ -230,13 +313,10 @@ class MainWindow(QMainWindow):
         self.cb_debtor_type.setCurrentIndex(max(idx, 0))
         self.ed_court.setText(c.court)
         self.ed_judgment.setText(c.judgment_no)
-        if c.effective_date:
-            self.de_effective.setDate(QDate(c.effective_date.year, c.effective_date.month, c.effective_date.day))
+        self.de_effective.set_date(c.effective_date)
         self.sp_perform.setText(str(c.perform_days))
-        if c.expiry_date:
-            self.de_expiry.setDate(QDate(c.expiry_date.year, c.expiry_date.month, c.expiry_date.day))
-        if c.measure_date:
-            self.de_measure.setDate(QDate(c.measure_date.year, c.measure_date.month, c.measure_date.day))
+        self.de_expiry.set_date(c.expiry_date)
+        self.de_measure.set_date(c.measure_date)
         self.ed_fee.setText(str(c.execution_fee))
         self.ed_case_note.setText(c.note)
         self._refresh_claims_table()
@@ -263,18 +343,18 @@ class MainWindow(QMainWindow):
         case.debtor_type = self.cb_debtor_type.currentData()
         case.court = self.ed_court.text().strip()
         case.judgment_no = self.ed_judgment.text().strip()
-        case.effective_date = self.de_effective.date().toPython()
+        case.effective_date = self.de_effective.get_date()
         case.perform_days = int(self.sp_perform.text() or 0)
-        case.expiry_date = self.de_expiry.date().toPython()
-        case.measure_date = self.de_measure.date().toPython()
+        case.expiry_date = self.de_expiry.get_date()
+        case.measure_date = self.de_measure.get_date()
         case.execution_fee = parse_money(self.ed_fee.text(), "执行费用")
         case.note = self.ed_case_note.text().strip()
         return case
 
     def _new_case(self) -> None:
-        case = Case(id=f"CASE-{date.today().strftime('%Y%m%d%H%M%S')}", case_no="新案件")
+        case = Case(id=new_entity_id("CASE"), case_no="新案件")
         repo.save_case(self.db, case)
-        self._load_cases()
+        self._load_cases(select_id=case.id)
 
     def _batch_new_cases(self) -> None:
         text, ok = QInputDialog.getMultiLineText(
@@ -283,7 +363,8 @@ class MainWindow(QMainWindow):
         if not ok or not text.strip():
             return
         created = 0
-        for i, line in enumerate(text.splitlines()):
+        last_id = None
+        for line in text.splitlines():
             line = line.strip()
             if not line:
                 continue
@@ -291,13 +372,14 @@ class MainWindow(QMainWindow):
             case_no = parts[0]
             debtor = parts[1] if len(parts) > 1 else ""
             case = Case(
-                id=f"CASE-{date.today().strftime('%Y%m%d%H%M%S')}-{i}",
+                id=new_entity_id("CASE"),
                 case_no=case_no,
                 debtor=debtor,
             )
             repo.save_case(self.db, case)
+            last_id = case.id
             created += 1
-        self._load_cases()
+        self._load_cases(select_id=last_id)
         QMessageBox.information(self, "完成", f"已新增 {created} 个案件")
 
     def _delete_case(self) -> None:
@@ -319,7 +401,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "输入有误", str(exc))
             return
         repo.save_case(self.db, case)
-        self._load_cases()
+        self._load_cases(select_id=case.id)
         QMessageBox.information(self, "已保存", "案件信息已保存")
 
     def _add_claim(self) -> None:
@@ -398,8 +480,10 @@ class MainWindow(QMainWindow):
         cutoff = self.de_cutoff.date().toPython()
         cases = self._collect_all_cases()
         if not cases or not any(c.claims for c in cases):
-            QMessageBox.warning(self, "提示", "请先录入案件与债权")
+            QMessageBox.warning(self, "提示", "请先在案件列表中勾选至少一个包含债权的案件")
             return
+        self._confirm_scope = repo.confirmation_scope_for_cases(cases)
+        self.confirmations = repo.get_confirmations(self.db, scope=self._confirm_scope)
         params = params_from_settings(self.db.all_settings())
         lpr = repo.load_lpr(self.db)
         facts_extra = {
@@ -433,6 +517,7 @@ class MainWindow(QMainWindow):
         self._fill_results()
         self._refresh_rule_list()
         self._refresh_review()
+        self._refresh_weights()
         if request is not None:
             self._fill_distribution()
 
@@ -442,7 +527,7 @@ class MainWindow(QMainWindow):
                 self._collect_case_form(self._current_case)
             except ValueError:
                 pass
-        return self.cases
+        return self._selected_cases_for_run()
 
     def _fill_results(self) -> None:
         self.tb_results.setRowCount(0)
@@ -559,8 +644,8 @@ class MainWindow(QMainWindow):
     def _on_confirm_changed(self, item: QListWidgetItem) -> None:
         rule_id = item.data(Qt.UserRole)
         ok = item.checkState() == Qt.Checked
-        repo.set_confirmation(self.db, rule_id, item.text(), ok)
-        self.confirmations = repo.get_confirmations(self.db)
+        repo.set_confirmation(self.db, rule_id, item.text(), ok, scope=self._confirm_scope)
+        self.confirmations = repo.get_confirmations(self.db, scope=self._confirm_scope)
         if self.workflow:
             facts = build_facts(
                 self.workflow.cases,
@@ -589,6 +674,8 @@ class MainWindow(QMainWindow):
         form.addRow("执行费（先扣除）：", self.ed_dist_fee)
         form.addRow("诉讼费（先扣除）：", self.ed_dist_costs)
         form.addRow("费用所属案件：", self.ed_fee_case)
+        self.chk_fee_offset = QCheckBox("优先扣除的费用冲抵该案债权费用项（防重复受偿）")
+        form.addRow("", self.chk_fee_offset)
         self.cb_basis = QComboBox()
         for key, label in BASIS_LABELS.items():
             self.cb_basis.addItem(label, key)
@@ -607,10 +694,18 @@ class MainWindow(QMainWindow):
         form.addRow("尾差处理：", self.cb_tie)
         layout.addWidget(box)
 
-        self.box_weights = QGroupBox("自定义权重（%）")
+        self.box_weights = QGroupBox("自定义分配权重 / 金额")
         wl = QVBoxLayout(self.box_weights)
+        unit_row = QHBoxLayout()
+        unit_row.addWidget(QLabel("自定义口径："))
+        self.cb_custom_unit = QComboBox()
+        self.cb_custom_unit.addItem("按比例（%）", True)
+        self.cb_custom_unit.addItem("按固定金额（元）", False)
+        unit_row.addWidget(self.cb_custom_unit)
+        unit_row.addStretch(1)
+        wl.addLayout(unit_row)
         self.tb_weights = QTableWidget(0, 2)
-        self.tb_weights.setHorizontalHeaderLabels(["债权人", "权重%"])
+        self.tb_weights.setHorizontalHeaderLabels(["债权人", "权重% / 金额"])
         self.tb_weights.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         wl.addWidget(self.tb_weights)
         self.box_weights.setVisible(False)
@@ -638,14 +733,24 @@ class MainWindow(QMainWindow):
         self.box_weights.setVisible(self.cb_mode.currentData() == MODE_CUSTOM)
 
     def _refresh_weights(self) -> None:
+        # 保留已填写的权重，避免每次执行分配后被重置为 0
+        for row in range(self.tb_weights.rowCount()):
+            head_item = self.tb_weights.item(row, 0)
+            val_item = self.tb_weights.item(row, 1)
+            if head_item and val_item:
+                cid = head_item.data(Qt.UserRole)
+                if cid:
+                    self._saved_weights[cid] = val_item.text().strip()
         self.tb_weights.setRowCount(0)
         if not self.workflow:
             return
         for r in self.workflow.results:
             i = self.tb_weights.rowCount()
             self.tb_weights.insertRow(i)
-            self.tb_weights.setItem(i, 0, _item(f"{r.creditor}（{r.case_no}）"))
-            self.tb_weights.setItem(i, 1, QTableWidgetItem("0"))
+            name_item = _item(f"{r.creditor}（{r.case_no}）")
+            name_item.setData(Qt.UserRole, r.claim_id)
+            self.tb_weights.setItem(i, 0, name_item)
+            self.tb_weights.setItem(i, 1, QTableWidgetItem(self._saved_weights.get(r.claim_id, "0")))
 
     def _do_distribute(self) -> None:
         if self.workflow is None:
@@ -660,21 +765,27 @@ class MainWindow(QMainWindow):
             return
         weights: dict[str, Decimal] = {}
         if self.cb_mode.currentData() == MODE_CUSTOM:
-            for i, r in enumerate(self.workflow.results):
-                item = self.tb_weights.item(i, 1)
-                if item and item.text().strip():
-                    weights[r.claim_id] = D(item.text().strip())
+            try:
+                for i, r in enumerate(self.workflow.results):
+                    item = self.tb_weights.item(i, 1)
+                    if item and item.text().strip():
+                        self._saved_weights[r.claim_id] = item.text().strip()
+                        weights[r.claim_id] = parse_money(item.text().strip(), f"{r.creditor}自定义权重")
+            except ValueError as exc:
+                QMessageBox.warning(self, "输入有误", str(exc))
+                return
         request = DistributionRequest(
             amount=amount,
             execution_fee=fee,
             court_costs=costs,
             fee_case_no=self.ed_fee_case.text().strip(),
+            fee_offsets_claim=self.chk_fee_offset.isChecked(),
             basis=self.cb_basis.currentData() or BASIS_PRINCIPAL,
             mode=self.cb_mode.currentData(),
             settle_priority_first=self.chk_priority_first.isChecked(),
             tie_break=self.cb_tie.currentData(),
             custom_weights=weights,
-            custom_is_percentage=True,
+            custom_is_percentage=bool(self.cb_custom_unit.currentData()),
         )
         self._run(request)
 
@@ -701,7 +812,6 @@ class MainWindow(QMainWindow):
         trace.append(f"分配合计 {fmt(dist.allocated_total)} 元，未分配 {fmt(dist.unallocated)} 元。")
         trace.extend(dist.warnings)
         self.txt_trace.setPlainText("\n".join(trace))
-        self._refresh_weights()
 
     # ================= ⑤ 复核 =================
     def _build_review_tab(self) -> QWidget:
@@ -799,7 +909,8 @@ class MainWindow(QMainWindow):
         if not self._ensure_snapshot():
             return
         outdir = Path(self.ed_outdir.text().strip() or ".")
-        debtor = self.ed_debtor.text().strip()
+        debtors = [c.debtor.strip() for c in self.workflow.cases if (c.debtor or "").strip()]
+        debtor = debtors[0] if debtors else self.ed_debtor.text().strip()
         try:
             paths = write_reports(
                 self.workflow.snapshot, outdir, debtor=debtor, prefix=self.ed_prefix.text().strip()
@@ -908,11 +1019,13 @@ class MainWindow(QMainWindow):
         sl = QHBoxLayout(sec_box)
         b_backup = QPushButton("创建加密备份")
         b_restore = QPushButton("从备份恢复")
+        b_chpass = QPushButton("修改数据库口令")
         b_audit = QPushButton("查看操作日志")
         b_backup.clicked.connect(self._backup)
         b_restore.clicked.connect(self._restore)
+        b_chpass.clicked.connect(self._change_passphrase)
         b_audit.clicked.connect(self._show_audit)
-        sl.addWidget(b_backup); sl.addWidget(b_restore); sl.addWidget(b_audit); sl.addStretch(1)
+        sl.addWidget(b_backup); sl.addWidget(b_restore); sl.addWidget(b_chpass); sl.addWidget(b_audit); sl.addStretch(1)
         layout.addWidget(sec_box)
 
         self.lbl_security = QLabel()
@@ -941,7 +1054,7 @@ class MainWindow(QMainWindow):
 
         self.lbl_security.setText(
             f"数据库：{self.db.path}\n"
-            f"加密状态：{'SQLCipher 加密' if self.db.encrypted else '⚠ 明文（不符合安全要求）'}\n"
+            f"加密状态：{self._encryption_label()}\n"
             f"规则版本：{self.rule_set.version}　规则指纹：{self.rule_set.fingerprint[:16]}…\n"
             "本程序不联网、不上传任何案件数据、不接入云端 AI。"
         )
@@ -1035,6 +1148,21 @@ class MainWindow(QMainWindow):
         self._load_cases()
         self._load_settings()
         QMessageBox.information(self, "完成", "已从备份恢复")
+
+    def _change_passphrase(self) -> None:
+        if not self.db.encrypted:
+            QMessageBox.warning(self, "提示", "当前处于明文模式，无法修改数据库口令")
+            return
+        dlg = ChangePassphraseDialog(self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        old_pw, new_pw = dlg.values()
+        try:
+            self.db.change_passphrase(old_pw, new_pw)
+        except Exception as exc:
+            QMessageBox.critical(self, "修改失败", str(exc))
+            return
+        QMessageBox.information(self, "完成", "数据库口令已修改并完成重新加密，下次启动请使用新口令。")
 
     def _show_audit(self) -> None:
         rows = self.db.list_audit(300)

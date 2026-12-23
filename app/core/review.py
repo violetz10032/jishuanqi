@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from .distribution import DistributionResult
+from .distribution import MODE_PROPORTIONAL, DistributionResult
 from .money import ZERO, q2
 from .settlement import ClaimResult
 
@@ -187,12 +187,16 @@ def run_review(
                 f"到位 {distribution.request.amount}，执行费 {distribution.request.execution_fee}，"
                 f"诉讼费 {distribution.request.court_costs}",
             )
-        if distribution.basis_total <= ZERO and distribution.allocated_total > ZERO:
+        if (
+            distribution.request.mode == MODE_PROPORTIONAL
+            and distribution.ordinary_basis_total <= ZERO
+            and distribution.ordinary_allocated > ZERO
+        ):
             report.add(
                 "BASIS_ZERO",
                 LEVEL_ERROR,
-                "分配基数为 0 却发生分配",
-                f"分配基数合计为 0，本次分配 {distribution.allocated_total} 元，请核查基数口径。",
+                "普通债权比例分配基数为 0 却发生普通分配",
+                f"普通债权分配基数合计为 0，却分配了 {distribution.ordinary_allocated} 元，请核查基数口径。",
             )
         if distribution.allocated_total > distribution.distributable:
             report.add(
@@ -258,6 +262,14 @@ def run_review(
                 )
     if not results:
         report.add("NO_CLAIMS", LEVEL_ERROR, "没有可分配的债权", "请先录入案件与债权信息")
+    debtors = [d for d in (params.get("debtors") or []) if d]
+    if len(debtors) > 1:
+        report.add(
+            "MIXED_DEBTORS",
+            LEVEL_WARNING,
+            "参与批次包含多个不同的被执行人名称",
+            f"检测到被执行人：{'、'.join(debtors)}。请确认系共同/连带被执行人，避免将无关案件混入同一分配方案。",
+        )
     if params.get("lpr_verified") is False:
         report.add("LPR_UNVERIFIED", LEVEL_WARNING, "LPR 参数未核对", "使用前请与官方公布值逐条核对")
 

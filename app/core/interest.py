@@ -86,26 +86,41 @@ class LprTable:
         )
 
 
+def detect_segment_overlaps(segments: list) -> bool:
+    """检查是否存在两个均显式填写了截止日的利率分段发生区间重叠。"""
+    ordered = sorted(segments, key=lambda s: (s.start, s.end or date.max))
+    for i, a in enumerate(ordered):
+        if a.end is None:
+            continue
+        for b in ordered[i + 1 :]:
+            if b.start <= a.end:
+                return True
+    return False
+
+
 def resolve_annual_rate(
     segments: list, day: date, lpr: LprTable
 ) -> tuple[Decimal | None, object | None]:
     """求某一天适用的年利率。
 
+    当某一段未填截止日（延续至下一分段）导致多段同时覆盖当日时，
+    取起始日最晚（最新生效）的分段。
     返回 (年利率, 命中的分段)。未命中分段时返回 (None, None)。
     """
     matched = [s for s in segments if s.contains(day)]
     if not matched:
         return None, None
-    seg = sorted(matched, key=lambda s: s.start)[0]
+    seg = sorted(matched, key=lambda s: s.start)[-1]
+    term = getattr(seg, "lpr_term", "1y") or "1y"
     if seg.mode == "fixed":
         return seg.annual_rate, seg
     if seg.mode == "lpr_multiple":
-        base = lpr.rate_on(day)
+        base = lpr.rate_on(day, term=term)
         if base is None:
             return None, seg
         return base * seg.lpr_multiple, seg
     if seg.mode == "lpr_plus":
-        base = lpr.rate_on(day)
+        base = lpr.rate_on(day, term=term)
         if base is None:
             return None, seg
         return base + seg.lpr_plus, seg

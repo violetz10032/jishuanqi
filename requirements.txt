@@ -1,7 +1,7 @@
-PySide6==6.8.2
+PySide6>=6.8.2
 openpyxl>=3.1
 python-docx>=1.1
 reportlab>=4.0
 cryptography>=42.0
-sqlcipher3-binary>=0.5.4
+sqlcipher3-binary>=0.5.4; sys_platform == "linux"
 pytest>=8.0

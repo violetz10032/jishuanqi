@@ -84,14 +84,15 @@ def scan_runtime_calls() -> None:
 
 
 def check_database_encryption() -> None:
-    from app.storage.db import HAVE_SQLCIPHER, Database
+    from app.storage.db import HAVE_ENCRYPTION, Database
 
-    if not HAVE_SQLCIPHER:
-        add("数据库落盘加密", False, "当前环境缺少 SQLCipher 驱动，无法验证加密")
+    if not HAVE_ENCRYPTION:
+        add("数据库落盘加密", False, "当前环境缺少可用数据库加密后端，无法验证加密")
         return
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "check.db"
         db = Database(db_path, "Security-Check-Pass").open()
+        backend = db.encryption_backend
         db.execute("CREATE TABLE probe(x TEXT)")
         db.execute("INSERT INTO probe VALUES ('敏感数据探针')")
         db.close()
@@ -99,7 +100,7 @@ def check_database_encryption() -> None:
         encrypted = header != b"SQLite format 3\x00"
         leaked = "敏感数据探针".encode("utf-8") in db_path.read_bytes()
         add(
-            "数据库文件已加密（无 SQLite 明文头）",
+            f"数据库文件已加密（无 SQLite 明文头，后端：{backend}）",
             encrypted,
             f"文件头：{header!r}",
         )
@@ -107,11 +108,11 @@ def check_database_encryption() -> None:
 
 
 def check_backup_encryption() -> None:
-    from app.storage.db import HAVE_SQLCIPHER, Database
+    from app.storage.db import HAVE_ENCRYPTION, Database
     from app.storage import repo
 
-    if not HAVE_SQLCIPHER:
-        add("备份文件加密", False, "缺少 SQLCipher，跳过")
+    if not HAVE_ENCRYPTION:
+        add("备份文件加密", False, "缺少加密后端，跳过")
         return
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "check.db"
@@ -130,10 +131,10 @@ def check_backup_encryption() -> None:
 
 
 def check_wrong_password() -> None:
-    from app.storage.db import HAVE_SQLCIPHER, Database
+    from app.storage.db import HAVE_ENCRYPTION, Database
 
-    if not HAVE_SQLCIPHER:
-        add("错误口令拒绝打开", False, "缺少 SQLCipher，跳过")
+    if not HAVE_ENCRYPTION:
+        add("错误口令拒绝打开", False, "缺少加密后端，跳过")
         return
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "check.db"
@@ -146,14 +147,41 @@ def check_wrong_password() -> None:
         add("数据库口令错误时拒绝打开", rejected, "已拒绝" if rejected else "未拒绝，存在风险！")
 
 
+def check_mobile_store_security() -> None:
+    from app.mobile.store import EncryptedStore, MobileRepository, VaultError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "mobile.db"
+        s = EncryptedStore(db_path, "Mobile-Sec-123").open()
+        mrepo = MobileRepository(s)
+        mrepo.set_confirmation("R-01", "敏感确认项探针", True)
+        s.close()
+        raw = db_path.read_bytes()
+        add(
+            "安卓端数据库主键与确认项无明文泄露",
+            "敏感确认项探针".encode("utf-8") not in raw,
+            "SQLite 文件采用 HMAC-SHA256 盲索引主键 + AES-256-GCM 密文",
+        )
+        s2 = EncryptedStore(db_path, "Mobile-Sec-123").open()
+        s2.conn.execute("UPDATE records SET blob = X'0001020304' WHERE ns='confirm'")
+        s2.conn.commit()
+        detected = False
+        try:
+            s2.list("confirm")
+        except VaultError:
+            detected = True
+        s2.close()
+        add("安卓端篡改密文时 list() 立即阻断报错", detected, "检测到密文篡改并抛出 VaultError")
+
+
 def dependency_report() -> list[str]:
     return [
-        "PySide6==6.8.2（界面）",
+        "PySide6>=6.8.2（界面）",
         "openpyxl>=3.1（Excel）",
         "python-docx>=1.1（Word）",
         "reportlab>=4.0（PDF）",
-        "cryptography>=42.0（备份加密）",
-        "sqlcipher3-binary>=0.5.4（数据库加密）",
+        "cryptography>=42.0（整库 AES-256-GCM 与备份加密）",
+        "sqlcipher3-binary>=0.5.4（Linux 可选 SQLCipher 数据库加密）",
         "pytest>=8.0（测试，仅开发环境）",
     ]
 
@@ -232,6 +260,7 @@ def main() -> int:
     check_database_encryption()
     check_wrong_password()
     check_backup_encryption()
+    check_mobile_store_security()
     path = write_report()
     for name, ok, detail in results:
         print(f"[{'PASS' if ok else 'FAIL'}] {name} - {detail}")

@@ -137,3 +137,46 @@ def test_all_locations_sum_to_distributable():
     out = distribute(results, req)
     assert out.allocated_total == out.distributable == Decimal("1200.00")
     assert sum((l.total for l in out.lines), Decimal("0")) == Decimal("1200.00")
+
+
+def test_custom_priority_rank_overrides_type_rank():
+    """同为抵押权时，人工指定顺位（如第一顺位 38、第二顺位 39）应分梯次受偿。"""
+    m1 = claim_result("m1", "一顺位银行", "50000", priority="mortgage", secured="50000")
+    m1.priority_rank = 38
+    m2 = claim_result("m2", "二顺位银行", "50000", priority="mortgage", secured="50000")
+    m2.priority_rank = 39
+    req = DistributionRequest(amount=D("60000"), rank_map={"mortgage": 40, "none": 100})
+    out = distribute([m2, m1], req)
+    paid = {l.claim_id: l.total for l in out.lines}
+    assert paid["m1"] == Decimal("50000.00")
+    assert paid["m2"] == Decimal("10000.00")
+
+
+def test_custom_distribution_under_allocated_warns():
+    """自定义金额合计小于可分配金额（如 80 < 100）时应正确触发未分配警告。"""
+    results = [claim_result("a", "甲", "100"), claim_result("b", "乙", "100")]
+    req = DistributionRequest(
+        amount=D("100"),
+        mode=MODE_CUSTOM,
+        custom_weights={"a": D("50"), "b": D("30")},
+        custom_is_percentage=False,
+    )
+    out = distribute(results, req)
+    assert out.allocated_total == Decimal("80.00")
+    assert out.unallocated == Decimal("20.00")
+    assert any("自定义分配金额合计小于可分配金额" in w for w in out.warnings)
+
+
+def test_tie_sequence_distributes_all_cents_when_some_capped():
+    """按案件顺序补尾差时，即使部分债权触顶且余分较多也应多轮补齐至严格闭合。"""
+    from app.core.distribution import TIE_SEQUENCE, _apply_tie_break
+
+    # 3 笔债权权重相同，pool=10.00，但第 1 笔 cap 仅为 3.33，第 2 笔 cap 为 3.33，第 3 笔 cap 为 10.00
+    parts = _apply_tie_break(
+        D("10.00"),
+        [D("100"), D("100"), D("100")],
+        TIE_SEQUENCE,
+        caps=[D("3.33"), D("3.33"), D("10.00")],
+    )
+    assert sum(parts, Decimal("0")) == Decimal("10.00")
+    assert parts == [Decimal("3.33"), Decimal("3.33"), Decimal("3.34")]

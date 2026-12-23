@@ -7,12 +7,18 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from .money import D
+
+
+def new_entity_id(prefix: str) -> str:
+    """生成全局唯一的实体编号，避免同日新增或删改后主键冲突。"""
+    return f"{prefix}-{date.today().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
 
 # ---- 被执行人类型 ----
 DEBTOR_NATURAL = "natural_person"      # 自然人
@@ -81,6 +87,7 @@ class RateSegment:
     annual_rate: Decimal | None = None
     lpr_multiple: Decimal | None = None
     lpr_plus: Decimal | None = None
+    lpr_term: str = "1y"
     label: str = ""
 
     def __post_init__(self) -> None:
@@ -92,6 +99,12 @@ class RateSegment:
             raise ValueError("annual_rate 与 lpr_multiple/lpr_plus 不能同时设置")
         if self.lpr_multiple is not None and self.lpr_plus is not None:
             raise ValueError("lpr_multiple 与 lpr_plus 不能同时设置")
+        if not self.lpr_term:
+            self.lpr_term = "1y"
+        if self.lpr_term not in ("1y", "5y"):
+            raise ValueError(f"未知的 LPR 期限品种：{self.lpr_term}（仅支持 1y / 5y）")
+        if self.end is not None and self.end < self.start:
+            raise ValueError("利率分段截止日不能早于起始日")
 
     @property
     def mode(self) -> str:
@@ -117,6 +130,7 @@ class RateSegment:
             "annual_rate": str(self.annual_rate) if self.annual_rate is not None else None,
             "lpr_multiple": str(self.lpr_multiple) if self.lpr_multiple is not None else None,
             "lpr_plus": str(self.lpr_plus) if self.lpr_plus is not None else None,
+            "lpr_term": self.lpr_term,
             "label": self.label,
         }
 
@@ -128,6 +142,7 @@ class RateSegment:
             annual_rate=_num(data["annual_rate"]) if data.get("annual_rate") else None,
             lpr_multiple=_num(data["lpr_multiple"]) if data.get("lpr_multiple") else None,
             lpr_plus=_num(data["lpr_plus"]) if data.get("lpr_plus") else None,
+            lpr_term=data.get("lpr_term") or "1y",
             label=data.get("label", ""),
         )
 

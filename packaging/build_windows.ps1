@@ -1,16 +1,25 @@
-# Windows 打包脚本
+﻿# Windows 打包脚本
 # 用法：在项目根目录执行  powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
 Write-Host "== 1/5 检查 Python 版本 =="
-$py = "py"
-& $py -3.12 -c "import sys; print(sys.version)"
-if ($LASTEXITCODE -ne 0) { throw "未找到 Python 3.12，请先安装并确保 py -3.12 可用" }
+$pyExe = $null
+$pyArgs = @()
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    & py -3.12 -c "import sys; assert sys.version_info >= (3, 12)" 2>$null
+    if ($LASTEXITCODE -eq 0) { $pyExe = "py"; $pyArgs = @("-3.12") }
+}
+if (-not $pyExe -and (Get-Command python -ErrorAction SilentlyContinue)) {
+    & python -c "import sys; assert sys.version_info >= (3, 12)" 2>$null
+    if ($LASTEXITCODE -eq 0) { $pyExe = "python"; $pyArgs = @() }
+}
+if (-not $pyExe) { throw "未找到 Python 3.12+，请先安装并加入 PATH" }
+& $pyExe @pyArgs -c "import sys; print(sys.version)"
 
 Write-Host "== 2/5 创建虚拟环境 =="
-if (-not (Test-Path ".venv")) { & $py -3.12 -m venv .venv }
+if (-not (Test-Path ".venv")) { & $pyExe @pyArgs -m venv .venv }
 & .\.venv\Scripts\python.exe -m pip install --upgrade pip
 
 Write-Host "== 3/5 安装依赖 =="
