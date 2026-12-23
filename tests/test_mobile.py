@@ -1,0 +1,175 @@
+"""安卓端存储与控制器测试（无需图形环境）。"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.core.interest import LprTable
+from app.core.models import Claim, Payment, Priority, RateSegment
+from app.mobile.controller import MobileController, open_session
+from app.mobile.store import EncryptedStore, MobileRepository, VaultError
+
+
+@pytest.fixture()
+def session(tmp_path):
+    s = open_session(tmp_path / "mobile.db", "Mobile-Pass-123")
+    yield s
+    s.store.close()
+
+
+def _claim(cid="cl1", principal="100000"):
+    return Claim(
+        id=cid,
+        creditor="甲银行",
+        principal=Decimal(principal),
+        court_costs=Decimal("2300"),
+        rate_segments=[RateSegment(start=date(2023, 1, 1), annual_rate=Decimal("0.06"))],
+        interest_start=date(2023, 1, 1),
+        payments=[Payment(date=date(2024, 3, 1), amount=Decimal("20000"), kind="seizure")],
+        priority=Priority(type="mortgage", secured_amount=Decimal("50000")),
+    )
+
+
+def test_vault_requires_correct_passphrase(tmp_path):
+    s = EncryptedStore(tmp_path / "v.db", "Right-123456").open()
+    s.put("case", "k", {"a": 1})
+    s.close()
+    with pytest.raises(VaultError):
+        EncryptedStore(tmp_path / "v.db", "Wrong-123456").open()
+
+
+def test_records_are_encrypted_at_rest(tmp_path):
+    path = tmp_path / "v.db"
+    s = EncryptedStore(path, "Right-123456").open()
+    s.put("case", "k1", {"case_no": "（2024）执999号", "debtor": "张三"})
+    s.close()
+    raw = path.read_bytes()
+    assert "（2024）执999号".encode("utf-8") not in raw
+    assert "张三".encode("utf-8") not in raw
+    assert b"SQLite format 3" in raw  # 结构是普通 SQLite，但内容全为密文
+
+
+def test_persistence_across_reopen(tmp_path):
+    path = tmp_path / "v.db"
+    s = EncryptedStore(path, "Right-123456").open()
+    s.put("case", "k1", {"v": [1, 2, 3]})
+    s.close()
+    s2 = EncryptedStore(path, "Right-123456").open()
+    assert s2.get("case", "k1") == {"v": [1, 2, 3]}
+    s2.close()
+
+
+def test_record_cannot_be_moved_between_keys(tmp_path):
+    path = tmp_path / "v.db"
+    s = EncryptedStore(path, "Right-123456").open()
+    s.put("case", "k1", {"v": 1})
+    blob = s.conn.execute("SELECT blob FROM records WHERE ns='case' AND k='k1'").fetchone()[0]
+    s.conn.execute("INSERT INTO records(ns,k,blob) VALUES ('case','k2',?)", (blob,))
+    s.conn.commit()
+    with pytest.raises(VaultError):
+        s.get("case", "k2")
+    s.close()
+
+
+def test_controller_case_roundtrip(session):
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    c.refresh()
+    assert len(c.cases) == 1
+    assert c.cases[0].claims[0].principal == Decimal("100000")
+
+
+def test_controller_compute_and_distribute(session):
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+
+    wf = c.compute(date(2024, 12, 31))
+    assert wf is not None, c.last_error
+    rows = c.result_rows()
+    assert len(rows) == 1
+    assert rows[0].general_interest != "0.00"
+
+    dist = c.distribute("60000", "500")
+    assert dist is not None
+    assert dist.distributable == Decimal("59500.00")
+    assert dist.allocated_total == Decimal("59500.00")
+    assert c.review_passed()
+
+
+def test_controller_export_three_formats(session, tmp_path):
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+    paths = c.export(tmp_path / "out", debtor="李四")
+    for key in ("word", "excel", "pdf"):
+        assert paths[key].exists()
+        assert paths[key].stat().st_size > 2000
+
+
+def test_export_blocked_when_review_fails(session, tmp_path):
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+    # 人为制造一条错误级复核项，模拟"复核未通过"
+    c.workflow.review.add("MOCK", "error", "模拟错误", "用于验证导出拦截")
+    assert not c.review_passed()
+    with pytest.raises(RuntimeError):
+        c.export(tmp_path / "out2")
+
+
+def test_confirmations_persist(session):
+    c = session.controller
+    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", True)
+    assert "R-01" in c.repo.get_confirmations()
+    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", False)
+    assert "R-01" not in c.repo.get_confirmations()
+
+
+def test_audit_log_records_actions(session):
+    c = session.controller
+    c.new_case("（2024）执001号")
+    actions = [row["action"] for row in c.audit()]
+    assert any("保存案件" in a for a in actions)
+
+
+def test_lpr_seed_available_on_mobile(session):
+    table: LprTable = session.repo.load_lpr()
+    assert len(table) >= 10
+
+
+def test_docx_lite_fallback_produces_valid_docx(session, tmp_path):
+    """python-docx 不可用时的降级路径：仍须产出可打开的 docx，且含关键章节。"""
+    from zipfile import ZipFile
+
+    from app.export.docx_lite import build_docx
+
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+
+    out = build_docx(c.workflow.snapshot, tmp_path / "lite.docx", debtor="李四")
+    with ZipFile(out) as zf:
+        names = zf.namelist()
+        xml = zf.read("word/document.xml").decode("utf-8")
+    assert "word/document.xml" in names
+    assert "[Content_Types].xml" in names
+    assert "执行款分配方案" in xml
+    assert "债权核算结果" in xml
+    assert "分配方案" in xml
+    assert c.workflow.snapshot["payload_hash"] in xml

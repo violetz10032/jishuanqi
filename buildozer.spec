@@ -1,0 +1,35 @@
+[app]
+
+title = 执行款核算与分配工具
+package.name = execfund
+package.domain = cn.court.execfund
+
+source.dir = .
+source.include_exts = py,png,jpg,kv,atlas,json,ttf,ttc,otf
+source.include_patterns = app/rules/*.json
+source.exclude_dirs = tests,docs,tools,packaging,build,dist,.venv,.git,__pycache__
+source.exclude_patterns = *.pyc,*.spec
+
+version = 1.0.0
+
+# 说明：
+# - 不打包 python-docx（其依赖 lxml 需交叉编译，失败率高），
+#   Word 输出自动降级为 app/export/docx_lite.py（纯标准库实现）
+# - 不打包 sqlcipher3，安卓端改用「SQLite + 逐记录 AES-256-GCM」
+requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,reportlab
+
+orientation = portrait
+fullscreen = 0
+android.presplash_color = #FFFFFF
+android.archs = arm64-v8a
+
+# 不申请任何网络权限
+android.permissions =
+android.accept_sdk_license = True
+android.api = 34
+android.minapi = 24
+android.ndk = 25b
+
+[buildozer]
+log_level = 2
+warn_on_root = 1

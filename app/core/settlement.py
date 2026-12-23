@@ -1,0 +1,481 @@
+"""核算引擎：本金、一般债务利息、加倍部分债务利息、清偿抵充。
+
+法律依据（详见 app/rules/rules.json）：
+- 一般债务利息：《最高人民法院关于执行程序中计算迟延履行期间的债务利息
+  适用法律若干问题的解释》（法释〔2014〕8 号）第 1 条第 2 款
+- 加倍部分债务利息：同上第 1 条第 1 款（日万分之一点七五）、第 2 条（起算）、
+  第 3 条（截止）
+- 清偿抵充：法释〔2014〕8 号第 4 条 + 《民法典》第 561 条
+
+重要说明（对应开发纪律第 3 条）：
+本引擎只做"按已确认规则发生的算术运算"。所有存在法律争议的口径
+（起算日是否含届满当日、加倍部分基数是否包含诉讼费、抵充顺序等）
+一律做成显式参数，默认值仅代表常见做法，必须由使用人确认，
+且会被完整写入核算快照，保证结果可追溯。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+from .calendar_utils import d2s, half_open_end
+from .interest import LprTable, resolve_annual_rate
+from .models import (
+    PAY_AUCTION,
+    PAY_SEIZURE,
+    PRIORITY_NONE,
+    Case,
+    Claim,
+    Payment,
+)
+from .money import ZERO, D, q2
+
+BUCKETS = ("cost", "general_interest", "principal", "double_interest")
+DEFAULT_ALLOCATION_ORDER = ("cost", "general_interest", "principal", "double_interest")
+
+# 加倍部分债务利息日利率：万分之一点七五
+DOUBLE_RATE_DAILY = Decimal("0.000175")
+
+# 加倍部分债务利息起算口径
+START_NEXT_DAY = "next_day"        # 履行期限届满之次日（实务通行）
+START_EXPIRY_DAY = "expiry_date"   # 履行期限届满之日（法释条文表述）
+
+
+@dataclass(frozen=True)
+class EngineParams:
+    """核算口径参数。全部进入快照，可逐项追溯。"""
+
+    day_basis: int = 365
+    double_rate_daily: Decimal = DOUBLE_RATE_DAILY
+    double_start_rule: str = START_NEXT_DAY
+    double_base_includes_costs: bool = False
+    double_base_includes_fixed_interest: bool = False
+    allocation_order: tuple[str, ...] = DEFAULT_ALLOCATION_ORDER
+
+    def __post_init__(self) -> None:
+        if self.day_basis not in (360, 365):
+            raise ValueError("day_basis 只能是 360 或 365")
+        if self.double_start_rule not in (START_NEXT_DAY, START_EXPIRY_DAY):
+            raise ValueError("double_start_rule 取值非法")
+        if sorted(self.allocation_order) != sorted(BUCKETS):
+            raise ValueError("allocation_order 必须是 cost/general_interest/principal/double_interest 的排列")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "day_basis": self.day_basis,
+            "double_rate_daily": str(self.double_rate_daily),
+            "double_start_rule": self.double_start_rule,
+            "double_base_includes_costs": self.double_base_includes_costs,
+            "double_base_includes_fixed_interest": self.double_base_includes_fixed_interest,
+            "allocation_order": list(self.allocation_order),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "EngineParams":
+        return cls(
+            day_basis=int(data.get("day_basis", 365)),
+            double_rate_daily=D(data.get("double_rate_daily", "0.000175")),
+            double_start_rule=data.get("double_start_rule", START_NEXT_DAY),
+            double_base_includes_costs=bool(data.get("double_base_includes_costs", False)),
+            double_base_includes_fixed_interest=bool(data.get("double_base_includes_fixed_interest", False)),
+            allocation_order=tuple(data.get("allocation_order", DEFAULT_ALLOCATION_ORDER)),
+        )
+
+
+@dataclass
+class AccrualInterval:
+    start: date
+    end: date          # 闭区间末日
+    days: int
+    principal_base: Decimal
+    annual_rate: Decimal
+    general_interest: Decimal
+    double_base: Decimal
+    double_interest: Decimal
+    rate_label: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": d2s(self.start),
+            "end": d2s(self.end),
+            "days": self.days,
+            "principal_base": str(self.principal_base),
+            "annual_rate": str(self.annual_rate),
+            "general_interest": str(self.general_interest),
+            "double_base": str(self.double_base),
+            "double_interest": str(self.double_interest),
+            "rate_label": self.rate_label,
+        }
+
+
+@dataclass
+class PaymentApplication:
+    date: date
+    amount: Decimal
+    kind: str
+    to_cost: Decimal = ZERO
+    to_general_interest: Decimal = ZERO
+    to_principal: Decimal = ZERO
+    to_double_interest: Decimal = ZERO
+    unapplied: Decimal = ZERO
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "date": d2s(self.date),
+            "amount": str(self.amount),
+            "kind": self.kind,
+            "to_cost": str(self.to_cost),
+            "to_general_interest": str(self.to_general_interest),
+            "to_principal": str(self.to_principal),
+            "to_double_interest": str(self.to_double_interest),
+            "unapplied": str(self.unapplied),
+            "note": self.note,
+        }
+
+
+@dataclass
+class ClaimResult:
+    claim_id: str
+    creditor: str
+    case_id: str
+    case_no: str
+    principal_in: Decimal
+    court_costs_in: Decimal
+    fixed_interest_in: Decimal
+    general_interest: Decimal
+    double_interest: Decimal
+    total_claim: Decimal
+    total_paid: Decimal
+    outstanding_principal: Decimal
+    outstanding_costs: Decimal
+    outstanding_general_interest: Decimal
+    outstanding_double_interest: Decimal
+    priority_type: str = PRIORITY_NONE
+    secured_amount: Decimal | None = None
+    measure_date: date | None = None
+    intervals: list[AccrualInterval] = field(default_factory=list)
+    applications: list[PaymentApplication] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def total_outstanding(self) -> Decimal:
+        return (
+            self.outstanding_principal
+            + self.outstanding_costs
+            + self.outstanding_general_interest
+            + self.outstanding_double_interest
+        )
+
+    @property
+    def is_priority(self) -> bool:
+        return self.priority_type not in ("", PRIORITY_NONE)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "claim_id": self.claim_id,
+            "creditor": self.creditor,
+            "case_id": self.case_id,
+            "case_no": self.case_no,
+            "principal_in": str(self.principal_in),
+            "court_costs_in": str(self.court_costs_in),
+            "fixed_interest_in": str(self.fixed_interest_in),
+            "general_interest": str(self.general_interest),
+            "double_interest": str(self.double_interest),
+            "total_claim": str(self.total_claim),
+            "total_paid": str(self.total_paid),
+            "outstanding_principal": str(self.outstanding_principal),
+            "outstanding_costs": str(self.outstanding_costs),
+            "outstanding_general_interest": str(self.outstanding_general_interest),
+            "outstanding_double_interest": str(self.outstanding_double_interest),
+            "total_outstanding": str(self.total_outstanding),
+            "priority_type": self.priority_type,
+            "secured_amount": str(self.secured_amount) if self.secured_amount is not None else None,
+            "measure_date": d2s(self.measure_date),
+            "intervals": [i.to_dict() for i in self.intervals],
+            "applications": [a.to_dict() for a in self.applications],
+            "warnings": list(self.warnings),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ClaimResult":
+        r = cls(
+            claim_id=data["claim_id"],
+            creditor=data.get("creditor", ""),
+            case_id=data.get("case_id", ""),
+            case_no=data.get("case_no", ""),
+            principal_in=D(data.get("principal_in", "0")),
+            court_costs_in=D(data.get("court_costs_in", "0")),
+            fixed_interest_in=D(data.get("fixed_interest_in", "0")),
+            general_interest=D(data.get("general_interest", "0")),
+            double_interest=D(data.get("double_interest", "0")),
+            total_claim=D(data.get("total_claim", "0")),
+            total_paid=D(data.get("total_paid", "0")),
+            outstanding_principal=D(data.get("outstanding_principal", "0")),
+            outstanding_costs=D(data.get("outstanding_costs", "0")),
+            outstanding_general_interest=D(data.get("outstanding_general_interest", "0")),
+            outstanding_double_interest=D(data.get("outstanding_double_interest", "0")),
+            priority_type=data.get("priority_type", PRIORITY_NONE),
+            secured_amount=D(data["secured_amount"]) if data.get("secured_amount") else None,
+            measure_date=date.fromisoformat(data["measure_date"]) if data.get("measure_date") else None,
+            warnings=list(data.get("warnings", [])),
+        )
+        r.intervals = [
+            AccrualInterval(
+                start=date.fromisoformat(i["start"]),
+                end=date.fromisoformat(i["end"]),
+                days=int(i["days"]),
+                principal_base=D(i["principal_base"]),
+                annual_rate=D(i["annual_rate"]),
+                general_interest=D(i["general_interest"]),
+                double_base=D(i["double_base"]),
+                double_interest=D(i["double_interest"]),
+                rate_label=i.get("rate_label", ""),
+            )
+            for i in data.get("intervals", [])
+        ]
+        r.applications = [
+            PaymentApplication(
+                date=date.fromisoformat(a["date"]),
+                amount=D(a["amount"]),
+                kind=a.get("kind", ""),
+                to_cost=D(a.get("to_cost", "0")),
+                to_general_interest=D(a.get("to_general_interest", "0")),
+                to_principal=D(a.get("to_principal", "0")),
+                to_double_interest=D(a.get("to_double_interest", "0")),
+                unapplied=D(a.get("unapplied", "0")),
+                note=a.get("note", ""),
+            )
+            for a in data.get("applications", [])
+        ]
+        return r
+
+
+def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str, ...]) -> PaymentApplication:
+    app = PaymentApplication(date=payment.date, amount=q2(payment.amount), kind=payment.kind, note=payment.note)
+    remaining = q2(payment.amount)
+    for bucket in order:
+        if remaining <= ZERO:
+            break
+        available = state[bucket]
+        if available <= ZERO:
+            continue
+        take = available if available < remaining else remaining
+        state[bucket] = q2(available - take)
+        remaining = q2(remaining - take)
+        if bucket == "cost":
+            app.to_cost = take
+        elif bucket == "general_interest":
+            app.to_general_interest = take
+        elif bucket == "principal":
+            app.to_principal = take
+        else:
+            app.to_double_interest = take
+    app.unapplied = q2(remaining)
+    return app
+
+
+def compute_claim(
+    case: Case,
+    claim: Claim,
+    cutoff: date,
+    lpr: LprTable,
+    params: EngineParams | None = None,
+) -> ClaimResult:
+    params = params or EngineParams()
+    warnings: list[str] = []
+
+    # ---- 计息区间 ----
+    interest_start = claim.interest_start
+    if interest_start is None and claim.rate_segments:
+        interest_start = min(s.start for s in claim.rate_segments)
+    interest_end = claim.interest_end or cutoff
+    if interest_end > cutoff:
+        interest_end = cutoff
+    if interest_start is None:
+        warnings.append("未设置一般债务利息计息起始日，一般债务利息按 0 计算。")
+    elif interest_start > interest_end:
+        warnings.append("一般债务利息计息起始日晚于截止日，一般债务利息按 0 计算。")
+        interest_start = None
+
+    # ---- 加倍部分起算日 ----
+    expiry = case.resolved_expiry_date()
+    if expiry is None:
+        double_start: date | None = None
+        warnings.append("未填写履行期限届满日，也未填写生效日与履行期间，加倍部分债务利息未计算。")
+    else:
+        double_start = expiry if params.double_start_rule == START_EXPIRY_DAY else expiry + timedelta(days=1)
+
+    # ---- 清偿事件 ----
+    valid_payments = [p for p in claim.payments if p.date <= cutoff]
+    late_payments = [p for p in claim.payments if p.date > cutoff]
+    if late_payments:
+        warnings.append(
+            f"有 {len(late_payments)} 笔清偿发生在核算截止日之后，本次未计入。"
+        )
+    valid_payments.sort(key=lambda p: (p.date, p.amount))
+
+    # ---- 初始状态 ----
+    state = {
+        "cost": q2(claim.court_costs),
+        "general_interest": q2(claim.fixed_interest),
+        "principal": q2(claim.principal),
+        "double_interest": ZERO,
+    }
+
+    # ---- 构建时间轴切点（内部为左闭右开区间） ----
+    anchors: list[date] = [cutoff]
+    if interest_start:
+        anchors.append(interest_start)
+    if double_start:
+        anchors.append(double_start)
+    anchors.extend(p.date for p in valid_payments)
+    t0 = min(anchors)
+
+    points: set[date] = {t0, half_open_end(cutoff)}
+    if interest_start and t0 <= interest_start <= cutoff:
+        points.add(interest_start)
+    for seg in claim.rate_segments:
+        if t0 <= seg.start <= cutoff:
+            points.add(seg.start)
+        if seg.end is not None:
+            stop = seg.end + timedelta(days=1)
+            if t0 < stop <= half_open_end(cutoff):
+                points.add(stop)
+    if interest_start and interest_end:
+        points.add(half_open_end(interest_end))
+    for change in lpr.change_dates(t0, cutoff):
+        points.add(change)
+    for p in valid_payments:
+        points.add(p.date + timedelta(days=1))
+    ordered = sorted(d for d in points if t0 <= d <= half_open_end(cutoff))
+
+    intervals: list[AccrualInterval] = []
+    applications: list[PaymentApplication] = []
+    missing_rate_days = 0
+
+    for a, b in zip(ordered, ordered[1:]):
+        days = (b - a).days
+        if days <= 0:
+            continue
+        last_day = b - timedelta(days=1)
+
+        # 一般债务利息
+        annual_rate = ZERO
+        rate_label = ""
+        general_interest = ZERO
+        if interest_start and interest_start <= a <= interest_end:
+            rate, seg = resolve_annual_rate(claim.rate_segments, a, lpr)
+            if rate is None:
+                missing_rate_days += days
+            else:
+                annual_rate = rate
+                rate_label = getattr(seg, "label", "") or ""
+                base = claim.principal if claim.interest_base_fixed else state["principal"]
+                if base > ZERO:
+                    general_interest = q2(base * rate / Decimal(params.day_basis) * days)
+
+        # 加倍部分债务利息
+        double_base = ZERO
+        double_interest = ZERO
+        if double_start and a >= double_start:
+            double_base = state["principal"]
+            if params.double_base_includes_costs:
+                double_base += state["cost"]
+            if params.double_base_includes_fixed_interest:
+                double_base += state["general_interest"]
+            if double_base > ZERO:
+                double_interest = q2(double_base * params.double_rate_daily * days)
+
+        state["general_interest"] = q2(state["general_interest"] + general_interest)
+        state["double_interest"] = q2(state["double_interest"] + double_interest)
+
+        intervals.append(
+            AccrualInterval(
+                start=a,
+                end=last_day,
+                days=days,
+                principal_base=state["principal"],
+                annual_rate=annual_rate,
+                general_interest=general_interest,
+                double_base=double_base,
+                double_interest=double_interest,
+                rate_label=rate_label,
+            )
+        )
+
+        for payment in [p for p in valid_payments if p.date == last_day]:
+            applications.append(_apply_payment(payment, state, params.allocation_order))
+
+    if missing_rate_days:
+        warnings.append(
+            f"有 {missing_rate_days} 天处于计息区间但未配置适用利率分段（或 LPR 缺数），该期间一般债务利息按 0 计算。"
+        )
+    if not claim.rate_segments:
+        warnings.append("未配置任何利率分段，一般债务利息按 0 计算。")
+
+    general_total = q2(q2(claim.fixed_interest) + sum((i.general_interest for i in intervals), ZERO))
+    double_total = q2(sum((i.double_interest for i in intervals), ZERO))
+
+    total_paid = q2(sum((p.amount for p in valid_payments), ZERO))
+    unapplied_total = q2(sum((a.unapplied for a in applications), ZERO))
+    if unapplied_total > ZERO:
+        warnings.append("存在清偿金额超出全部债权的情形，超出部分未分配，请核实。")
+
+    total_claim = q2(claim.principal + claim.court_costs + general_total + double_total)
+
+    result = ClaimResult(
+        claim_id=claim.id,
+        creditor=claim.creditor,
+        case_id=case.id,
+        case_no=case.case_no,
+        principal_in=q2(claim.principal),
+        court_costs_in=q2(claim.court_costs),
+        fixed_interest_in=q2(claim.fixed_interest),
+        general_interest=general_total,
+        double_interest=double_total,
+        total_claim=total_claim,
+        total_paid=total_paid,
+        outstanding_principal=q2(state["principal"]),
+        outstanding_costs=q2(state["cost"]),
+        outstanding_general_interest=q2(state["general_interest"]),
+        outstanding_double_interest=q2(state["double_interest"]),
+        priority_type=claim.priority.type,
+        secured_amount=claim.priority.secured_amount,
+        measure_date=case.measure_date,
+        intervals=intervals,
+        applications=applications,
+        warnings=warnings,
+    )
+
+    # 内部一致性（仅作提示，不掩盖问题）
+    expected = q2(total_claim - (total_paid - unapplied_total))
+    if expected != result.total_outstanding:
+        warnings.append(
+            f"核算平衡校验差异：应有余额 {expected}，实际余额 {result.total_outstanding}，请核查舍入或输入。"
+        )
+    return result
+
+
+def compute_case(
+    case: Case,
+    cutoff: date,
+    lpr: LprTable,
+    params: EngineParams | None = None,
+) -> list[ClaimResult]:
+    return [compute_claim(case, claim, cutoff, lpr, params) for claim in case.claims]
+
+
+def compute_cases(
+    cases: list[Case],
+    cutoff: date,
+    lpr: LprTable,
+    params: EngineParams | None = None,
+) -> list[ClaimResult]:
+    results: list[ClaimResult] = []
+    for case in cases:
+        results.extend(compute_case(case, cutoff, lpr, params))
+    return results

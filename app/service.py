@@ -1,0 +1,138 @@
+"""业务编排层：核算 → 规则审查 → 分配 → 复核 → 快照 → 导出。
+
+界面层与命令行都只调用这里，保证两条入口得到完全一致的结果。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from .core.distribution import DistributionRequest, DistributionResult, distribute
+from .core.interest import LprTable
+from .core.review import ReviewReport, run_review
+from .core.settlement import EngineParams, compute_cases
+from .export.excel_export import export_excel
+from .export.pdf_export import export_pdf
+from .export.snapshot import build_snapshot
+from .export.word_export import export_word
+from .rules.engine import RuleSet, build_facts
+
+BUCKET_LABELS = {
+    "cost": "实现债权费用",
+    "general_interest": "一般债务利息",
+    "principal": "本金",
+    "double_interest": "加倍部分债务利息",
+}
+
+
+def params_from_settings(settings: dict[str, str]) -> EngineParams:
+    order = [
+        part.strip()
+        for part in (settings.get("allocation_order") or "cost,general_interest,principal,double_interest").split(",")
+        if part.strip()
+    ]
+    return EngineParams(
+        day_basis=int(settings.get("day_basis", "365") or 365),
+        double_start_rule=settings.get("double_start_rule", "next_day") or "next_day",
+        double_base_includes_costs=settings.get("double_base_includes_costs", "0") == "1",
+        double_base_includes_fixed_interest=settings.get("double_base_includes_fixed_interest", "0") == "1",
+        allocation_order=tuple(order) if order else EngineParams().allocation_order,
+    )
+
+
+@dataclass
+class WorkflowResult:
+    cases: list
+    results: list
+    params: EngineParams
+    rule_set: RuleSet
+    evaluations: list
+    confirmations: dict[str, list[str]]
+    distribution: DistributionResult | None
+    review: ReviewReport
+    snapshot: dict[str, Any]
+    facts: dict[str, Any] = field(default_factory=dict)
+
+
+def run_workflow(
+    *,
+    cases: list,
+    cutoff: date,
+    lpr: LprTable,
+    rule_set: RuleSet,
+    confirmations: dict[str, list[str]] | None = None,
+    params: EngineParams | None = None,
+    request: DistributionRequest | None = None,
+    facts_extra: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> WorkflowResult:
+    confirmations = confirmations or {}
+    params = params or EngineParams()
+    facts_extra = dict(facts_extra or {})
+    facts_extra.setdefault("lpr_verified", None)
+
+    results = compute_cases(cases, cutoff, lpr, params)
+    facts = build_facts(cases, facts_extra)
+    evaluations = rule_set.evaluate(facts, confirmations)
+
+    distribution: DistributionResult | None = None
+    if request is not None:
+        if not request.rank_map:
+            request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
+        distribution = distribute(results, request, rank_of=rule_set.priority_rank)
+
+    review = run_review(
+        results,
+        distribution,
+        evaluations,
+        {
+            "lpr_verified": facts_extra.get("lpr_verified"),
+            "params": params.to_dict(),
+        },
+    )
+
+    snapshot = build_snapshot(
+        cases=cases,
+        results=results,
+        cutoff=cutoff.isoformat(),
+        params=params.to_dict(),
+        rule_set=rule_set,
+        rule_evaluations=evaluations,
+        confirmations=confirmations,
+        distribution=distribution,
+        review=review,
+        meta=meta,
+    )
+
+    return WorkflowResult(
+        cases=cases,
+        results=results,
+        params=params,
+        rule_set=rule_set,
+        evaluations=evaluations,
+        confirmations=confirmations,
+        distribution=distribution,
+        review=review,
+        snapshot=snapshot,
+        facts=facts,
+    )
+
+
+def write_reports(
+    snapshot: dict[str, Any],
+    out_dir: str | Path,
+    *,
+    debtor: str = "",
+    prefix: str = "",
+) -> dict[str, Path]:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    base = prefix or snapshot.get("snapshot_id", "snapshot")
+    return {
+        "word": export_word(snapshot, out / f"{base}.docx", debtor=debtor),
+        "excel": export_excel(snapshot, out / f"{base}.xlsx"),
+        "pdf": export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor),
+    }

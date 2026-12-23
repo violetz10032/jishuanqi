@@ -1,0 +1,21 @@
+{
+  "notice": "本文件仅为初始录入数据，不是权威数据源。正式使用前必须与全国银行间同业拆借中心（www.chinamoney.com.cn）公布值逐条核对，并补充后续调整。核对后在软件“设置-LPR 参数”中勾选“已核对”。",
+  "unit": "小数形式，0.0345 表示 3.45%",
+  "entries": [
+    {"effective_date": "2019-08-20", "one_year": "0.0425", "five_year": "0.0485"},
+    {"effective_date": "2019-09-20", "one_year": "0.0420", "five_year": "0.0485"},
+    {"effective_date": "2019-11-20", "one_year": "0.0415", "five_year": "0.0480"},
+    {"effective_date": "2020-02-20", "one_year": "0.0405", "five_year": "0.0475"},
+    {"effective_date": "2020-04-20", "one_year": "0.0385", "five_year": "0.0465"},
+    {"effective_date": "2021-12-20", "one_year": "0.0380", "five_year": "0.0465"},
+    {"effective_date": "2022-01-20", "one_year": "0.0370", "five_year": "0.0460"},
+    {"effective_date": "2022-05-20", "one_year": "0.0370", "five_year": "0.0445"},
+    {"effective_date": "2022-08-22", "one_year": "0.0365", "five_year": "0.0430"},
+    {"effective_date": "2023-06-20", "one_year": "0.0355", "five_year": "0.0420"},
+    {"effective_date": "2023-08-21", "one_year": "0.0345", "five_year": "0.0420"},
+    {"effective_date": "2024-02-20", "one_year": "0.0345", "five_year": "0.0395"},
+    {"effective_date": "2024-07-22", "one_year": "0.0335", "five_year": "0.0385"},
+    {"effective_date": "2024-10-21", "one_year": "0.0310", "five_year": "0.0360"},
+    {"effective_date": "2025-05-20", "one_year": "0.0300", "five_year": "0.0350"}
+  ]
+}
