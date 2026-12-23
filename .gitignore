@@ -32,3 +32,6 @@ data/
 
 # 工作区占位文件
 .placeholder
+
+# git 迁移包
+*.bundle
