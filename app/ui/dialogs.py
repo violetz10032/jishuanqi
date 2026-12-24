@@ -192,16 +192,28 @@ class ClaimDialog(QDialog):
 
         root = QVBoxLayout(self)
 
+        tip = QLabel(
+            "填写要点：① 三种利率写法（年利率% / LPR 倍数 / LPR 加点%）每行只填一种；"
+            "② 有多次扣划就按行录入清偿记录；③ 没有优先权的保持「无优先权」即可。"
+        )
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#5A6072;")
+        root.addWidget(tip)
+
         # ---- 基本信息 ----
         info_box = QGroupBox("基本信息")
         form = QFormLayout(info_box)
         self.ed_creditor = QLineEdit()
+        self.ed_creditor.setPlaceholderText("申请执行人名称")
         form.addRow("债权人：", self.ed_creditor)
 
         row = QHBoxLayout()
         self.ed_principal = QLineEdit("0")
+        self.ed_principal.setToolTip("判决主文确定的本金金额，不含利息")
         self.ed_costs = QLineEdit("0")
+        self.ed_costs.setToolTip("诉讼费、保全费等判决确定的费用，分配时计入实现债权费用")
         self.ed_fixed = QLineEdit("0")
+        self.ed_fixed.setToolTip("判决直接确定的固定利息金额（非按利率计算的利息）")
         row.addWidget(QLabel("判决本金")); row.addWidget(self.ed_principal)
         row.addWidget(QLabel("诉讼费等费用")); row.addWidget(self.ed_costs)
         row.addWidget(QLabel("判决确定固定利息")); row.addWidget(self.ed_fixed)
@@ -209,7 +221,8 @@ class ClaimDialog(QDialog):
 
         row2 = QHBoxLayout()
         self.ed_istart = QLineEdit()
-        self.ed_istart.setPlaceholderText("YYYY-MM-DD")
+        self.ed_istart.setPlaceholderText("YYYY-MM-DD，如 2024-05-12")
+        self.ed_istart.setToolTip("一般利息起算日，通常为判决生效日或履行期限届满次日，必填")
         self.ed_iend = QLineEdit()
         self.ed_iend.setPlaceholderText("留空表示计至截止日")
         row2.addWidget(QLabel("一般利息起算日")); row2.addWidget(self.ed_istart)
@@ -225,6 +238,17 @@ class ClaimDialog(QDialog):
         seg_layout = QVBoxLayout(seg_box)
         self.tb_seg = QTableWidget(0, len(self.SEG_HEADERS))
         self.tb_seg.setHorizontalHeaderLabels(self.SEG_HEADERS)
+        seg_tips = [
+            "该段计息起始日，必填，如 2024-05-12",
+            "该段结束日，留空表示延续到下一分段或核算截止日",
+            "年利率，填百分数，如 6 表示年利率 6%",
+            "LPR 倍数，如 1.5 表示一年期 LPR 的 1.5 倍",
+            "LPR 加点，填百分点数，如 3.5 表示 LPR+3.5%",
+            "LPR 品种：1y 一年期 / 5y 五年期以上",
+            "备注，如「判决主文第一项」",
+        ]
+        for col, text in enumerate(seg_tips):
+            self.tb_seg.horizontalHeaderItem(col).setToolTip(text)
         self.tb_seg.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         seg_layout.addWidget(self.tb_seg)
         seg_btns = QHBoxLayout()
@@ -241,6 +265,14 @@ class ClaimDialog(QDialog):
         pay_layout = QVBoxLayout(pay_box)
         self.tb_pay = QTableWidget(0, len(self.PAY_HEADERS))
         self.tb_pay.setHorizontalHeaderLabels(self.PAY_HEADERS)
+        pay_tips = [
+            "清偿日期，如 2024-08-01",
+            "本次清偿/扣划金额，单位：元",
+            "方式：voluntary 主动履行 / seizure 扣划、提取 / auction 拍卖变卖或抵债",
+            "备注，如「扣划银行存款」",
+        ]
+        for col, text in enumerate(pay_tips):
+            self.tb_pay.horizontalHeaderItem(col).setToolTip(text)
         self.tb_pay.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         pay_layout.addWidget(self.tb_pay)
         pay_btns = QHBoxLayout()

@@ -11,8 +11,10 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from .storage.crypto import EncryptionError, EncryptionUnavailable
 from .storage.db import HAVE_ENCRYPTION, Database
+from .storage import repo
 from .ui.dialogs import PassphraseDialog
 from .ui.main_window import MainWindow
+from .ui.theme import DEFAULT_ACCENT, apply_theme
 from .version import APP_NAME, APP_VERSION
 
 
@@ -81,8 +83,14 @@ def main(argv: list[str] | None = None) -> int:
     if db is None:
         return 1
 
+    # 统一字体与配色：显式绑定系统中文字体，避免缺少默认中文字体的环境出现方块/乱码
+    apply_theme(app, db.get_setting("ui_accent", DEFAULT_ACCENT))
+
     window = MainWindow(db)
     window.show()
+    # 首次使用（没有任何案件）自动打开新手引导，可直接填入示例数据走一遍流程
+    if not repo.list_cases(db):
+        window.show_guide(first_run=True)
     code = app.exec()
     db.close()
     return code

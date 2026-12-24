@@ -1,12 +1,14 @@
 """PDF 导出：执行财产分配方案。
 
-使用 ReportLab 内置的 Adobe CJK 字体（STSong-Light），
-不依赖系统安装中文字体，因此在没有中文环境的 Windows 上也能正常显示。
+字体策略：优先嵌入系统中文字体（TrueType），保证在未安装 Adobe 中文字体包的
+阅读器里也不会出现方块/乱码；找不到可用字体时，退回 ReportLab 内置的
+Adobe CJK 字体（STSong-Light）。
 正文内容与 Word 导出共用 app/export/plan_content.py 的内容块。
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -18,6 +20,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
@@ -28,46 +31,76 @@ from reportlab.platypus import (
 
 from .plan_content import build_plan_blocks
 
-FONT_NAME = "STSong-Light"
+CID_FONT_NAME = "STSong-Light"
+EMBED_FONT_NAME = "ExecFundCJK"
 _REGISTERED = False
+_FONT_NAME: str | None = None
+
+# 可直接嵌入的中文字体（路径, ttc 子字体序号）
+TTF_CANDIDATES = [
+    ("C:/Windows/Fonts/msyh.ttc", 0),
+    ("C:/Windows/Fonts/simsun.ttc", 0),
+    ("C:/Windows/Fonts/simhei.ttf", 0),
+    ("/System/Library/Fonts/PingFang.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+    ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+    ("/system/fonts/NotoSansCJK-Regular.ttc", 0),
+    ("/system/fonts/DroidSansFallback.ttf", 0),
+]
 
 
-def _ensure_font() -> None:
-    global _REGISTERED
-    if not _REGISTERED:
-        pdfmetrics.registerFont(UnicodeCIDFont(FONT_NAME))
+def _ensure_font() -> str:
+    """返回本次导出使用的中文字体名：能嵌入就嵌入，否则用内置 CID 字体。"""
+    global _REGISTERED, _FONT_NAME
+    if _REGISTERED and _FONT_NAME:
+        return _FONT_NAME
+    for path, index in TTF_CANDIDATES:
+        if not os.path.exists(path):
+            continue
+        try:
+            pdfmetrics.registerFont(TTFont(EMBED_FONT_NAME, path, subfontIndex=index))
+        except Exception:
+            continue
+        _FONT_NAME = EMBED_FONT_NAME
         _REGISTERED = True
+        return _FONT_NAME
+    pdfmetrics.registerFont(UnicodeCIDFont(CID_FONT_NAME))
+    _FONT_NAME = CID_FONT_NAME
+    _REGISTERED = True
+    return _FONT_NAME
 
 
 def _styles() -> dict[str, ParagraphStyle]:
-    _ensure_font()
+    font = _ensure_font()
     return {
         "court": ParagraphStyle(
-            "court", fontName=FONT_NAME, fontSize=15, leading=24, alignment=TA_CENTER, spaceAfter=4
+            "court", fontName=font, fontSize=15, leading=24, alignment=TA_CENTER, spaceAfter=4
         ),
         "title": ParagraphStyle(
-            "title", fontName=FONT_NAME, fontSize=20, leading=30, alignment=TA_CENTER, spaceAfter=14
+            "title", fontName=font, fontSize=20, leading=30, alignment=TA_CENTER, spaceAfter=14
         ),
         "heading": ParagraphStyle(
-            "heading", fontName=FONT_NAME, fontSize=12.5, leading=20, spaceBefore=10, spaceAfter=6
+            "heading", fontName=font, fontSize=12.5, leading=20, spaceBefore=10, spaceAfter=6
         ),
         "heading2": ParagraphStyle(
-            "heading2", fontName=FONT_NAME, fontSize=10.5, leading=18, spaceBefore=8, spaceAfter=3
+            "heading2", fontName=font, fontSize=10.5, leading=18, spaceBefore=8, spaceAfter=3
         ),
         "body": ParagraphStyle(
-            "body", fontName=FONT_NAME, fontSize=10.5, leading=19, alignment=TA_JUSTIFY,
+            "body", fontName=font, fontSize=10.5, leading=19, alignment=TA_JUSTIFY,
             firstLineIndent=21, spaceAfter=4,
         ),
         "small": ParagraphStyle(
-            "small", fontName=FONT_NAME, fontSize=9.2, leading=16, alignment=TA_JUSTIFY,
+            "small", fontName=font, fontSize=9.2, leading=16, alignment=TA_JUSTIFY,
             firstLineIndent=18, spaceAfter=3,
         ),
         "right": ParagraphStyle(
-            "right", fontName=FONT_NAME, fontSize=10.5, leading=19, alignment=TA_RIGHT, spaceAfter=2
+            "right", fontName=font, fontSize=10.5, leading=19, alignment=TA_RIGHT, spaceAfter=2
         ),
-        "cell": ParagraphStyle("cell", fontName=FONT_NAME, fontSize=8.2, leading=11),
-        "cellr": ParagraphStyle("cellr", fontName=FONT_NAME, fontSize=8.2, leading=11, alignment=TA_RIGHT),
-        "cellh": ParagraphStyle("cellh", fontName=FONT_NAME, fontSize=8.2, leading=11, alignment=TA_CENTER),
+        "cell": ParagraphStyle("cell", fontName=font, fontSize=8.2, leading=11),
+        "cellr": ParagraphStyle("cellr", fontName=font, fontSize=8.2, leading=11, alignment=TA_RIGHT),
+        "cellh": ParagraphStyle("cellh", fontName=font, fontSize=8.2, leading=11, alignment=TA_CENTER),
     }
 
 
@@ -102,9 +135,9 @@ def _table(block: dict[str, Any], styles: dict) -> Table:
 
 
 def _footer(canvas, doc) -> None:
-    _ensure_font()
+    font = _ensure_font()
     canvas.saveState()
-    canvas.setFont(FONT_NAME, 8)
+    canvas.setFont(font, 8)
     canvas.setFillColor(colors.HexColor("#8A8A94"))
     canvas.drawString(2 * cm, 1.2 * cm, "执行款核算与分配工具 - 分配方案")
     canvas.drawRightString(A4[0] - 2 * cm, 1.2 * cm, f"第 {doc.page} 页")

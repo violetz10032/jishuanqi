@@ -11,6 +11,7 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -65,6 +66,8 @@ from ..storage import repo
 from ..storage.db import Database
 from ..version import APP_VERSION
 from .dialogs import ChangePassphraseDialog, ClaimDialog, parse_money
+from .guide import GuideDialog
+from .theme import ACCENTS, DEFAULT_ACCENT, apply_theme
 
 DEBTOR_CHOICES = [DEBTOR_NATURAL, DEBTOR_OTHER_ORG, DEBTOR_LEGAL_PERSON]
 
@@ -152,13 +155,95 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_review_tab(), "⑤ 结果复核")
         self.tabs.addTab(self._build_export_tab(), "⑥ 文件输出")
         self.tabs.addTab(self._build_settings_tab(), "⑦ 设置与安全")
-        self.setCentralWidget(self.tabs)
+        for i in range(self.tabs.count()):
+            page = self.tabs.widget(i)
+            if page.layout() is not None:
+                page.layout().setContentsMargins(14, 12, 14, 12)
+
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setContentsMargins(12, 12, 12, 8)
+        root.setSpacing(8)
+        root.addWidget(self._build_header())
+        self.lbl_step = QLabel()
+        self.lbl_step.setObjectName("StepHint")
+        self.lbl_step.setWordWrap(True)
+        root.addWidget(self.lbl_step)
+        root.addWidget(self.tabs, 1)
+        self.setCentralWidget(container)
 
         status = self.statusBar()
         enc = self._encryption_label()
         status.showMessage(f"数据库：{self.db.path} ｜ {enc} ｜ 规则版本 {self.rule_set.version}")
         if not self.db.encrypted:
             status.setStyleSheet("color:#B45309;")
+        self._update_step_hint()
+
+    def _build_header(self) -> QWidget:
+        header = QWidget()
+        header.setObjectName("BrandHeader")
+        lay = QHBoxLayout(header)
+        lay.setContentsMargins(18, 12, 18, 12)
+        text_box = QVBoxLayout()
+        text_box.setSpacing(2)
+        title = QLabel("执行款核算与分配工具")
+        title.setObjectName("BrandTitle")
+        sub = QLabel("完全离线 · 本地加密 · 算清利息、分好执行款、生成文书")
+        sub.setObjectName("BrandSub")
+        text_box.addWidget(title)
+        text_box.addWidget(sub)
+        lay.addLayout(text_box)
+        lay.addStretch(1)
+        btn_guide = QPushButton("新手引导")
+        btn_guide.setObjectName("HeaderButton")
+        btn_guide.setToolTip("不知道从哪开始？点这里看流程、填写说明和示例数据")
+        btn_guide.clicked.connect(lambda: self.show_guide())
+        lay.addWidget(btn_guide)
+        return header
+
+    def show_guide(self, *, first_run: bool = False) -> None:
+        """打开新手引导；首次使用时可一键写入示例案件。"""
+        dlg = GuideDialog(self, allow_sample=True).attach_db(self.db)
+        dlg.setWindowTitle("欢迎使用 · 3 分钟上手" if first_run else "新手引导")
+        accepted = dlg.exec() == QDialog.Accepted
+        if accepted and dlg.sample_inserted:
+            self._load_cases()
+            QMessageBox.information(
+                self,
+                "示例案件已就绪",
+                "已写入 1 个示例案件（含 2 笔债权），案件列表已自动打开。\n"
+                "接着点「② 债权核算」→「开始核算」，即可看到利息与剩余债权。",
+            )
+        elif first_run:
+            self.tabs.setCurrentIndex(0)
+
+    def _update_step_hint(self) -> None:
+        """在顶部显示"下一步做什么"，让新手始终知道当前该填哪一页。"""
+        if not hasattr(self, "lbl_step"):
+            return
+        hint: str
+        if not self.cases:
+            hint = "第 1 步：点左侧「新增」新建案件，填写执行案号与被执行人（不确定怎么填可点右上角「新手引导」）"
+        elif not any(c.claims for c in self.cases):
+            hint = "第 2 步：选中案件后点「新增债权」，录入判决本金、利息起算日与利率"
+        elif self.workflow is None:
+            hint = "第 3 步：切到「② 债权核算」，确认核算截止日后点「开始核算」"
+        elif self._pending_confirmations() > 0:
+            hint = (
+                f"第 4 步：切到「③ 规则审查」，逐项勾选人工确认（还有 {self._pending_confirmations()} 项待确认）"
+            )
+        elif not self.workflow.distribution:
+            hint = "第 5 步：切到「④ 执行款分配」，填写到位款项后点「执行分配」"
+        elif not self.workflow.review.passed:
+            hint = "第 6 步：切到「⑤ 结果复核」，按提示修正问题后再导出"
+        else:
+            hint = "已可出具文书：切到「⑥ 文件输出」，一键生成方案 / 笔录 / Excel / PDF"
+        self.lbl_step.setText("当前进度　" + hint)
+
+    def _pending_confirmations(self) -> int:
+        if not self.workflow:
+            return 0
+        return sum(len(ev.pending_confirmations) for ev in self.workflow.evaluations)
 
     # ================= ① 案件 =================
     def _build_case_tab(self) -> QWidget:
@@ -168,6 +253,7 @@ class MainWindow(QMainWindow):
         left = QVBoxLayout()
         left.addWidget(QLabel("案件列表（勾选参与本次核算与分配）"))
         self.lst_cases = QListWidget()
+        self.lst_cases.setTextElideMode(Qt.ElideRight)
         self.lst_cases.currentRowChanged.connect(self._on_case_selected)
         left.addWidget(self.lst_cases, 1)
         sel_btns = QHBoxLayout()
@@ -186,25 +272,39 @@ class MainWindow(QMainWindow):
         b_del.clicked.connect(self._delete_case)
         btns.addWidget(b_new); btns.addWidget(b_batch); btns.addWidget(b_del)
         left.addLayout(btns)
-        left_box = QWidget(); left_box.setLayout(left); left_box.setMaximumWidth(320)
+        left_box = QWidget(); left_box.setLayout(left)
+        left_box.setMinimumWidth(330)
+        left_box.setMaximumWidth(380)
         layout.addWidget(left_box)
 
         right = QVBoxLayout()
         form_box = QGroupBox("案件信息")
         form = QFormLayout(form_box)
         self.ed_case_no = QLineEdit()
+        self.ed_case_no.setPlaceholderText("如：（2025）京0105执1234号")
+        self.ed_case_no.setToolTip("必填，照立案信息填完整案号，会出现在导出的文书中")
         self.ed_debtor = QLineEdit()
+        self.ed_debtor.setPlaceholderText("被执行人姓名或单位全称")
         self.cb_debtor_type = QComboBox()
+        self.cb_debtor_type.setToolTip("关键项：自然人多为顺序受偿，企业法人适用参与分配，将影响规则提示")
         for key in DEBTOR_CHOICES:
             self.cb_debtor_type.addItem(DEBTOR_TYPE_LABELS[key], key)
         self.ed_court = QLineEdit()
+        self.ed_court.setPlaceholderText("如：北京市朝阳区人民法院")
         self.ed_judgment = QLineEdit()
+        self.ed_judgment.setPlaceholderText("如：（2024）京0105民初5678号")
         self.de_effective = _OptionalDateEdit()
+        self.de_effective.setToolTip("判决生效之日；勾选后填写，程序可按「生效日 + 履行天数」推算届满日")
         self.sp_perform = QLineEdit("0")
+        self.sp_perform.setToolTip("判决主文「生效之日起十日内履行」就填 10")
         self.de_expiry = _OptionalDateEdit()
+        self.de_expiry.setToolTip("判决直接写明届满日的，勾选后直接录；留空则按生效日 + 履行天数推算")
         self.de_measure = _OptionalDateEdit()
+        self.de_measure.setToolTip("查封 / 扣押 / 冻结日期，按顺序受偿时据此排序，建议填写")
         self.ed_fee = QLineEdit("0")
+        self.ed_fee.setToolTip("评估、拍卖、保管等实际支出，分配时先扣除")
         self.ed_case_note = QLineEdit()
+        self.ed_case_note.setPlaceholderText("可填判决主文摘要或特别说明")
 
         form.addRow("执行案号：", self.ed_case_no)
         form.addRow("被执行人：", self.ed_debtor)
@@ -246,6 +346,7 @@ class MainWindow(QMainWindow):
         right.addWidget(claims_box, 1)
 
         b_save = QPushButton("保存案件")
+        b_save.setProperty("primary", True)
         b_save.clicked.connect(self._save_case)
         right.addWidget(b_save, alignment=Qt.AlignRight)
 
@@ -258,6 +359,15 @@ class MainWindow(QMainWindow):
         holder.setLayout(layout)
         return holder
 
+    @staticmethod
+    def _right_aligned(button: QPushButton) -> QWidget:
+        """把按钮放进右对齐的行，避免 QFormLayout 把按钮拉成整行宽条。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        row.addWidget(button)
+        return MainWindow._wrap(row)
+
     def _load_cases(self, *, select_id: str | None = None) -> None:
         prev_checked = {
             self.lst_cases.item(i).data(Qt.UserRole): self.lst_cases.item(i).checkState() == Qt.Checked
@@ -268,6 +378,7 @@ class MainWindow(QMainWindow):
         select_row = 0
         for idx, c in enumerate(self.cases):
             item = QListWidgetItem(f"{c.case_no}　{c.debtor or '（未填被执行人）'}")
+            item.setToolTip(f"{c.case_no}\n被执行人：{c.debtor or '（未填）'}\n债权笔数：{len(c.claims)}")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             checked = prev_checked.get(c.id, True)
             item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
@@ -277,6 +388,7 @@ class MainWindow(QMainWindow):
                 select_row = idx
         if self.cases:
             self.lst_cases.setCurrentRow(select_row)
+        self._update_step_hint()
 
     def _check_all_cases(self) -> None:
         for i in range(self.lst_cases.count()):
@@ -352,7 +464,11 @@ class MainWindow(QMainWindow):
         return case
 
     def _new_case(self) -> None:
-        case = Case(id=new_entity_id("CASE"), case_no="新案件")
+        case = Case(
+            id=new_entity_id("CASE"),
+            case_no="新案件",
+            court=self.db.get_setting("default_court", ""),
+        )
         repo.save_case(self.db, case)
         self._load_cases(select_id=case.id)
 
@@ -413,6 +529,7 @@ class MainWindow(QMainWindow):
             self._current_case.claims.append(dlg.result_claim())
             repo.save_case(self.db, self._current_case)
             self._refresh_claims_table()
+            self._update_step_hint()
 
     def _edit_claim(self) -> None:
         row = self.tb_claims.currentRow()
@@ -439,13 +556,16 @@ class MainWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.addWidget(QLabel("核算截止日："))
         self.de_cutoff = _date_edit(date.today())
+        self.de_cutoff.setToolTip("算到哪一天为止，一般填执行款到账日或合议评议日")
         bar.addWidget(self.de_cutoff)
         self.chk_bankruptcy = QCheckBox("被执行人已被受理破产")
+        self.chk_bankruptcy.setToolTip("会影响规则提示与受偿顺序，按案件事实勾选")
         self.chk_criminal = QCheckBox("存在刑事涉财产执行")
         bar.addWidget(self.chk_bankruptcy)
         bar.addWidget(self.chk_criminal)
         bar.addStretch(1)
         b = QPushButton("开始核算")
+        b.setProperty("primary", True)
         b.clicked.connect(lambda: self._run(None))
         bar.addWidget(b)
         layout.addLayout(bar)
@@ -453,6 +573,10 @@ class MainWindow(QMainWindow):
         self.lbl_params = QLabel("")
         self.lbl_params.setWordWrap(True)
         layout.addWidget(self.lbl_params)
+        tip = QLabel("说明：核算后下方表格显示每条债权的利息与剩余债权；选中任意一行可查看逐段计息与清偿抵充明细。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#5A6072;")
+        layout.addWidget(tip)
 
         splitter = QSplitter(Qt.Vertical)
         self.tb_results = QTableWidget(0, 10)
@@ -576,7 +700,16 @@ class MainWindow(QMainWindow):
     # ================= ③ 规则 =================
     def _build_rule_tab(self) -> QWidget:
         w = QWidget()
-        layout = QHBoxLayout(w)
+        outer = QVBoxLayout(w)
+        hint = QLabel(
+            "怎么用这一页：左侧是规则清单，状态只表示「是否可能适用」，不是结论。"
+            "选中一条规则后，把右侧「人工确认项」逐项勾选；未勾选的项目会在复核页提示为未核实事项。"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#5A6072;")
+        outer.addWidget(hint)
+        layout = QHBoxLayout()
+        outer.addLayout(layout, 1)
         self.tb_rules = QTableWidget(0, 4)
         self.tb_rules.setHorizontalHeaderLabels(["规则", "状态", "待确认", "版本"])
         self.tb_rules.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -666,8 +799,12 @@ class MainWindow(QMainWindow):
         box = QGroupBox("分配参数")
         form = QFormLayout(box)
         self.ed_amount = QLineEdit("0")
+        self.ed_amount.setPlaceholderText("本次到位执行款总额")
+        self.ed_amount.setToolTip("本次可供分配的到位款项总额，单位：元")
         self.ed_dist_fee = QLineEdit("0")
+        self.ed_dist_fee.setToolTip("从到位款项中先行扣除的执行费，填 0 表示不扣")
         self.ed_dist_costs = QLineEdit("0")
+        self.ed_dist_costs.setToolTip("从到位款项中先行扣除的诉讼费，填 0 表示不扣")
         self.ed_fee_case = QLineEdit("")
         self.ed_fee_case.setPlaceholderText("如：（2026）某地08**执1933号")
         form.addRow("到位款项：", self.ed_amount)
@@ -677,10 +814,12 @@ class MainWindow(QMainWindow):
         self.chk_fee_offset = QCheckBox("优先扣除的费用冲抵该案债权费用项（防重复受偿）")
         form.addRow("", self.chk_fee_offset)
         self.cb_basis = QComboBox()
+        self.cb_basis.setToolTip("一般选「按尚未清偿本金」；要求按债权总额分配的选另一项")
         for key, label in BASIS_LABELS.items():
             self.cb_basis.addItem(label, key)
         form.addRow("分配基数：", self.cb_basis)
         self.cb_mode = QComboBox()
+        self.cb_mode.setToolTip("默认按债权比例分配；按查封先后受偿时选「顺序」")
         for key, label in MODE_LABELS.items():
             self.cb_mode.addItem(label, key)
         self.cb_mode.currentIndexChanged.connect(self._on_mode_changed)
@@ -713,6 +852,7 @@ class MainWindow(QMainWindow):
 
         bar = QHBoxLayout()
         b = QPushButton("执行分配")
+        b.setProperty("primary", True)
         b.clicked.connect(self._do_distribute)
         bar.addStretch(1); bar.addWidget(b)
         layout.addLayout(bar)
@@ -817,6 +957,10 @@ class MainWindow(QMainWindow):
     def _build_review_tab(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
+        hint = QLabel("复核结论为「通过」才能导出正式文书；错误级问题必须修正，警告项请逐条核对后留痕。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#5A6072;")
+        layout.addWidget(hint)
         self.lbl_review = QLabel("尚未复核")
         self.lbl_review.setStyleSheet("font-size:15px;font-weight:600;")
         layout.addWidget(self.lbl_review)
@@ -840,6 +984,7 @@ class MainWindow(QMainWindow):
         self.lbl_review.setStyleSheet(
             "font-size:15px;font-weight:600;color:%s;" % ("#15803D" if report.passed else "#B91C1C")
         )
+        self._update_step_hint()
         for item in report.items:
             i = self.tb_review.rowCount()
             self.tb_review.insertRow(i)
@@ -854,6 +999,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(w)
         form = QFormLayout()
         self.ed_outdir = QLineEdit(str(Path.home() / "执行款分配输出"))
+        self.ed_outdir.setToolTip("生成的 Word / Excel / PDF 存放目录，建议单独建目录归档")
         btn_browse = QPushButton("选择目录")
         btn_browse.clicked.connect(self._choose_outdir)
         row = QHBoxLayout()
@@ -866,6 +1012,7 @@ class MainWindow(QMainWindow):
 
         bar = QHBoxLayout()
         b_all = QPushButton("一键生成 方案 / 笔录 / Excel / PDF")
+        b_all.setProperty("primary", True)
         b_all.clicked.connect(self._export_all)
         b_save = QPushButton("保存快照到数据库")
         b_save.clicked.connect(self._save_snapshot)
@@ -963,6 +1110,27 @@ class MainWindow(QMainWindow):
         w = QWidget()
         layout = QVBoxLayout(w)
 
+        personal_box = QGroupBox("个性化（只保存在本机，不影响计算结果）")
+        gform = QFormLayout(personal_box)
+        self.cb_accent = QComboBox()
+        for key, (label, _main, _tint) in ACCENTS.items():
+            self.cb_accent.addItem(label, key)
+        self.cb_accent.setToolTip("切换界面主题色，立即生效")
+        self.cb_accent.currentIndexChanged.connect(self._on_accent_changed)
+        gform.addRow("界面主题色：", self.cb_accent)
+        self.ed_default_court = QLineEdit()
+        self.ed_default_court.setPlaceholderText("如：北京市朝阳区人民法院")
+        self.ed_default_court.setToolTip("新增案件时自动带入的执行法院")
+        gform.addRow("常用执行法院：", self.ed_default_court)
+        self.ed_operator = QLineEdit()
+        self.ed_operator.setPlaceholderText("如：张三")
+        self.ed_operator.setToolTip("写入操作日志与核算快照，便于追溯是谁做的核算")
+        gform.addRow("操作人（承办人）：", self.ed_operator)
+        b_save_personal = QPushButton("保存个性化设置")
+        b_save_personal.clicked.connect(self._save_personal)
+        gform.addRow("", self._right_aligned(b_save_personal))
+        layout.addWidget(personal_box)
+
         params_box = QGroupBox("计算口径（全部写入快照，可追溯）")
         pf = QFormLayout(params_box)
         self.cb_day_basis = QComboBox()
@@ -992,7 +1160,7 @@ class MainWindow(QMainWindow):
         pf.addRow("", self.chk_lpr_verified)
         b_save_params = QPushButton("保存口径")
         b_save_params.clicked.connect(self._save_params)
-        pf.addRow("", b_save_params)
+        pf.addRow("", self._right_aligned(b_save_params))
         layout.addWidget(params_box)
 
         lpr_box = QGroupBox("LPR 参数表（单位：%，仅本地保存，不联网）")
@@ -1037,6 +1205,11 @@ class MainWindow(QMainWindow):
 
     def _load_settings(self) -> None:
         s = self.db.all_settings()
+        self.cb_accent.blockSignals(True)
+        self.cb_accent.setCurrentIndex(max(self.cb_accent.findData(s.get("ui_accent", DEFAULT_ACCENT)), 0))
+        self.cb_accent.blockSignals(False)
+        self.ed_default_court.setText(s.get("default_court", ""))
+        self.ed_operator.setText(s.get("operator", ""))
         self.cb_day_basis.setCurrentIndex(max(self.cb_day_basis.findData(s.get("day_basis", "365")), 0))
         self.cb_start_rule.setCurrentIndex(max(self.cb_start_rule.findData(s.get("double_start_rule", "next_day")), 0))
         self.cb_alloc.setCurrentIndex(max(self.cb_alloc.findData(s.get("allocation_order", "")), 0))
@@ -1058,6 +1231,21 @@ class MainWindow(QMainWindow):
             f"规则版本：{self.rule_set.version}　规则指纹：{self.rule_set.fingerprint[:16]}…\n"
             "本程序不联网、不上传任何案件数据、不接入云端 AI。"
         )
+
+    def _on_accent_changed(self) -> None:
+        """切换主题色立即生效，同时记入设置，下次启动沿用。"""
+        key = self.cb_accent.currentData() or DEFAULT_ACCENT
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, key)
+        self.db.set_setting("ui_accent", key)
+
+    def _save_personal(self) -> None:
+        self.db.set_setting("ui_accent", self.cb_accent.currentData() or DEFAULT_ACCENT)
+        self.db.set_setting("default_court", self.ed_default_court.text().strip())
+        self.db.set_setting("operator", self.ed_operator.text().strip())
+        self.db.log("保存个性化设置")
+        QMessageBox.information(self, "已保存", "个性化设置已保存，界面主题色立即生效")
 
     def _save_params(self) -> None:
         self.db.set_setting("day_basis", self.cb_day_basis.currentData())

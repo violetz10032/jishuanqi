@@ -47,21 +47,81 @@ from .store import VaultError
 FONT_CANDIDATES = [
     "/system/fonts/NotoSansCJK-Regular.ttc",
     "/system/fonts/NotoSansSC-Regular.otf",
+    "/system/fonts/NotoSansHans-Regular.otf",
     "/system/fonts/DroidSansFallback.ttf",
+    "/system/fonts/DroidSansChinese.ttf",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 ]
 
+# 系统字体目录里按文件名兜底查找（部分机型路径与文件名与上面不同）
+FONT_DIRS = [
+    "/system/fonts",
+    "/usr/share/fonts/opentype/noto",
+    "/usr/share/fonts/truetype/noto",
+    "/usr/share/fonts/truetype/wqy",
+]
+FONT_KEYWORDS = (
+    "notosanscjk",
+    "notosanssc",
+    "notosanshans",
+    "notoserifcjk",
+    "sourcehansans",
+    "droidsansfallback",
+    "droidsanschinese",
+    "wqy",
+    "msyh",
+    "simhei",
+)
+
+
+def _font_candidates() -> list[str]:
+    """汇总候选字体路径：先按已知路径，再扫描系统字体目录按文件名匹配。"""
+    paths = [p for p in FONT_CANDIDATES if os.path.exists(p)]
+    for directory in FONT_DIRS:
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith((".ttf", ".ttc", ".otf")):
+                continue
+            flat = name.lower().replace("-", "").replace("_", "").replace(" ", "")
+            if any(key in flat for key in FONT_KEYWORDS):
+                path = os.path.join(directory, name)
+                if path not in paths:
+                    paths.append(path)
+    return paths
+
+
+def _bold_variant(path: str) -> str | None:
+    for old in ("-Regular", "Regular", "-regular"):
+        if old in path:
+            guess = path.replace(old, old.replace("Regular", "Bold").replace("regular", "Bold"))
+            if os.path.exists(guess):
+                return guess
+    return None
+
 
 def register_cjk_font() -> str:
-    """注册中文字体：优先系统 CJK 字体，避免安卓上出现方块字。"""
-    for path in FONT_CANDIDATES:
-        if os.path.exists(path):
-            try:
-                LabelBase.register(name="CJK", fn_regular=path)
-                return "CJK"
-            except Exception:
-                continue
+    """注册中文字体，避免中文显示为方块（"乱码"）。
+
+    关键点：除注册为 "CJK" 供 KV 中显式引用外，同时把 Kivy 的默认字体名 "Roboto"
+    指向中文字体。这样 Spinner 下拉选项、Popup 标题与按钮等未显式设置 font_name
+    的控件也不会退回到不含中文字形的 Roboto，从而消除"有的字是乱码"的现象。
+    """
+    for path in _font_candidates():
+        try:
+            LabelBase.register(
+                name="CJK", fn_regular=path, fn_bold=_bold_variant(path)
+            )
+        except Exception:
+            continue
+        try:
+            LabelBase.register(name="Roboto", fn_regular=path, fn_bold=_bold_variant(path))
+        except Exception:
+            pass
+        return "CJK"
     return "Roboto"
 
 
@@ -93,6 +153,36 @@ KV = """
             color: 0.4, 0.4, 0.45, 1
             size_hint_y: None
             height: dp(28)
+        Label:
+            text: "这个工具做什么：算清执行款利息与剩余债权，按规则分配给各债权人，并生成分配方案文书。"
+            font_name: app.font_name
+            font_size: dp(12)
+            color: 0.35, 0.37, 0.45, 1
+            size_hint_y: None
+            height: dp(34)
+            halign: "left"
+            valign: "middle"
+            text_size: self.width, None
+        Label:
+            text: "第一次使用：① 设口令进入 → ② 新增案件（填被执行人）→ ③ 新增债权（填本金、起算日、利率）"
+            font_name: app.font_name
+            font_size: dp(12)
+            color: 0.35, 0.37, 0.45, 1
+            size_hint_y: None
+            height: dp(34)
+            halign: "left"
+            valign: "middle"
+            text_size: self.width, None
+        Label:
+            text: "④ 进「工作台」依次点 核算 → 规则确认 → 分配 → 导出。填错随时可以改，建议先拿一个案件走一遍。"
+            font_name: app.font_name
+            font_size: dp(12)
+            color: 0.35, 0.37, 0.45, 1
+            size_hint_y: None
+            height: dp(34)
+            halign: "left"
+            valign: "middle"
+            text_size: self.width, None
         TextInput:
             id: pw
             password: True
@@ -164,6 +254,15 @@ KV = """
                 text: "仅选同被执行人"
                 font_name: app.font_name
                 on_release: app.select_same_debtor()
+        Label:
+            text: "点案件进入编辑；勾选表示参与本次一起核算与分配"
+            font_name: app.font_name
+            font_size: dp(11)
+            color: 0.45, 0.47, 0.55, 1
+            size_hint_y: None
+            height: dp(22)
+            halign: "left"
+            text_size: self.width, None
         ScrollView:
             GridLayout:
                 id: case_list
