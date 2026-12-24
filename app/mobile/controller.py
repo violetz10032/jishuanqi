@@ -78,6 +78,7 @@ class MobileController:
         self.selected_case_ids: set[str] = set()
         self.cutoff: date = date.today()
         self.workflow = None
+        self._last_request = None
         self._confirm_scope: str = DEFAULT_CONFIRM_SCOPE
         self.last_error: str = ""
         self.refresh()
@@ -188,8 +189,13 @@ class MobileController:
         facts_extra: dict | None = None,
         case_ids: list[str] | None = None,
         export_state: str = "draft",
+        asset_layout: str = "batch",
+        request=None,
     ):
         self.cutoff = cutoff
+        if request is None:
+            # 用户重新核算：旧分配请求不再适用，避免导出时套用上一批债权
+            self._last_request = None
         all_cases = [c for c in self.repo.list_cases()]
         self.cases = all_cases
         if case_ids is not None:
@@ -216,10 +222,11 @@ class MobileController:
                 rule_set=self.rules,
                 confirmations=self.repo.get_confirmations(scope=self._confirm_scope),
                 params=params,
-                request=None,
+                request=request,
                 facts_extra=facts,
                 fact_records=self.fact_records(),
                 export_state=export_state,
+                asset_layout=asset_layout,
                 meta={"platform": "android", "operator": self.repo.get_setting("operator", "")},
             )
         except Exception as exc:
@@ -256,6 +263,7 @@ class MobileController:
             tie_break=tie_break,
             rank_map={item["type"]: int(item.get("rank", 100)) for item in self.rules.priority_order},
         )
+        self._last_request = request
         try:
             self.workflow = run_workflow(
                 cases=self.workflow.cases,
@@ -268,6 +276,7 @@ class MobileController:
                 facts_extra={"lpr_verified": self.repo.get_setting("lpr_verified") == "1"},
                 fact_records=self.fact_records(),
                 export_state=self.workflow.snapshot.get("export_state", "draft"),
+                asset_layout=self.workflow.snapshot.get("asset_layout", "batch"),
                 meta={"platform": "android", "operator": self.repo.get_setting("operator", "")},
             )
         except Exception as exc:
@@ -411,16 +420,29 @@ class MobileController:
         self.repo.save_lpr(LprTable(kept))
 
     # ---------- 导出 ----------
-    def export(self, out_dir: str | Path, debtor: str = "", state: str = "draft") -> dict[str, Path]:
+    def export(
+        self,
+        out_dir: str | Path,
+        debtor: str = "",
+        state: str = "draft",
+        asset_layout: str = "batch",
+    ) -> dict[str, Path]:
         if self.workflow is None:
             raise RuntimeError("请先执行核算")
         if state == "formal" and not self.workflow.review.passed:
             blocking = len(self.workflow.review.blocking)
             raise RuntimeError(f"复核存在 {blocking} 项阻断问题，不得生成正式分配方案；可改为导出内部草稿")
-        if self.workflow.snapshot.get("export_state") != state:
-            if self.compute(self.cutoff, export_state=state) is None:
-                raise RuntimeError(self.last_error or "重新核算失败")
         snapshot = self.workflow.snapshot
+        if snapshot.get("export_state") != state or snapshot.get("asset_layout") != asset_layout:
+            # 状态或排版变化必须重新核算生成新快照，不得把旧草稿"升级"或改排后冒充新结果
+            if self.compute(
+                self.cutoff,
+                export_state=state,
+                asset_layout=asset_layout,
+                request=self._last_request,
+            ) is None:
+                raise RuntimeError(self.last_error or "重新核算失败")
+            snapshot = self.workflow.snapshot
         if not debtor:
             debtors = [c.debtor.strip() for c in self.workflow.cases if (c.debtor or "").strip()]
             debtor = debtors[0] if debtors else ""

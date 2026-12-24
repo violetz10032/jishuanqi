@@ -111,6 +111,35 @@ def test_snapshot_hash_reproducible():
     assert compute_payload_hash(body) == snap["payload_hash"]
 
 
+def test_cross_format_amounts_match_snapshot(tmp_path):
+    """Word 与 Excel 的分配金额、快照编号必须与快照一致（不得各自重算）。"""
+    wf = build_workflow()
+    snap = wf.snapshot
+    dist = snap["distribution"]
+    paths = write_reports(snap, tmp_path, debtor="李四")
+
+    allocated = Decimal(dist["allocated_total"])
+    unallocated = Decimal(dist["unallocated"])
+
+    wb = load_workbook(str(paths["excel"]))
+    ws = wb["分配结果"]
+    total_row = next(row for row in ws.iter_rows(values_only=True) if row[0] == "合计")
+    excel_total = Decimal(str(total_row[7]))
+    assert excel_total == allocated
+    assert allocated + unallocated == Decimal(dist["distributable"])
+
+    info = [c.value for row in wb["基本信息"].iter_rows() for c in row]
+    assert snap["snapshot_id"] in info
+
+    doc = Document(str(paths["word"]))
+    table = doc.tables[0]
+    rows = [[c.text for c in row.cells] for row in table.rows]
+    assert rows[-1][0] == "合计"
+    assert Decimal(rows[-1][-1].replace(",", "")) == allocated
+    for line in dist["lines"]:
+        assert any(row[2] == line["creditor"] for row in rows[1:-1])
+
+
 def test_distribution_math_closes():
     wf = build_workflow()
     dist = wf.distribution

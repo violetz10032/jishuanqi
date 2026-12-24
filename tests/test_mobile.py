@@ -9,7 +9,7 @@ import pytest
 
 from app.core.facts import FACT_KEYS
 from app.core.interest import LprTable
-from app.core.models import Claim, Payment, Priority, RateSegment
+from app.core.models import Asset, Claim, Payment, Priority, RateSegment
 from app.mobile.controller import MobileController, open_session
 from app.mobile.store import EncryptedStore, MobileRepository, VaultError
 
@@ -323,3 +323,61 @@ def test_mobile_kv_syntax_and_isolated_imports():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def _asset_case(controller, case_no: str = "（2024）执201号"):
+    case = controller.new_case(case_no, "李四")
+    case.assets.append(
+        Asset(
+            asset_id="AST-1",
+            asset_name="某小区3-101",
+            case_id=case.id,
+            asset_type="house",
+            appraisal_value=Decimal("280000"),
+            disposal_amount=Decimal("300000"),
+        )
+    )
+    claim = _claim("cl-1", "100000")
+    claim.priority = Priority(
+        type="mortgage",
+        secured_amount=Decimal("100000"),
+        asset_id="AST-1",
+        review_status="confirmed",
+    )
+    case.claims.append(claim)
+    controller.save_case(case)
+    return case
+
+
+def test_mobile_assets_and_per_asset_export(session, tmp_path):
+    """手机端标的物随案件保存，按物分表排版与快照数据一致。"""
+    c = session.controller
+    _asset_case(c)
+
+    wf = c.compute(date(2024, 12, 31), asset_layout="per_asset")
+    assert wf is not None, c.last_error
+    c.distribute("60000", "500")
+    assert c.workflow.snapshot["asset_layout"] == "per_asset"
+    assert c.workflow.snapshot["assets"][0]["asset_id"] == "AST-1"
+    assert c.workflow.snapshot["distribution"]["lines"][0]["asset_id"] == "AST-1"
+
+    paths = c.export(tmp_path / "per", debtor="李四", state="draft", asset_layout="per_asset")
+    assert paths["word"].exists()
+    from docx import Document
+
+    text = "\n".join(p.text for p in Document(str(paths["word"])).paragraphs)
+    assert "某小区3-101" in text
+
+
+def test_mobile_export_layout_switch_builds_new_snapshot(session, tmp_path):
+    """切换排版必须重新核算生成新快照，两种排版金额一致。"""
+    c = session.controller
+    _asset_case(c)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+    assert c.workflow.snapshot["asset_layout"] == "batch"
+    batch_amounts = [line.total for line in c.workflow.distribution.lines]
+
+    c.export(tmp_path / "switch", debtor="李四", state="draft", asset_layout="per_asset")
+    assert c.workflow.snapshot["asset_layout"] == "per_asset"
+    assert [line.total for line in c.workflow.distribution.lines] == batch_amounts

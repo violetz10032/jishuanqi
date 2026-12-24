@@ -22,6 +22,7 @@ from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
+from kivy.properties import ListProperty
 from kivy.uix.screenmanager import Screen, ScreenManager
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
@@ -29,12 +30,16 @@ from kivy.uix.tabbedpanel import TabbedPanel, TabbedPanelItem
 from kivy.uix.textinput import TextInput
 
 from ..core.models import (
+    ASSET_OTHER,
+    ASSET_TYPE_LABELS,
     DEBTOR_LEGAL_PERSON,
     DEBTOR_NATURAL,
     DEBTOR_OTHER_ORG,
     DEBTOR_TYPE_LABELS,
     PRIORITY_LABELS,
+    PRIORITY_REVIEW_LABELS,
     PRIORITY_REVIEW_PENDING,
+    Asset,
     Claim,
     Payment,
     Priority,
@@ -70,6 +75,19 @@ DEBTOR_VALUES = [DEBTOR_NATURAL, DEBTOR_OTHER_ORG, DEBTOR_LEGAL_PERSON]
 DEBTOR_DISPLAY = [DEBTOR_TYPE_LABELS[k] for k in DEBTOR_VALUES]
 PRIORITY_VALUES = ["none", "mortgage", "pledge", "lien", "construction", "home_buyer", "tax", "other"]
 PRIORITY_DISPLAY = [PRIORITY_LABELS[k] for k in PRIORITY_VALUES]
+
+# 标的物：优先权必须落到具体财产上；手机端按"一行一项"录入
+ASSET_NONE_LABEL = "（未归属具体标的物）"
+ASSET_TYPE_VALUES = list(ASSET_TYPE_LABELS)
+ASSET_TYPE_DISPLAY = [ASSET_TYPE_LABELS[k] for k in ASSET_TYPE_VALUES]
+PRIORITY_REVIEW_VALUES = list(PRIORITY_REVIEW_LABELS)
+PRIORITY_REVIEW_DISPLAY = [PRIORITY_REVIEW_LABELS[k] for k in PRIORITY_REVIEW_VALUES]
+
+# 导出状态与排版：与桌面端同一快照、同一金额
+EXPORT_STATE_VALUES = ["draft", "formal"]
+EXPORT_STATE_DISPLAY = ["内部草稿（全篇草稿标识）", "正式复核版（阻断项须清零）"]
+ASSET_LAYOUT_VALUES = ["batch", "per_asset"]
+ASSET_LAYOUT_DISPLAY = ["按批次汇总", "按执行标的物分表"]
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -319,6 +337,19 @@ KV = """
                     size_hint_y: None
                     height: dp(46)
                     on_release: app.new_claim()
+                Label:
+                    text: "执行标的物（每行：名称,类型,评估值,处置变价款,处置日期）"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(22)
+                    color: 0.4,0.4,0.45,1
+                TextInput:
+                    id: assets
+                    font_name: app.font_name
+                    multiline: True
+                    size_hint_y: None
+                    height: dp(110)
+                    hint_text: "某小区3-101,不动产（房屋）,280000,300000,2026-06-01"
                 Button:
                     text: "保存案件"
                     font_name: app.font_name
@@ -477,6 +508,26 @@ KV = """
                         font_name: app.font_name
                         multiline: False
                         hint_text: "限额"
+                Label:
+                    text: "所属标的物 / 优先权审查状态"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(22)
+                    color: 0.4,0.4,0.45,1
+                BoxLayout:
+                    size_hint_y: None
+                    height: dp(44)
+                    spacing: dp(6)
+                    Spinner:
+                        id: asset_name
+                        font_name: app.font_name
+                        text: "（未归属具体标的物）"
+                        values: app.asset_names
+                    Spinner:
+                        id: pri_review
+                        font_name: app.font_name
+                        text: "待核查"
+                        values: app.priority_review_display
                 Label:
                     id: claim_msg
                     text: ""
@@ -689,6 +740,20 @@ KV = """
                     orientation: "vertical"
                     padding: dp(8)
                     spacing: dp(6)
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(44)
+                        spacing: dp(6)
+                        Spinner:
+                            id: export_state
+                            font_name: app.font_name
+                            text: "内部草稿（全篇草稿标识）"
+                            values: app.export_state_display
+                        Spinner:
+                            id: asset_layout
+                            font_name: app.font_name
+                            text: "按批次汇总"
+                            values: app.asset_layout_display
                     Button:
                         text: "生成 方案 / 笔录 / Excel / PDF"
                         font_name: app.font_name
@@ -855,10 +920,68 @@ def _parse_money(text: str, field: str = "金额") -> Decimal:
     return value
 
 
+def _parse_assets_text(text: str, existing: list, case_id: str) -> list:
+    """解析手机端标的物录入：每行「名称,类型,评估值,处置变价款,处置日期」。
+
+    已有标的物按名称保留原编号，避免优先权指向被悄悄改写；改名会产生新编号，
+    由复核环节以"标的物不存在"阻断提示，而不是静默错配。
+    """
+    assets: list = []
+    for line in (text or "").splitlines():
+        raw = line.strip().replace("，", ",")
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split(",")]
+        name = parts[0]
+        if not name:
+            continue
+        type_text = parts[1] if len(parts) > 1 else ""
+        type_key = next(
+            (k for k, label in ASSET_TYPE_LABELS.items() if type_text in (k, label)),
+            ASSET_OTHER,
+        )
+        appraisal = _parse_money(parts[2], "标的物评估值") if len(parts) > 2 and parts[2] else None
+        disposal = _parse_money(parts[3], "标的物处置变价款") if len(parts) > 3 and parts[3] else None
+        disposal_date = _parse_date(parts[4], "标的物处置日期") if len(parts) > 4 and parts[4] else None
+        old = next((a for a in existing if a.asset_name == name), None)
+        assets.append(
+            Asset(
+                asset_id=old.asset_id if old is not None else new_entity_id("AST"),
+                asset_name=name,
+                case_id=case_id,
+                asset_type=type_key,
+                appraisal_value=appraisal,
+                disposal_amount=disposal,
+                disposal_date=disposal_date,
+                notes=old.notes if old is not None else "",
+            )
+        )
+    return assets
+
+
+def _asset_lines(assets: list) -> str:
+    return "\n".join(
+        ",".join(
+            [
+                a.asset_name,
+                a.type_label,
+                "" if a.appraisal_value is None else str(a.appraisal_value),
+                "" if a.disposal_amount is None else str(a.disposal_amount),
+                a.disposal_date.isoformat() if a.disposal_date else "",
+            ]
+        )
+        for a in assets
+    )
+
+
 class ExecFundApp(App):
     font_name = "Roboto"
     debtor_display = DEBTOR_DISPLAY
     priority_display = PRIORITY_DISPLAY
+    priority_review_display = PRIORITY_REVIEW_DISPLAY
+    export_state_display = EXPORT_STATE_DISPLAY
+    asset_layout_display = ASSET_LAYOUT_DISPLAY
+    asset_names = ListProperty([ASSET_NONE_LABEL])
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -985,6 +1108,8 @@ class ExecFundApp(App):
         s.ids.expiry.text = case.expiry_date.isoformat() if case.expiry_date else ""
         s.ids.measure.text = case.measure_date.isoformat() if case.measure_date else ""
         s.ids.fee.text = str(case.execution_fee)
+        s.ids.assets.text = _asset_lines(case.assets)
+        self.asset_names = [ASSET_NONE_LABEL] + [a.asset_name for a in case.assets]
         self.refresh_claims()
         self.sm.current = "case_edit"
 
@@ -1023,9 +1148,11 @@ class ExecFundApp(App):
             case.expiry_date = _parse_date(s.ids.expiry.text, "履行期限届满日")
             case.measure_date = _parse_date(s.ids.measure.text, "执行措施日期")
             case.execution_fee = _parse_money(s.ids.fee.text, "执行费用")
+            case.assets = _parse_assets_text(s.ids.assets.text, case.assets, case.id)
         except ValueError as exc:
             self.toast(str(exc))
             return
+        self.asset_names = [ASSET_NONE_LABEL] + [a.asset_name for a in case.assets]
         self.controller.save_case(case)
         self.toast("案件已保存")
         self.refresh_cases()
@@ -1066,6 +1193,17 @@ class ExecFundApp(App):
         )
         s.ids.priority_type.text = PRIORITY_LABELS.get(claim.priority.type, PRIORITY_DISPLAY[0]) if claim else PRIORITY_DISPLAY[0]
         s.ids.secured.text = str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
+        assets = self.current_case.assets if self.current_case else []
+        self.asset_names = [ASSET_NONE_LABEL] + [a.asset_name for a in assets]
+        selected = ""
+        if claim and claim.priority.asset_id:
+            selected = next((a.asset_name for a in assets if a.asset_id == claim.priority.asset_id), "")
+        s.ids.asset_name.text = selected or ASSET_NONE_LABEL
+        s.ids.pri_review.text = (
+            PRIORITY_REVIEW_LABELS.get(claim.priority.review_status, PRIORITY_REVIEW_LABELS[PRIORITY_REVIEW_PENDING])
+            if claim
+            else PRIORITY_REVIEW_LABELS[PRIORITY_REVIEW_PENDING]
+        )
         self.sm.current = "claim_edit"
 
     def delete_current_claim(self) -> None:
@@ -1122,6 +1260,16 @@ class ExecFundApp(App):
                     )
                 )
             ptype = PRIORITY_VALUES[PRIORITY_DISPLAY.index(s.ids.priority_type.text)]
+            selected_asset = s.ids.asset_name.text.strip()
+            asset_id = next(
+                (a.asset_id for a in (self.current_case.assets or []) if a.asset_name == selected_asset),
+                "",
+            )
+            review_label = s.ids.pri_review.text
+            review_status = next(
+                (k for k, v in PRIORITY_REVIEW_LABELS.items() if v == review_label),
+                PRIORITY_REVIEW_PENDING,
+            )
             claim = Claim(
                 id=existing.id if existing is not None else new_entity_id("CL"),
                 creditor=s.ids.creditor.text.strip() or "未命名债权人",
@@ -1140,13 +1288,13 @@ class ExecFundApp(App):
                     registered=existing.priority.registered if existing else None,
                     rank=existing.priority.rank if existing else None,
                     note=existing.priority.note if existing else "",
-                    asset_id=existing.priority.asset_id if existing else "",
+                    asset_id=asset_id,
                     scope=existing.priority.scope if existing else "",
                     establishment_date=existing.priority.establishment_date if existing else None,
                     registration_date=existing.priority.registration_date if existing else None,
                     evidence_reference=existing.priority.evidence_reference if existing else "",
                     legal_basis=existing.priority.legal_basis if existing else "",
-                    review_status=existing.priority.review_status if existing else PRIORITY_REVIEW_PENDING,
+                    review_status=review_status,
                 ),
                 note=existing.note if existing else "",
                 interest_base_fixed=existing.interest_base_fixed if existing else False,
@@ -1210,7 +1358,7 @@ class ExecFundApp(App):
         except ValueError as exc:
             s.ids.calc_msg.text = str(exc)
             return
-        wf = self.controller.compute(cutoff)
+        wf = self.controller.compute(cutoff, asset_layout=self._asset_layout())
         grid = s.ids.result_list
         grid.clear_widgets()
         if wf is None:
@@ -1396,6 +1544,16 @@ class ExecFundApp(App):
             else f"快照 {snapshot_id} 校验失败：内容与指纹不一致！"
         )
 
+    def _asset_layout(self) -> str:
+        s = self.sm.get_screen("work")
+        text = s.ids.asset_layout.text if "asset_layout" in s.ids else ASSET_LAYOUT_DISPLAY[0]
+        return "per_asset" if text == ASSET_LAYOUT_DISPLAY[1] else "batch"
+
+    def _export_state(self) -> str:
+        s = self.sm.get_screen("work")
+        text = s.ids.export_state.text if "export_state" in s.ids else EXPORT_STATE_DISPLAY[0]
+        return "formal" if text == EXPORT_STATE_DISPLAY[1] else "draft"
+
     def do_export(self) -> None:
         s = self.sm.get_screen("work")
         if not self.controller or not self.controller.workflow:
@@ -1403,7 +1561,12 @@ class ExecFundApp(App):
             return
         out = self.export_dir()
         try:
-            paths = self.controller.export(out, debtor=self.current_case.debtor if self.current_case else "")
+            paths = self.controller.export(
+                out,
+                debtor=self.current_case.debtor if self.current_case else "",
+                state=self._export_state(),
+                asset_layout=self._asset_layout(),
+            )
         except Exception as exc:
             s.ids.export_msg.text = str(exc)
             return
