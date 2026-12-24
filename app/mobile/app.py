@@ -32,6 +32,7 @@ from kivy.uix.textinput import TextInput
 from ..core.models import (
     ASSET_OTHER,
     ASSET_TYPE_LABELS,
+    EXCLUSION_TYPE_LABELS,
     DEBTOR_LEGAL_PERSON,
     DEBTOR_NATURAL,
     DEBTOR_OTHER_ORG,
@@ -41,6 +42,8 @@ from ..core.models import (
     PRIORITY_REVIEW_PENDING,
     Asset,
     Claim,
+    DoubleInterestExclusion,
+    Installment,
     Payment,
     Priority,
     RateSegment,
@@ -488,6 +491,32 @@ KV = """
                     size_hint_y: None
                     height: dp(110)
                     hint_text: "2024-03-01,20000,seizure"
+                Label:
+                    text: "分期履行（每行：届满日,应履行金额）"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(22)
+                    color: 0.4,0.4,0.45,1
+                TextInput:
+                    id: installments
+                    font_name: app.font_name
+                    multiline: True
+                    size_hint_y: None
+                    height: dp(80)
+                    hint_text: "2024-01-31,50000"
+                Label:
+                    text: "不计息期间（每行：起始日,截止日,类型,审查状态）"
+                    font_name: app.font_name
+                    size_hint_y: None
+                    height: dp(22)
+                    color: 0.4,0.4,0.45,1
+                TextInput:
+                    id: exclusions
+                    font_name: app.font_name
+                    multiline: True
+                    size_hint_y: None
+                    height: dp(90)
+                    hint_text: "2024-03-01,2024-03-10,破产受理后,已核实成立"
                 Label:
                     text: "优先权类型 / 优先受偿限额"
                     font_name: app.font_name
@@ -959,8 +988,73 @@ def _parse_assets_text(text: str, existing: list, case_id: str) -> list:
     return assets
 
 
-def _asset_lines(assets: list) -> str:
+def _parse_installments(text: str) -> list:
+    """每行「届满日,应履行金额」，用于分期履行各自起算加倍利息。"""
+    items: list = []
+    for line in (text or "").splitlines():
+        raw = line.strip().replace("，", ",")
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split(",")]
+        due = _parse_date(parts[0], "分期届满日")
+        if due is None:
+            raise ValueError("分期履行缺少履行期限届满日")
+        amount = _parse_money(parts[1] if len(parts) > 1 else "0", "分期履行金额")
+        items.append(Installment(due_date=due, amount=amount))
+    return items
+
+
+def _installment_lines(installments: list) -> str:
+    return "\n".join(f"{i.due_date.isoformat()},{i.amount}" for i in installments)
+
+
+def _parse_exclusions(text: str) -> list:
+    """每行「起始日,截止日,类型,审查状态」；仅"已核实成立"的期间会被扣除。"""
+    items: list = []
+    for line in (text or "").splitlines():
+        raw = line.strip().replace("，", ",")
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split(",")]
+        start = _parse_date(parts[0], "不计息起始日")
+        if start is None:
+            raise ValueError("不计息期间缺少起始日")
+        end = _parse_date(parts[1], "不计息截止日") if len(parts) > 1 and parts[1] else None
+        type_text = parts[2] if len(parts) > 2 else ""
+        type_key = next(
+            (k for k, label in EXCLUSION_TYPE_LABELS.items() if type_text in (k, label)), "other"
+        )
+        review_text = parts[3] if len(parts) > 3 else ""
+        review_key = next(
+            (k for k, label in PRIORITY_REVIEW_LABELS.items() if review_text in (k, label)),
+            PRIORITY_REVIEW_PENDING,
+        )
+        items.append(
+            DoubleInterestExclusion(
+                start=start,
+                end=end,
+                exclusion_type=type_key,
+                review_status=review_key,
+            )
+        )
+    return items
+
+
+def _exclusion_lines(exclusions: list) -> str:
     return "\n".join(
+        ",".join(
+            [
+                e.start.isoformat(),
+                e.end.isoformat() if e.end else "",
+                e.type_label,
+                PRIORITY_REVIEW_LABELS.get(e.review_status, e.review_status),
+            ]
+        )
+        for e in exclusions
+    )
+
+
+def _asset_lines(assets: list) -> str:    return "\n".join(
         ",".join(
             [
                 a.asset_name,
@@ -1191,6 +1285,8 @@ class ExecFundApp(App):
         s.ids.payments.text = (
             "\n".join(f"{p.date.isoformat()},{p.amount},{p.kind}" for p in claim.payments) if claim else ""
         )
+        s.ids.installments.text = _installment_lines(claim.installments) if claim else ""
+        s.ids.exclusions.text = _exclusion_lines(claim.double_exclusions) if claim else ""
         s.ids.priority_type.text = PRIORITY_LABELS.get(claim.priority.type, PRIORITY_DISPLAY[0]) if claim else PRIORITY_DISPLAY[0]
         s.ids.secured.text = str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
         assets = self.current_case.assets if self.current_case else []
@@ -1260,6 +1356,8 @@ class ExecFundApp(App):
                     )
                 )
             ptype = PRIORITY_VALUES[PRIORITY_DISPLAY.index(s.ids.priority_type.text)]
+            installments = _parse_installments(s.ids.installments.text)
+            exclusions = _parse_exclusions(s.ids.exclusions.text)
             selected_asset = s.ids.asset_name.text.strip()
             asset_id = next(
                 (a.asset_id for a in (self.current_case.assets or []) if a.asset_name == selected_asset),
@@ -1281,6 +1379,8 @@ class ExecFundApp(App):
                 interest_start=start,
                 interest_end=existing.interest_end if existing else None,
                 payments=payments,
+                installments=installments,
+                double_exclusions=exclusions,
                 priority=Priority(
                     type=ptype,
                     secured_amount=_parse_money(s.ids.secured.text, "优先受偿限额") if s.ids.secured.text.strip() else None,

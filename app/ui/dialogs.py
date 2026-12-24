@@ -29,10 +29,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import (
+    EXCLUSION_TYPE_LABELS,
     PRIORITY_LABELS,
     PRIORITY_REVIEW_LABELS,
     PRIORITY_REVIEW_PENDING,
     Claim,
+    DoubleInterestExclusion,
+    Installment,
     Payment,
     Priority,
     RateSegment,
@@ -184,6 +187,8 @@ class ClaimDialog(QDialog):
 
     SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注"]
     PAY_HEADERS = ["日期", "金额", "方式", "备注"]
+    INST_HEADERS = ["履行期限届满日", "该期应履行金额"]
+    EXCL_HEADERS = ["起始日", "截止日(可空)", "不计息类型", "法律依据", "证明材料", "审查状态"]
 
     def __init__(
         self,
@@ -260,6 +265,38 @@ class ClaimDialog(QDialog):
         pay_btns.addWidget(btn_add_pay); pay_btns.addWidget(btn_del_pay); pay_btns.addStretch(1)
         pay_layout.addLayout(pay_btns)
         root.addWidget(pay_box)
+
+        # ---- 分期履行 ----
+        inst_box = QGroupBox("分期履行（生效文书确定分期时填写，每期各自起算加倍利息）")
+        inst_layout = QVBoxLayout(inst_box)
+        self.tb_inst = QTableWidget(0, len(self.INST_HEADERS))
+        self.tb_inst.setHorizontalHeaderLabels(self.INST_HEADERS)
+        self.tb_inst.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        inst_layout.addWidget(self.tb_inst)
+        inst_btns = QHBoxLayout()
+        btn_add_inst = QPushButton("增加一期")
+        btn_del_inst = QPushButton("删除选中分期")
+        btn_add_inst.clicked.connect(lambda: self.tb_inst.insertRow(self.tb_inst.rowCount()))
+        btn_del_inst.clicked.connect(lambda: self._remove_row(self.tb_inst))
+        inst_btns.addWidget(btn_add_inst); inst_btns.addWidget(btn_del_inst); inst_btns.addStretch(1)
+        inst_layout.addLayout(inst_btns)
+        root.addWidget(inst_box)
+
+        # ---- 不计息期间 ----
+        excl_box = QGroupBox("加倍利息不计息期间（仅“已核实成立”的期间会被扣除）")
+        excl_layout = QVBoxLayout(excl_box)
+        self.tb_excl = QTableWidget(0, len(self.EXCL_HEADERS))
+        self.tb_excl.setHorizontalHeaderLabels(self.EXCL_HEADERS)
+        self.tb_excl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        excl_layout.addWidget(self.tb_excl)
+        excl_btns = QHBoxLayout()
+        btn_add_excl = QPushButton("增加期间")
+        btn_del_excl = QPushButton("删除选中期间")
+        btn_add_excl.clicked.connect(lambda: self._add_exclusion_row())
+        btn_del_excl.clicked.connect(lambda: self._remove_row(self.tb_excl))
+        excl_btns.addWidget(btn_add_excl); excl_btns.addWidget(btn_del_excl); excl_btns.addStretch(1)
+        excl_layout.addLayout(excl_btns)
+        root.addWidget(excl_box)
 
         # ---- 优先权 ----
         pri_box = QGroupBox("优先权 / 担保物权")
@@ -341,6 +378,12 @@ class ClaimDialog(QDialog):
         self.tb_pay.insertRow(r)
         self.tb_pay.setItem(r, 2, QTableWidgetItem("voluntary"))
 
+    def _add_exclusion_row(self) -> None:
+        r = self.tb_excl.rowCount()
+        self.tb_excl.insertRow(r)
+        self.tb_excl.setItem(r, 2, QTableWidgetItem(EXCLUSION_TYPE_LABELS["other"]))
+        self.tb_excl.setItem(r, 5, QTableWidgetItem(PRIORITY_REVIEW_LABELS[PRIORITY_REVIEW_PENDING]))
+
     # ---------- 载入与回填 ----------
     def _load(self, claim: Claim) -> None:
         self.ed_creditor.setText(claim.creditor)
@@ -369,6 +412,24 @@ class ClaimDialog(QDialog):
             self.tb_pay.setItem(r, 1, QTableWidgetItem(str(pay.amount)))
             self.tb_pay.setItem(r, 2, QTableWidgetItem(pay.kind))
             self.tb_pay.setItem(r, 3, QTableWidgetItem(pay.note))
+
+        for inst in claim.installments:
+            r = self.tb_inst.rowCount()
+            self.tb_inst.insertRow(r)
+            self.tb_inst.setItem(r, 0, QTableWidgetItem(inst.due_date.isoformat()))
+            self.tb_inst.setItem(r, 1, QTableWidgetItem(str(inst.amount)))
+
+        for ex in claim.double_exclusions:
+            r = self.tb_excl.rowCount()
+            self.tb_excl.insertRow(r)
+            self.tb_excl.setItem(r, 0, QTableWidgetItem(ex.start.isoformat()))
+            self.tb_excl.setItem(r, 1, QTableWidgetItem(ex.end.isoformat() if ex.end else ""))
+            self.tb_excl.setItem(r, 2, QTableWidgetItem(ex.type_label))
+            self.tb_excl.setItem(r, 3, QTableWidgetItem(ex.legal_basis))
+            self.tb_excl.setItem(r, 4, QTableWidgetItem(ex.evidence_reference))
+            self.tb_excl.setItem(
+                r, 5, QTableWidgetItem(PRIORITY_REVIEW_LABELS.get(ex.review_status, ex.review_status))
+            )
 
         idx = self.cb_priority.findData(claim.priority.type)
         if idx >= 0:
@@ -435,6 +496,45 @@ class ClaimDialog(QDialog):
             amount = parse_money(cells[1], "清偿金额")
             payments.append(Payment(date=day, amount=amount, kind=cells[2] or "voluntary", note=cells[3]))
 
+        installments: list[Installment] = []
+        for r in range(self.tb_inst.rowCount()):
+            due_text = self._cell(self.tb_inst, r, 0)
+            amount_text = self._cell(self.tb_inst, r, 1)
+            if not due_text and not amount_text:
+                continue
+            due = parse_date(due_text, "分期履行届满日")
+            if due is None:
+                raise ValueError(f"第 {r + 1} 期缺少履行期限届满日")
+            installments.append(
+                Installment(due_date=due, amount=parse_money(amount_text, "分期履行金额"))
+            )
+
+        exclusions: list[DoubleInterestExclusion] = []
+        for r in range(self.tb_excl.rowCount()):
+            cells = [self._cell(self.tb_excl, r, c) for c in range(6)]
+            if not any(cells):
+                continue
+            start = parse_date(cells[0], "不计息起始日")
+            if start is None:
+                raise ValueError(f"第 {r + 1} 行不计息期间缺少起始日")
+            type_key = next(
+                (k for k, label in EXCLUSION_TYPE_LABELS.items() if cells[2] in (k, label)), "other"
+            )
+            review_key = next(
+                (k for k, label in PRIORITY_REVIEW_LABELS.items() if cells[5] in (k, label)),
+                PRIORITY_REVIEW_PENDING,
+            )
+            exclusions.append(
+                DoubleInterestExclusion(
+                    start=start,
+                    end=parse_date(cells[1], "不计息截止日"),
+                    exclusion_type=type_key,
+                    legal_basis=cells[3],
+                    evidence_reference=cells[4],
+                    review_status=review_key,
+                )
+            )
+
         priority_type = self.cb_priority.currentData()
         rank_text = self.sp_rank.value()
         priority = Priority(
@@ -460,6 +560,8 @@ class ClaimDialog(QDialog):
             interest_start=parse_date(self.ed_istart.text(), "一般利息起算日"),
             interest_end=parse_date(self.ed_iend.text(), "一般利息止算日"),
             payments=payments,
+            installments=installments,
+            double_exclusions=exclusions,
             priority=priority,
             note=self.ed_note.toPlainText().strip(),
             interest_base_fixed=self.cb_base_fixed.isChecked(),

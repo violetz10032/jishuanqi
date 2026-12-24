@@ -41,6 +41,8 @@ def claim(
     payments: list | None = None,
     priority: Priority | None = None,
     interest_base_fixed: bool = False,
+    installments: list | None = None,
+    exclusions: list | None = None,
 ) -> Claim:
     return Claim(
         id=cid,
@@ -51,8 +53,27 @@ def claim(
         rate_segments=segments or [],
         interest_start=date.fromisoformat(interest_start) if interest_start else None,
         payments=payments or [],
+        installments=installments or [],
+        double_exclusions=exclusions or [],
         priority=priority or Priority(),
         interest_base_fixed=interest_base_fixed,
+    )
+
+
+def installment(due: str, amount: str, note: str = ""):
+    from app.core.models import Installment
+
+    return Installment(due_date=date.fromisoformat(due), amount=Decimal(amount), note=note)
+
+
+def exclusion(start: str, end: str | None = None, kind: str = "other", review: str = "confirmed"):
+    from app.core.models import DoubleInterestExclusion
+
+    return DoubleInterestExclusion(
+        start=date.fromisoformat(start),
+        end=date.fromisoformat(end) if end else None,
+        exclusion_type=kind,
+        review_status=review,
     )
 
 

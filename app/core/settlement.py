@@ -27,6 +27,7 @@ from .models import (
     PAY_AUCTION,
     PAY_SEIZURE,
     PRIORITY_NONE,
+    PRIORITY_REVIEW_CONFIRMED,
     PRIORITY_REVIEW_PENDING,
     Case,
     Claim,
@@ -97,6 +98,8 @@ class AccrualInterval:
     double_base: Decimal
     double_interest: Decimal
     rate_label: str = ""
+    double_days: int = 0          # 实际计算加倍利息的天数（已扣除不计息期间）
+    excluded_days: int = 0        # 本区间依法扣除的不计息天数
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +112,8 @@ class AccrualInterval:
             "double_base": str(self.double_base),
             "double_interest": str(self.double_interest),
             "rate_label": self.rate_label,
+            "double_days": self.double_days,
+            "excluded_days": self.excluded_days,
         }
 
 
@@ -244,6 +249,8 @@ class ClaimResult:
                 double_base=D(i["double_base"]),
                 double_interest=D(i["double_interest"]),
                 rate_label=i.get("rate_label", ""),
+                double_days=int(i.get("double_days", 0)),
+                excluded_days=int(i.get("excluded_days", 0)),
             )
             for i in data.get("intervals", [])
         ]
@@ -301,6 +308,28 @@ def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str
     return app
 
 
+def _excluded_days(start: date, last_day: date, exclusions: list, cutoff: date) -> int:
+    """区间内依法不计算加倍利息的天数（闭区间，多段合并后与区间等长封顶）。"""
+    total = 0
+    for ex in exclusions:
+        lo = max(start, ex.start)
+        hi = min(last_day, ex.end or cutoff)
+        if hi >= lo:
+            total += (hi - lo).days + 1
+    return min(total, (last_day - start).days + 1)
+
+
+def _reduce_buckets(buckets: list[dict[str, Any]], amount: Decimal) -> None:
+    """清偿冲抵本金时，按各期到期先后冲减分期余额。"""
+    remaining = amount
+    for bucket in buckets:
+        if remaining <= ZERO:
+            break
+        take = bucket["remaining"] if bucket["remaining"] < remaining else remaining
+        bucket["remaining"] = q2(bucket["remaining"] - take)
+        remaining = q2(remaining - take)
+
+
 def compute_claim(
     case: Case,
     claim: Claim,
@@ -328,9 +357,48 @@ def compute_claim(
     expiry = case.resolved_expiry_date()
     if expiry is None:
         double_start: date | None = None
-        warnings.append("未填写履行期限届满日，也未填写生效日与履行期间，加倍部分债务利息未计算。")
+        if not claim.installments:
+            warnings.append("未填写履行期限届满日，也未填写生效日与履行期间，加倍部分债务利息未计算。")
     else:
         double_start = expiry if params.double_start_rule == START_EXPIRY_DAY else expiry + timedelta(days=1)
+
+    # ---- 分期履行：各期自其履行期限届满日分别起算加倍利息（法释〔2014〕8 号第 2 条） ----
+    buckets: list[dict[str, Any]] | None = None
+    if claim.installments:
+        buckets = []
+        for inst in sorted(claim.installments, key=lambda i: i.due_date):
+            start = (
+                inst.due_date
+                if params.double_start_rule == START_EXPIRY_DAY
+                else inst.due_date + timedelta(days=1)
+            )
+            buckets.append({"start": start, "remaining": q2(inst.amount)})
+        covered = q2(sum((b["remaining"] for b in buckets), ZERO))
+        principal_total = q2(claim.principal)
+        if covered > principal_total:
+            warnings.append(
+                f"分期履行金额合计 {covered} 元高于本金 {principal_total} 元，请核对分期金额。"
+            )
+        elif covered < principal_total:
+            residual = q2(principal_total - covered)
+            buckets.append({"start": double_start, "remaining": residual})
+            warnings.append(
+                f"分期履行金额合计 {covered} 元少于本金 {principal_total} 元，"
+                f"差额 {residual} 元按全案届满日计算加倍利息，请核对。"
+            )
+
+    # ---- 不计息期间：仅扣除"已核实成立"的期间，其余披露不扣除 ----
+    exclusions = list(claim.double_exclusions)
+    confirmed_exclusions = [e for e in exclusions if e.review_status == PRIORITY_REVIEW_CONFIRMED]
+    pending_exclusions = [e for e in exclusions if e.review_status != PRIORITY_REVIEW_CONFIRMED]
+    if pending_exclusions:
+        detail = "；".join(
+            f"{e.start}~{e.end.isoformat() if e.end else '截止日'}" for e in pending_exclusions[:3]
+        )
+        warnings.append(
+            f"有 {len(pending_exclusions)} 段不计息期间尚未核实成立，本次未予扣除：{detail}。"
+            "核实后请更新审查状态并重新核算。"
+        )
 
     # ---- 清偿事件 ----
     valid_payments = [p for p in claim.payments if p.date <= cutoff]
@@ -360,6 +428,8 @@ def compute_claim(
     if double_start:
         anchors.append(double_start)
     anchors.extend(p.date for p in valid_payments)
+    if buckets:
+        anchors.extend(b["start"] for b in buckets if b["start"] is not None)
     t0 = min(anchors)
 
     points: set[date] = {t0, half_open_end(cutoff)}
@@ -378,6 +448,10 @@ def compute_claim(
         points.add(change)
     for p in valid_payments:
         points.add(p.date + timedelta(days=1))
+    if buckets:
+        for bucket in buckets:
+            if bucket["start"] is not None and t0 <= bucket["start"] <= half_open_end(cutoff):
+                points.add(bucket["start"])
     ordered = sorted(d for d in points if t0 <= d <= half_open_end(cutoff))
 
     intervals: list[AccrualInterval] = []
@@ -408,14 +482,27 @@ def compute_claim(
         # 加倍部分债务利息
         double_base = ZERO
         double_interest = ZERO
-        if double_start and a >= double_start:
+        double_days = 0
+        excluded_days = 0
+        double_active = False
+        if buckets is not None:
+            double_base = sum(
+                (b["remaining"] for b in buckets if b["start"] is not None and a >= b["start"]),
+                ZERO,
+            )
+            double_active = double_base > ZERO
+        elif double_start and a >= double_start:
+            double_active = True
             double_base = state["principal"]
+        if double_active:
             if params.double_base_includes_costs:
                 double_base += state["cost"]
             if params.double_base_includes_fixed_interest:
                 double_base += state["fixed_interest"]
-            if double_base > ZERO:
-                double_interest = q2(double_base * params.double_rate_daily * days)
+            excluded_days = _excluded_days(a, last_day, confirmed_exclusions, cutoff)
+            double_days = days - excluded_days
+            if double_base > ZERO and double_days > 0:
+                double_interest = q2(double_base * params.double_rate_daily * double_days)
 
         state["general_interest"] = q2(state["general_interest"] + general_interest)
         state["double_interest"] = q2(state["double_interest"] + double_interest)
@@ -431,11 +518,16 @@ def compute_claim(
                 double_base=double_base,
                 double_interest=double_interest,
                 rate_label=rate_label,
+                double_days=double_days,
+                excluded_days=excluded_days,
             )
         )
 
         for payment in [p for p in valid_payments if p.date == last_day]:
-            applications.append(_apply_payment(payment, state, params.allocation_order))
+            app = _apply_payment(payment, state, params.allocation_order)
+            applications.append(app)
+            if buckets is not None and app.to_principal > ZERO:
+                _reduce_buckets(buckets, app.to_principal)
 
     if missing_rate_days:
         warnings.append(

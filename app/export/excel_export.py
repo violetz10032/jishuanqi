@@ -150,16 +150,18 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
 
     # ---- 利息分段明细 ----
     headers = ["案号", "债权人", "起始日", "截止日", "天数", "计息基数", "年利率(%)",
-               "一般利息", "加倍计息基数", "加倍利息"]
+               "一般利息", "加倍计息基数", "加倍计息天数", "扣除不计息天数", "加倍利息"]
     rows = []
     for r in snapshot.get("results", []):
         for it in r.get("intervals", []):
             rows.append([
                 r["case_no"], r["creditor"], it["start"], it["end"], int(it["days"]),
                 _num(it["principal_base"]), float(D(it["annual_rate"])) * 100,
-                _num(it["general_interest"]), _num(it["double_base"]), _num(it["double_interest"]),
+                _num(it["general_interest"]), _num(it["double_base"]),
+                int(it.get("double_days", it["days"])), int(it.get("excluded_days", 0)),
+                _num(it["double_interest"]),
             ])
-    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 12, 14, 16, 14], rows, col_formats={7: RATE_FMT})
+    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 12, 14, 16, 14, 14, 14], rows, col_formats={7: RATE_FMT})
 
     # ---- 清偿流水 ----
     headers = ["案号", "债权人", "清偿日期", "清偿金额", "方式",

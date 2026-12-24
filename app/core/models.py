@@ -69,6 +69,19 @@ PRIORITY_REVIEW_LABELS = {
     PRIORITY_REVIEW_UNDETERMINED: "条件不足无法判断",
 }
 
+# ---- 加倍部分债务利息不计息期间 ----
+EXCLUSION_BANKRUPTCY = "bankruptcy"      # 破产申请受理后
+EXCLUSION_SUSPENSION = "suspension"      # 暂缓/中止执行期间
+EXCLUSION_SETTLEMENT = "settlement"      # 执行和解履行期间
+EXCLUSION_OTHER = "other"
+
+EXCLUSION_TYPE_LABELS = {
+    EXCLUSION_BANKRUPTCY: "破产受理后",
+    EXCLUSION_SUSPENSION: "暂缓/中止执行",
+    EXCLUSION_SETTLEMENT: "执行和解期间",
+    EXCLUSION_OTHER: "其他法定不计息情形",
+}
+
 # ---- 执行标的物类型 ----
 ASSET_HOUSE = "house"
 ASSET_LAND = "land"
@@ -205,6 +218,93 @@ class Payment:
             date=date.fromisoformat(data["date"]),
             amount=_num(data["amount"]),
             kind=data.get("kind", PAY_VOLUNTARY),
+            note=data.get("note", ""),
+        )
+
+
+@dataclass
+class Installment:
+    """一期分期履行义务。
+
+    生效法律文书确定分期履行的，加倍部分债务利息自**每次履行期间届满之日**
+    起分别计算（法释〔2014〕8 号第 2 条），不得按全案统一届满日计算。
+    amount 为该期应履行的金钱债务（一般为本金部分）。
+    """
+
+    due_date: date
+    amount: Decimal
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        self.amount = _num(self.amount)
+        if self.amount < 0:
+            raise ValueError("分期履行金额不能为负数")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"due_date": self.due_date.isoformat(), "amount": str(self.amount), "note": self.note}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Installment":
+        return cls(
+            due_date=date.fromisoformat(data["due_date"]),
+            amount=_num(data.get("amount", "0")),
+            note=data.get("note", ""),
+        )
+
+
+@dataclass
+class DoubleInterestExclusion:
+    """依法不计算加倍部分债务利息的一段期间。
+
+    未标注为"已核实成立"的期间一律不扣除，并在核算提示与复核中披露，
+    避免把尚待确认的法律判断直接变成少算利息的结果。
+    end 为空表示持续到核算截止日。
+    """
+
+    start: date
+    end: date | None = None
+    exclusion_type: str = EXCLUSION_OTHER
+    legal_basis: str = ""
+    evidence_reference: str = ""
+    review_status: str = PRIORITY_REVIEW_PENDING
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.end is not None and self.end < self.start:
+            raise ValueError("不计息期间的截止日不能早于起始日")
+        if self.review_status not in PRIORITY_REVIEW_LABELS:
+            raise ValueError(f"未知的审查状态：{self.review_status}")
+
+    @property
+    def type_label(self) -> str:
+        return EXCLUSION_TYPE_LABELS.get(self.exclusion_type, self.exclusion_type)
+
+    def covers(self, day: date, cutoff: date) -> bool:
+        last = self.end or cutoff
+        return self.start <= day <= last
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat() if self.end else None,
+            "exclusion_type": self.exclusion_type,
+            "exclusion_type_label": self.type_label,
+            "legal_basis": self.legal_basis,
+            "evidence_reference": self.evidence_reference,
+            "review_status": self.review_status,
+            "review_status_label": PRIORITY_REVIEW_LABELS.get(self.review_status, self.review_status),
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "DoubleInterestExclusion":
+        return cls(
+            start=date.fromisoformat(data["start"]),
+            end=date.fromisoformat(data["end"]) if data.get("end") else None,
+            exclusion_type=data.get("exclusion_type", EXCLUSION_OTHER),
+            legal_basis=data.get("legal_basis", ""),
+            evidence_reference=data.get("evidence_reference", ""),
+            review_status=data.get("review_status", PRIORITY_REVIEW_PENDING),
             note=data.get("note", ""),
         )
 
@@ -356,6 +456,8 @@ class Claim:
     interest_start: date | None = None
     interest_end: date | None = None
     payments: list[Payment] = field(default_factory=list)
+    installments: list[Installment] = field(default_factory=list)
+    double_exclusions: list[DoubleInterestExclusion] = field(default_factory=list)
     priority: Priority = field(default_factory=Priority)
     note: str = ""
     interest_base_fixed: bool = False
@@ -379,6 +481,8 @@ class Claim:
             "interest_start": self.interest_start.isoformat() if self.interest_start else None,
             "interest_end": self.interest_end.isoformat() if self.interest_end else None,
             "payments": [p.to_dict() for p in self.payments],
+            "installments": [i.to_dict() for i in self.installments],
+            "double_exclusions": [e.to_dict() for e in self.double_exclusions],
             "priority": self.priority.to_dict(),
             "note": self.note,
             "interest_base_fixed": self.interest_base_fixed,
@@ -397,6 +501,10 @@ class Claim:
             interest_start=date.fromisoformat(data["interest_start"]) if data.get("interest_start") else None,
             interest_end=date.fromisoformat(data["interest_end"]) if data.get("interest_end") else None,
             payments=[Payment.from_dict(p) for p in data.get("payments", [])],
+            installments=[Installment.from_dict(i) for i in data.get("installments", [])],
+            double_exclusions=[
+                DoubleInterestExclusion.from_dict(e) for e in data.get("double_exclusions", [])
+            ],
             priority=Priority.from_dict(data.get("priority") or {}),
             note=data.get("note", ""),
             interest_base_fixed=bool(data.get("interest_base_fixed", False)),
