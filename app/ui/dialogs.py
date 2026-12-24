@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -186,19 +188,32 @@ class ClaimDialog(QDialog):
     def __init__(self, claim: Claim | None = None, case_id: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("编辑债权" if claim else "新增债权")
-        self.resize(860, 720)
+        self.resize(900, 720)
         self._claim = claim
         self._case_id = case_id
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
 
         tip = QLabel(
             "填写要点：① 三种利率写法（年利率% / LPR 倍数 / LPR 加点%）每行只填一种；"
             "② 有多次扣划就按行录入清偿记录；③ 没有优先权的保持「无优先权」即可。"
         )
         tip.setWordWrap(True)
+        tip.setMinimumHeight(40)
         tip.setStyleSheet("color:#5A6072;")
-        root.addWidget(tip)
+        outer.addWidget(tip)
+
+        # 内容较多，放进滚动区，保证 1366×768 等小屏也能完整填写
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        root = QVBoxLayout(body)
+        root.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
 
         # ---- 基本信息 ----
         info_box = QGroupBox("基本信息")
@@ -321,7 +336,7 @@ class ClaimDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        outer.addWidget(buttons)
 
         if claim:
             self._load(claim)
