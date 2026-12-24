@@ -17,7 +17,6 @@ from .core.interest import LprTable
 from .core.review import ReviewReport, run_review
 from .core.settlement import EngineParams, compute_cases
 from .export.excel_export import export_excel
-from .export.pdf_export import export_pdf
 from .export.snapshot import build_snapshot
 from .rules.engine import RuleSet, build_facts
 
@@ -187,9 +186,17 @@ def write_reports(
     else:
         build_docx(snapshot, word_path, debtor=debtor, court=court)
         build_docx(snapshot, minutes_path, debtor=debtor, court=court, kind="minutes")
-    return {
+    result = {
         "word": word_path,
         "minutes": minutes_path,
         "excel": export_excel(snapshot, out / f"{base}.xlsx"),
-        "pdf": export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court),
     }
+    # 安卓包不内置 reportlab（其配方依赖的下载源不可用），PDF 在此环境下不产出；
+    # 桌面端不受影响，仍按同一快照生成 PDF。
+    try:
+        from .export.pdf_export import export_pdf
+    except ImportError:
+        pass
+    else:
+        result["pdf"] = export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
+    return result

@@ -17,7 +17,9 @@ version = 1.1.0
 #   Word 输出自动降级为 app/export/docx_lite.py（纯标准库实现）
 # - 不打包 sqlcipher3，安卓端改用「SQLite + 逐记录 AES-256-GCM」
 # - 必须显式包含 sqlite3、pillow、et_xmlfile、pyjnius，避免 APK 启动或导出缺失原生/辅助库
-requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,et_xmlfile,reportlab,pillow,sqlite3,pyjnius
+# 不打包 reportlab：其 python-for-android 配方从 hg.reportlab.com 下载，该源对 CI 返回 403，
+# 因此安卓端不产出 PDF（Word/Excel 正常），PDF 由桌面端按同一快照导出
+requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
 
 orientation = portrait
 fullscreen = 0

@@ -1675,6 +1675,8 @@ class ExecFundApp(App):
         lines = ["已生成（同一快照）："]
         for key, p in paths.items():
             lines.append(f"{key.upper()}  {p.name}")
+        if "pdf" not in paths:
+            lines.append("安卓版未内置 PDF 排版库，PDF 请在桌面端按同一快照导出")
         if self._last_export_uris:
             lines.append("已同步保存至手机「下载/ExecFund」目录")
         else:
