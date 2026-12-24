@@ -362,6 +362,22 @@ def test_mobile_import_rate_and_date_variants():
     assert not result.rows[3].ok and "止算日不能早于起算日" in result.rows[3].error
 
 
+def test_mobile_file_picker_helpers(tmp_path, monkeypatch):
+    """外部文件选择器的纯逻辑部分：平台判断与临时文件名清洗（不需要界面）。"""
+    from app.mobile import file_picker
+
+    monkeypatch.delenv("ANDROID_ARGUMENT", raising=False)
+    monkeypatch.delenv("P4A_BOOTSTRAP", raising=False)
+    assert file_picker.is_android() is False
+    monkeypatch.setenv("ANDROID_ARGUMENT", "/data/app")
+    assert file_picker.is_android() is True
+
+    temp = file_picker._temp_copy_name("../../etc/执行款备份 1.mbak")
+    assert temp.name.startswith("execfund-import-")
+    assert temp.name.endswith(".mbak")
+    assert ".." not in temp.name and "/" not in temp.name
+
+
 def test_mobile_kv_syntax_and_isolated_imports():
     """验证 Kivy KV 模板语法正确，且移动端控制器不依赖桌面端专属库。"""
     import subprocess

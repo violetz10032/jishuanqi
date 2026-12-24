@@ -46,7 +46,7 @@ from ..core.models import (
 )
 from ..core.money import fmt
 from . import guide as guide_content
-from . import theme
+from . import file_picker, theme
 from .controller import MobileController, open_session
 from .store import VaultError
 
@@ -2871,13 +2871,15 @@ class ExecFundApp(App):
         msg_lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
         box.add_widget(pw)
         box.add_widget(msg_lbl)
+        b_export = GhostButton(text="生成后另存到手机文件（下载等）", height=dp(44))
+        box.add_widget(b_export)
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
         b_ok = PrimaryButton(text="生成备份", height=dp(44))
         b_cancel = GhostButton(text="取消", height=dp(44))
         btns.add_widget(b_ok)
         btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title="创建加密备份", content=box, size_hint=(0.95, 0.48), title_size=dp(15))
+        popup = Popup(title="创建加密备份", content=box, size_hint=(0.95, 0.58), title_size=dp(15))
 
         def _submit(*_args) -> None:
             try:
@@ -2889,7 +2891,28 @@ class ExecFundApp(App):
             popup.dismiss()
             self.sm.get_screen("work").ids.settings_msg.text = f"备份已保存：{out.name}"
 
+        def _export(*_args) -> None:
+            try:
+                dest = self._backup_dir() / f"execfund-{date.today().strftime('%Y%m%d')}.mbak"
+                out = self.controller.create_backup(dest, pw.text)
+            except Exception as exc:
+                msg_lbl.text = str(exc)
+                return
+            settings_msg = self.sm.get_screen("work").ids.settings_msg
+            settings_msg.text = f"备份已生成：{out.name}，请选择保存位置……"
+
+            def _done(target: str) -> None:
+                popup.dismiss()
+                settings_msg.text = f"备份已导出：{target}"
+
+            def _fail(message: str) -> None:
+                msg_lbl.text = message
+                settings_msg.text = f"备份已保存在本机：{out}"
+
+            file_picker.choose_save_file(out.name, out, _done, _fail)
+
         b_ok.bind(on_release=_submit)
+        b_export.bind(on_release=_export)
         b_cancel.bind(on_release=lambda *_: popup.dismiss())
         popup.open()
 
@@ -2897,11 +2920,11 @@ class ExecFundApp(App):
         if not self.controller:
             return
         files = sorted(self._backup_dir().glob("*.mbak"), reverse=True)
-        if not files:
-            self.sm.get_screen("work").ids.settings_msg.text = f"未找到备份文件（目录：{self._backup_dir()}）"
-            return
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        sp = FormSpinner(text=files[0].name, values=[f.name for f in files])
+        sp = FormSpinner(
+            text=files[0].name if files else "（本机暂无备份）",
+            values=[f.name for f in files] or ["（本机暂无备份）"],
+        )
         pw = FormInput(hint_text="输入备份口令", password=True)
         msg_lbl = Label(
             text="恢复会覆盖当前数据（原库自动留 .before-restore 副本）。",
@@ -2915,25 +2938,44 @@ class ExecFundApp(App):
         box.add_widget(sp)
         box.add_widget(pw)
         box.add_widget(msg_lbl)
+        state: dict[str, Path | None] = {"external": None}
+        b_pick = GhostButton(text="从手机文件选择备份（.mbak）", height=dp(44))
+        box.add_widget(b_pick)
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
         b_ok = PrimaryButton(text="确认恢复", height=dp(44))
         b_cancel = GhostButton(text="取消", height=dp(44))
         btns.add_widget(b_ok)
         btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title="从加密备份恢复", content=box, size_hint=(0.95, 0.55), title_size=dp(15))
+        popup = Popup(title="从加密备份恢复", content=box, size_hint=(0.95, 0.68), title_size=dp(15))
+
+        def _picked(path: Path) -> None:
+            state["external"] = path
+            msg_lbl.color = self.c_warn
+            msg_lbl.text = f"已选择外部文件：{path.name}（将覆盖当前数据）"
+
+        def _pick_failed(message: str) -> None:
+            msg_lbl.color = self.c_danger
+            msg_lbl.text = message
 
         def _submit(*_args) -> None:
+            source = state["external"] or (self._backup_dir() / sp.text)
             try:
-                self.controller.restore_backup(self._backup_dir() / sp.text, pw.text)
+                self.controller.restore_backup(source, pw.text)
             except Exception as exc:
                 msg_lbl.text = str(exc)
                 return
             popup.dismiss()
+            if state["external"] is not None:
+                try:
+                    Path(state["external"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
             self.refresh_cases()
             self.sync_settings_ui()
             self.sm.get_screen("work").ids.settings_msg.text = "已从备份恢复数据。"
 
+        b_pick.bind(on_release=lambda *_: file_picker.choose_open_file(_picked, _pick_failed))
         b_ok.bind(on_release=_submit)
         b_cancel.bind(on_release=lambda *_: popup.dismiss())
         popup.open()
