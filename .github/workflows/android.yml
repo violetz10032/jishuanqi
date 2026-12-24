@@ -1,13 +1,14 @@
 name: Build Android APK
 
-on_push:
-  branches: [main]
-  paths:
-    - "app/**"
-    - "main.py"
-    - "buildozer.spec"
-    - ".github/workflows/android.yml"
-workflow_dispatch:
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "main.py"
+      - "buildozer.spec"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
 
 jobs:
   test-and-build:
