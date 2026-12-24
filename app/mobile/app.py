@@ -1091,6 +1091,9 @@ KV = """
                         GhostButton:
                             text: "保存核算快照到本机"
                             on_release: app.save_snapshot()
+                        GhostButton:
+                            text: "对比两份快照（看计算变化）"
+                            on_release: app.open_snapshot_compare()
                         Label:
                             id: export_msg
                             text: ""
@@ -2400,6 +2403,92 @@ class ExecFundApp(App):
             else f"快照 {snapshot_id} 校验失败：内容与指纹不一致！"
         )
         self.toast("校验通过" if ok else "校验失败")
+
+    def open_snapshot_compare(self) -> None:
+        """双快照对比：看两次核算之间金额、分配结果与指纹有没有变化。"""
+        if not self.controller:
+            return
+        s = self.sm.get_screen("work")
+        snaps = self.controller.repo.list_snapshots()[:20]
+        if len(snaps) < 2:
+            s.ids.export_msg.text = "至少要有两份快照才能对比；导出或点「保存核算快照」都会生成一份。"
+            return
+        ids = [snap["id"] for snap in snaps]
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        caption = Label(
+            text="选两份快照：左边当旧快照，右边当新快照",
+            font_name=self.font_name,
+            font_size=dp(12),
+            color=self.c_muted,
+            size_hint_y=None,
+            height=dp(24),
+            halign="left",
+            valign="middle",
+            text_size=(dp(280), dp(24)),
+        )
+        old_sp = FormSpinner(text=ids[1], values=ids)
+        new_sp = FormSpinner(text=ids[0], values=ids)
+        result = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(12),
+            color=self.c_text,
+            size_hint_y=None,
+            height=dp(40),
+            halign="left",
+            valign="top",
+            text_size=(dp(280), None),
+        )
+        result.bind(texture_size=lambda _w, _v: setattr(result, "height", result.texture_size[1] + dp(8)))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(result)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_ok = PrimaryButton(text="开始对比", height=dp(44))
+        b_close = GhostButton(text="关闭", height=dp(44))
+        btns.add_widget(b_ok)
+        btns.add_widget(b_close)
+        box.add_widget(caption)
+        box.add_widget(old_sp)
+        box.add_widget(new_sp)
+        box.add_widget(scroll)
+        box.add_widget(btns)
+        popup = Popup(title="快照对比", content=box, size_hint=(0.95, 0.88), title_size=dp(15))
+
+        def _run(*_args) -> None:
+            diff = self.controller.compare_snapshots(old_sp.text, new_sp.text)
+            result.text = self._format_snapshot_diff(diff) if diff else self.controller.last_error
+
+        b_ok.bind(on_release=_run)
+        b_close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+        _run()
+
+    def _format_snapshot_diff(self, diff: dict) -> str:
+        old, new = diff["left"], diff["right"]
+        same_cutoff = old["cutoff"] == new["cutoff"]
+        lines = [
+            f"旧：截止 {old['cutoff']}　清偿率 {old.get('settle_ratio') or '—'}",
+            f"新：截止 {new['cutoff']}　清偿率 {new.get('settle_ratio') or '—'}"
+            + ("" if same_cutoff else "　（截止日不同）"),
+            "指纹：" + ("两份完全一致（同一份数据）" if diff["hash_same"] else "两份不同（有数据变化）"),
+            "",
+            "【合计：旧 → 新（差额）】",
+        ]
+        for row in diff["totals"]:
+            if row["delta"] == "0.00":
+                lines.append(f"{row['label']}：{row['right']}（无变化）")
+            else:
+                lines.append(f"{row['label']}：{row['left']} → {row['right']}（{row['delta']}）")
+        lines.append("")
+        lines.append("【逐债权人本次分配：旧 → 新（差额）】")
+        if not diff["creditors"]:
+            lines.append("两份快照都没有分配结果，只做过核算。")
+        for row in diff["creditors"]:
+            lines.append(
+                f"{row['case_no']} {row['creditor']}：{row['left_total']} → {row['right_total']}"
+                f"（{row['delta']}）　余 {row['left_remaining']} → {row['right_remaining']}"
+            )
+        return "\n".join(lines)
 
     def do_export(self) -> None:
         s = self.sm.get_screen("work")

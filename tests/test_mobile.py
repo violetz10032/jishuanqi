@@ -274,6 +274,47 @@ def test_mobile_backup_and_restore(session, tmp_path):
     assert c.cases[0].claims[0].principal == Decimal("12345")
 
 
+def test_mobile_compare_snapshots_reports_changes(session):
+    """手机端快照对比：能看到合计与逐债权人分配的变化，且不改动快照本身。"""
+    c = session.controller
+    case = c.new_case("（2026）执21号", "孙七")
+    case.claims.append(_claim(cid="cl-21", principal="100000"))
+    c.save_case(case)
+
+    c.compute(date(2026, 6, 30))
+    c.distribute("60000", "500")
+    first_id = c.repo.save_snapshot(c.workflow.snapshot)
+
+    # 本金增加后再算一次，截止日也顺延
+    case = c.case(case.id)
+    case.claims[0].principal = Decimal("150000")
+    c.save_case(case)
+    c.compute(date(2026, 12, 31))
+    c.distribute("60000", "500")
+    second_id = c.repo.save_snapshot(c.workflow.snapshot)
+
+    diff = c.compare_snapshots(first_id, second_id)
+    assert diff is not None, c.last_error
+    assert diff["hash_same"] is False
+    assert diff["left"]["cutoff"] == "2026-06-30"
+    assert diff["right"]["cutoff"] == "2026-12-31"
+    principal_row = next(r for r in diff["totals"] if r["label"] == "本金合计")
+    assert principal_row["left"] == "100,000.00"
+    assert principal_row["right"] == "150,000.00"
+    assert principal_row["delta"] == "50,000.00"
+    assert diff["creditors"], "应有逐债权人分配对比"
+    assert diff["creditors"][0]["creditor"] == "甲银行"
+
+    # 同一份快照对比自己：指纹一致、差额全为 0
+    same = c.compare_snapshots(first_id, first_id)
+    assert same is not None and same["hash_same"] is True
+    assert all(row["delta"] == "0.00" for row in same["totals"])
+    # 快照未因对比被改写
+    assert c.verify_snapshot(first_id) and c.verify_snapshot(second_id)
+    assert c.compare_snapshots(first_id, "不存在的快照") is None
+    assert "快照" in c.last_error
+
+
 def test_mobile_kv_syntax_and_isolated_imports():
     """验证 Kivy KV 模板语法正确，且移动端控制器不依赖桌面端专属库。"""
     import subprocess

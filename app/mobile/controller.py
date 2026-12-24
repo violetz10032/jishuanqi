@@ -357,6 +357,85 @@ class MobileController:
         body = {k: v for k, v in snap.items() if k != "payload_hash"}
         return compute_payload_hash(body) == snap.get("payload_hash")
 
+    def compare_snapshots(self, left_id: str, right_id: str) -> dict[str, Any] | None:
+        """对比两份快照：总体合计、逐债权人已分/未清偿、指纹与截止日。
+
+        手机端只读展示，不修改任何快照；返回结构供弹窗直接渲染成文本。
+        """
+        left = self.repo.get_snapshot(left_id)
+        right = self.repo.get_snapshot(right_id)
+        if not left or not right:
+            self.last_error = "所选快照不存在或已被删除"
+            return None
+
+        def num(value: Any) -> Decimal:
+            try:
+                return Decimal(str(value if value not in (None, "") else "0"))
+            except Exception:
+                return Decimal("0")
+
+        totals_labels = (
+            ("principal", "本金合计"),
+            ("court_costs", "费用合计"),
+            ("general_interest", "一般利息"),
+            ("double_interest", "加倍利息"),
+            ("total_outstanding", "未清偿合计"),
+        )
+        left_totals = left.get("totals") or {}
+        right_totals = right.get("totals") or {}
+        totals = [
+            {
+                "label": label,
+                "left": fmt(num(left_totals.get(key))),
+                "right": fmt(num(right_totals.get(key))),
+                "delta": fmt(num(right_totals.get(key)) - num(left_totals.get(key))),
+            }
+            for key, label in totals_labels
+        ]
+
+        def lines_of(snap: dict) -> dict[tuple[str, str], dict]:
+            dist = snap.get("distribution") or {}
+            out: dict[tuple[str, str], dict] = {}
+            for line in dist.get("lines") or []:
+                out[(line.get("case_no", ""), line.get("creditor", ""))] = line
+            return out
+
+        left_lines = lines_of(left)
+        right_lines = lines_of(right)
+        creditors = []
+        for key in sorted(set(left_lines) | set(right_lines)):
+            l_line = left_lines.get(key, {})
+            r_line = right_lines.get(key, {})
+            creditors.append(
+                {
+                    "case_no": key[0],
+                    "creditor": key[1],
+                    "left_total": fmt(num(l_line.get("total"))),
+                    "right_total": fmt(num(r_line.get("total"))),
+                    "delta": fmt(num(r_line.get("total")) - num(l_line.get("total"))),
+                    "left_remaining": fmt(num(l_line.get("remaining_after"))),
+                    "right_remaining": fmt(num(r_line.get("remaining_after"))),
+                }
+            )
+
+        return {
+            "left": {
+                "id": left.get("snapshot_id", left_id),
+                "created_at": left.get("created_at", ""),
+                "cutoff": left.get("cutoff", ""),
+                "settle_ratio": left.get("settle_ratio", ""),
+            },
+            "right": {
+                "id": right.get("snapshot_id", right_id),
+                "created_at": right.get("created_at", ""),
+                "cutoff": right.get("cutoff", ""),
+                "settle_ratio": right.get("settle_ratio", ""),
+            },
+            "hash_same": left.get("payload_hash") == right.get("payload_hash"),
+            "totals": totals,
+            "creditors": creditors,
+        }
+
     # ---------- LPR 维护 ----------
     def lpr_entries(self) -> list[LprEntry]:
         return self.repo.load_lpr().entries
