@@ -46,9 +46,9 @@ jobs:
           path: |
             .buildozer
             ~/.buildozer
+          # 不要用 restore-keys 做前缀回退：p4a/NDK 变更时必须重新解包构建，
+          # 否则会复用旧的 4 KB 对齐构建产物，导致新机型启动闪退。
           key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
-          restore-keys: |
-            buildozer-${{ runner.os }}-
 
       - name: Install Buildozer & Cython
         run: |
