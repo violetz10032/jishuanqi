@@ -765,27 +765,18 @@ KV = """
                     FieldHint:
                         text: "判决/和解约定了利息截止日就填；留空表示算到核算截止日。"
                     FieldLabel:
-                        text: "年利率(%) 或 LPR 倍数（只填一个）"
+                        text: "利率分段（可多段，按起算日先后）"
                     BoxLayout:
+                        id: segment_list
+                        orientation: "vertical"
                         size_hint_y: None
-                        height: dp(46)
+                        height: self.minimum_height
                         spacing: dp(6)
-                        FormInput:
-                            id: annual_rate
-                            hint_text: "年利率 如 6"
-                            input_filter: "float"
-                        FormInput:
-                            id: lpr_multiple
-                            hint_text: "LPR 倍数 如 1.5"
-                            input_filter: "float"
-                        FormSpinner:
-                            id: lpr_term
-                            text: "1年期"
-                            values: ("1年期", "5年期以上")
-                            size_hint_x: None
-                            width: dp(96)
+                    GhostButton:
+                        text: "＋ 添加利率段"
+                        on_release: app.add_rate_segment()
                     FieldHint:
-                        text: "判决写「按年利率 6% 计算」就填 6；写「LPR 的 1.5 倍」就填 1.5 并选期限。"
+                        text: "判决写「按年利率 6% 计算」就填 6；写「LPR 的 1.5 倍」就填 1.5 并选期限。利率调整过（如 LPR 变动）就再加一段，起算日接上一段即可。"
                 Card:
                     FieldLabel:
                         text: "清偿记录（一行一笔：日期,金额,方式）"
@@ -1421,6 +1412,8 @@ class ExecFundApp(App):
         self.controller: MobileController | None = None
         self.current_case = None
         self.claim_index: int | None = None
+        # 债权编辑页的利率段草稿：表格里每行一段，保存时统一转成 RateSegment
+        self._segments: list[dict[str, str]] = []
         self._last_export_paths: dict[str, Path] = {}
         self._last_export_uris: dict[str, object] = {}
         self._work_tab = "calc"
@@ -1809,6 +1802,204 @@ class ExecFundApp(App):
         self.claim_index = index
         self._fill_claim(self.current_case.claims[index])
 
+    # ---------- 利率分段（表格化编辑） ----------
+    SEGMENT_TERMS = (("1年期", "1y"), ("5年期以上", "5y"))
+
+    def _segment_summary(self, seg: dict[str, str]) -> str:
+        start = seg.get("start") or "未填起算日"
+        end = seg.get("end") or "至下一段 / 截止日"
+        if seg.get("multiple"):
+            term = "5年期以上" if seg.get("term") == "5y" else "1年期"
+            rate = f"LPR×{seg['multiple']}（{term}）"
+        elif seg.get("annual"):
+            rate = f"年利率 {seg['annual']}%"
+        elif seg.get("plus"):
+            rate = f"LPR 加点 {seg['plus']}%"
+        else:
+            rate = "待填利率"
+        label = f"　{seg['label']}" if seg.get("label") else ""
+        return f"{start} ~ {end}\n{rate}{label}"
+
+    def render_segments(self) -> None:
+        """把利率段草稿渲染成表格行（每行可点开编辑、右侧可删除）。"""
+        if not self.sm or not self.sm.has_screen("claim_edit"):
+            return
+        table = self.sm.get_screen("claim_edit").ids.segment_list
+        table.clear_widgets()
+        if not self._segments:
+            table.add_widget(
+                Label(
+                    text="暂无利率段：不填即按「不计一般利息」处理。",
+                    font_name=self.font_name,
+                    font_size=dp(12),
+                    color=self.c_muted,
+                    size_hint_y=None,
+                    height=dp(28),
+                    halign="left",
+                    valign="middle",
+                    text_size=(dp(300), dp(28)),
+                )
+            )
+            return
+        for index, seg in enumerate(self._segments):
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(58), spacing=dp(6))
+            btn = RowButton(text=self._segment_summary(seg))
+            btn.height = dp(58)
+            btn.bind(on_release=lambda _b, i=index: self.edit_segment(i))
+            remove = DangerButton(text="删除", size_hint_x=None, width=dp(62), height=dp(58))
+            remove.bind(on_release=lambda _b, i=index: self.delete_segment(i))
+            row.add_widget(btn)
+            row.add_widget(remove)
+            table.add_widget(row)
+
+    def add_rate_segment(self) -> None:
+        s = self.sm.get_screen("claim_edit")
+        self._segments.append(
+            {
+                # 第一段默认沿用「计息起算日」，少填一次
+                "start": (s.ids.interest_start.text or "").strip() if not self._segments else "",
+                "end": "",
+                "annual": "",
+                "multiple": "",
+                "plus": "",
+                "term": "1y",
+                "label": "",
+            }
+        )
+        self.render_segments()
+        self.edit_segment(len(self._segments) - 1)
+
+    def delete_segment(self, index: int) -> None:
+        if 0 <= index < len(self._segments):
+            del self._segments[index]
+            self.render_segments()
+
+    def edit_segment(self, index: int) -> None:
+        if not (0 <= index < len(self._segments)):
+            return
+        seg = self._segments[index]
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter("height"))
+
+        def caption(text: str) -> Label:
+            return Label(
+                text=text,
+                font_name=self.font_name,
+                font_size=dp(12),
+                color=self.c_text,
+                bold=True,
+                size_hint_y=None,
+                height=dp(22),
+                halign="left",
+                valign="middle",
+                text_size=(dp(280), dp(22)),
+            )
+
+        start_in = FormInput(text=seg.get("start", ""), hint_text="起算日 如 2024-05-12")
+        end_in = FormInput(text=seg.get("end", ""), hint_text="止算日（留空=接下一段或截止日）")
+        annual_in = FormInput(text=seg.get("annual", ""), hint_text="年利率 % 如 6", input_filter="float")
+        mult_in = FormInput(text=seg.get("multiple", ""), hint_text="或 LPR 倍数 如 1.5", input_filter="float")
+        term_sp = FormSpinner(
+            text="5年期以上" if seg.get("term") == "5y" else "1年期",
+            values=[label for label, _code in self.SEGMENT_TERMS],
+        )
+        label_in = FormInput(text=seg.get("label", ""), hint_text="说明（可空）如：判决主文第一项")
+        for widget, title in (
+            (start_in, "本段起算日"),
+            (end_in, "本段止算日"),
+            (annual_in, "年利率（%）"),
+            (mult_in, "LPR 倍数"),
+            (term_sp, "LPR 期限"),
+            (label_in, "备注"),
+        ):
+            grid.add_widget(caption(title))
+            grid.add_widget(widget)
+        msg = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(11.5),
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(24),
+            halign="left",
+            valign="middle",
+            text_size=(dp(280), dp(24)),
+        )
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(grid)
+        box.add_widget(scroll)
+        box.add_widget(msg)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_ok = PrimaryButton(text="保存本段", height=dp(44))
+        b_cancel = GhostButton(text="取消", height=dp(44))
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(
+            title=f"第 {index + 1} 段利率",
+            content=box,
+            size_hint=(0.95, 0.9),
+            title_size=dp(15),
+        )
+
+        def _submit(*_args) -> None:
+            try:
+                seg_start = _parse_date(start_in.text, "利率段起算日")
+                seg_end = _parse_date(end_in.text, "利率段止算日")
+                if seg_start is None:
+                    raise ValueError("请填本段起算日")
+                if seg_end and seg_end < seg_start:
+                    raise ValueError("止算日不能早于起算日")
+                annual = annual_in.text.strip()
+                mult = mult_in.text.strip()
+                if annual and mult:
+                    raise ValueError("年利率与 LPR 倍数只填一个")
+                if not annual and not mult and not seg.get("plus"):
+                    raise ValueError("请填年利率或 LPR 倍数")
+            except ValueError as exc:
+                msg.text = str(exc)
+                return
+            self._segments[index] = {
+                "start": seg_start.isoformat(),
+                "end": seg_end.isoformat() if seg_end else "",
+                "annual": annual,
+                "multiple": mult,
+                "plus": seg.get("plus", ""),
+                "term": "5y" if "5" in term_sp.text else "1y",
+                "label": label_in.text.strip(),
+            }
+            popup.dismiss()
+            self.render_segments()
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    def _segments_to_models(self) -> list[RateSegment]:
+        """把表格草稿按起算日排序后转成模型；空行（没填起算日）直接忽略。"""
+        models: list[RateSegment] = []
+        for seg in sorted(self._segments, key=lambda x: x.get("start") or "9999"):
+            seg_start = _parse_date(seg.get("start", ""), "利率段起算日")
+            if seg_start is None:
+                continue
+            seg_end = _parse_date(seg.get("end", ""), "利率段止算日")
+            annual = (seg.get("annual") or "").strip()
+            mult = (seg.get("multiple") or "").strip()
+            plus = (seg.get("plus") or "").strip()
+            models.append(
+                RateSegment(
+                    start=seg_start,
+                    end=seg_end,
+                    annual_rate=Decimal(annual) / Decimal("100") if annual else None,
+                    lpr_multiple=Decimal(mult) if mult else None,
+                    lpr_plus=Decimal(plus) if plus else None,
+                    lpr_term=seg.get("term") or "1y",
+                    label=seg.get("label") or "",
+                )
+            )
+        return models
+
     def _fill_claim(self, claim) -> None:
         s = self.sm.get_screen("claim_edit")
         s.ids.claim_msg.text = ""
@@ -1818,10 +2009,19 @@ class ExecFundApp(App):
         s.ids.fixed_interest.text = str(claim.fixed_interest) if claim else "0"
         s.ids.interest_start.text = claim.interest_start.isoformat() if claim and claim.interest_start else ""
         s.ids.interest_end.text = claim.interest_end.isoformat() if claim and claim.interest_end else ""
-        seg = claim.rate_segments[0] if claim and claim.rate_segments else None
-        s.ids.annual_rate.text = f"{float(seg.annual_rate) * 100:g}" if seg and seg.annual_rate is not None else ""
-        s.ids.lpr_multiple.text = str(seg.lpr_multiple) if seg and seg.lpr_multiple is not None else ""
-        s.ids.lpr_term.text = "5年期以上" if (seg and seg.lpr_term == "5y") else "1年期"
+        self._segments = [
+            {
+                "start": seg.start.isoformat() if seg.start else "",
+                "end": seg.end.isoformat() if seg.end else "",
+                "annual": f"{float(seg.annual_rate) * 100:g}" if seg.annual_rate is not None else "",
+                "multiple": str(seg.lpr_multiple) if seg.lpr_multiple is not None else "",
+                "plus": str(seg.lpr_plus) if seg.lpr_plus is not None else "",
+                "term": seg.lpr_term or "1y",
+                "label": seg.label or "",
+            }
+            for seg in (claim.rate_segments if claim else [])
+        ]
+        self.render_segments()
         # 清偿方式按中文显示，用户不必记英文代码
         s.ids.payments.text = (
             "\n".join(
@@ -1864,23 +2064,10 @@ class ExecFundApp(App):
             interest_end = _parse_date(s.ids.interest_end.text, "计息止算日")
             if start and interest_end and interest_end < start:
                 raise ValueError("止算日不能早于计息起算日")
-            annual = s.ids.annual_rate.text.strip()
-            mult = s.ids.lpr_multiple.text.strip()
-            lpr_term = "5y" if "5" in s.ids.lpr_term.text else "1y"
-            # 编辑已有债权时，无损保留后续多段利率或原 LPR 加点分段
-            segments = list(existing.rate_segments[1:]) if existing and len(existing.rate_segments) > 1 else []
-            if start and (annual or mult):
-                first_seg = RateSegment(
-                    start=start,
-                    end=existing.rate_segments[0].end if existing and existing.rate_segments else None,
-                    annual_rate=Decimal(annual) / Decimal("100") if annual else None,
-                    lpr_multiple=Decimal(mult) if mult else None,
-                    lpr_term=lpr_term,
-                    label=existing.rate_segments[0].label if existing and existing.rate_segments else "",
-                )
-                segments.insert(0, first_seg)
-            elif existing and existing.rate_segments and existing.rate_segments[0].lpr_plus is not None:
-                segments.insert(0, existing.rate_segments[0])
+            segments = self._segments_to_models()
+            # 起算日可只填在利率段里；两处都填时以「计息起算日」为准
+            if not start and segments:
+                start = segments[0].start
             payments = []
             for line in (s.ids.payments.text or "").splitlines():
                 line = line.strip()
