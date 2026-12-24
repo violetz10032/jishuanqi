@@ -1,13 +1,21 @@
 name: Build Android APK
 
-on_push:
-  branches: [main]
-  paths:
-    - "app/**"
-    - "main.py"
-    - "buildozer.spec"
-    - ".github/workflows/android.yml"
-workflow_dispatch:
+# 说明（2026-12 修复）：
+# 1. 原文件的触发键写成了 `on_push:`，GitHub 无法识别，导致整个工作流从未运行过；
+#    这里改回标准的 `on:`，并允许功能分支（trae/**）推送即出包。
+# 2. 测试步骤缺少 python-docx，tests/test_export.py 收集阶段就会报 ImportError，
+#    工作流在跑测试这一步必然失败，APK 自然也出不来。
+on:
+  push:
+    branches:
+      - main
+      - "trae/**"
+    paths:
+      - "app/**"
+      - "main.py"
+      - "buildozer.spec"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
 
 jobs:
   test-and-build:
@@ -25,7 +33,7 @@ jobs:
       - name: Run automated tests
         run: |
           python -m pip install --upgrade pip
-          pip install pytest openpyxl reportlab pycryptodome cryptography
+          pip install pytest openpyxl python-docx reportlab pycryptodome cryptography
           pytest -q -k "not test_ui_logic"
 
       - name: Install Buildozer system dependencies
@@ -54,6 +62,9 @@ jobs:
       - name: Build Android Debug APK
         run: |
           yes | buildozer -v android debug
+
+      - name: Show APK files
+        run: ls -lh bin/ || true
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

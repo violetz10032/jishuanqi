@@ -1,8 +1,11 @@
 """安卓端界面（Kivy）。
 
 设计：手机竖屏单手可用，把 PC 版七个页签压成
-「登录 → 案件列表 → 案件编辑 → 债权编辑 → 工作台（核算/规则/分配/导出）」。
+「登录 → 案件列表 → 案件编辑 → 债权编辑 → 工作台（核算/规则/分配/导出/设置）」。
+工作台内部用底部导航切换，避免窄屏上页签被裁掉点不到。
+
 所有计算调用 app.core / app.service，与 PC 版共用同一套引擎、规则与快照结构。
+配色与主题来自 app/mobile/theme.py，新手引导内容来自 app/mobile/guide.py。
 """
 
 from __future__ import annotations
@@ -13,19 +16,20 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from kivy.app import App
+from kivy.clock import Clock
 from kivy.core.text import LabelBase
 from kivy.lang import Builder
 from kivy.metrics import dp
+from kivy.properties import BooleanProperty, ListProperty, NumericProperty, StringProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
-from kivy.uix.screenmanager import Screen, ScreenManager
+from kivy.uix.screenmanager import Screen, ScreenManager, SlideTransition
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
-from kivy.uix.tabbedpanel import TabbedPanel, TabbedPanelItem
 from kivy.uix.textinput import TextInput
 
 from ..core.models import (
@@ -41,6 +45,8 @@ from ..core.models import (
     new_entity_id,
 )
 from ..core.money import fmt
+from . import guide as guide_content
+from . import theme
 from .controller import MobileController, open_session
 from .store import VaultError
 
@@ -112,9 +118,7 @@ def register_cjk_font() -> str:
     """
     for path in _font_candidates():
         try:
-            LabelBase.register(
-                name="CJK", fn_regular=path, fn_bold=_bold_variant(path)
-            )
+            LabelBase.register(name="CJK", fn_regular=path, fn_bold=_bold_variant(path))
         except Exception:
             continue
         try:
@@ -127,795 +131,1200 @@ def register_cjk_font() -> str:
 
 DEBTOR_VALUES = [DEBTOR_NATURAL, DEBTOR_OTHER_ORG, DEBTOR_LEGAL_PERSON]
 DEBTOR_DISPLAY = [DEBTOR_TYPE_LABELS[k] for k in DEBTOR_VALUES]
-PRIORITY_VALUES = ["none", "mortgage", "pledge", "lien", "construction", "home_buyer", "tax", "other"]
+PRIORITY_VALUES = [
+    "none",
+    "mortgage",
+    "pledge",
+    "lien",
+    "construction",
+    "home_buyer",
+    "tax",
+    "labor",
+    "other",
+]
 PRIORITY_DISPLAY = [PRIORITY_LABELS[k] for k in PRIORITY_VALUES]
+
+_PALETTE = theme.palette(theme.DEFAULT_ACCENT)
 
 KV = """
 #:import dp kivy.metrics.dp
+#:import NoTransition kivy.uix.screenmanager.NoTransition
+
+# ==================== 通用样式组件 ====================
+
+<ScreenRoot>:
+    orientation: "vertical"
+    size_hint: 1, 1
+    padding: dp(12), dp(10)
+    spacing: dp(8)
+    canvas.before:
+        Color:
+            rgba: app.c_bg
+        Rectangle:
+            pos: self.pos
+            size: self.size
+
+<Card>:
+    orientation: "vertical"
+    size_hint_y: None
+    height: self.minimum_height
+    padding: dp(12), dp(10)
+    spacing: dp(8)
+    canvas.before:
+        Color:
+            rgba: app.c_card
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(14)]
+    canvas.after:
+        Color:
+            rgba: app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(14))
+            width: 1
+
+<BrandCard>:
+    orientation: "vertical"
+    size_hint_y: None
+    padding: dp(18), dp(16)
+    spacing: dp(6)
+    canvas.before:
+        Color:
+            rgba: app.a_main
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(18)]
+        Color:
+            rgba: 1, 1, 1, 0.14
+        Line:
+            rounded_rectangle: (self.x + dp(8), self.y + dp(8), self.width - dp(16), self.height - dp(16), dp(13))
+            width: 1
+
+<HeaderBar>:
+    size_hint_y: None
+    height: dp(56)
+    padding: dp(8), dp(8)
+    spacing: dp(6)
+    canvas.before:
+        Color:
+            rgba: app.a_main
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(16)]
+
+<HeaderLabel>:
+    font_name: app.font_name
+    font_size: dp(17)
+    bold: True
+    color: 1, 1, 1, 1
+    halign: "center"
+    valign: "middle"
+    text_size: self.size
+
+<HintBar>:
+    orientation: "vertical"
+    size_hint_y: None
+    height: dp(44)
+    padding: dp(12), dp(6)
+    canvas.before:
+        Color:
+            rgba: app.a_tint
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12)]
+    Label:
+        text: root.text
+        font_name: app.font_name
+        font_size: dp(12)
+        color: app.a_main
+        bold: True
+        halign: "left"
+        valign: "middle"
+        text_size: self.size
+
+<FieldLabel>:
+    font_name: app.font_name
+    font_size: dp(12.5)
+    color: app.c_text
+    bold: True
+    size_hint_y: None
+    height: dp(20)
+    halign: "left"
+    valign: "middle"
+    text_size: self.size
+
+<FieldHint>:
+    font_name: app.font_name
+    font_size: dp(10.5)
+    color: app.c_muted
+    size_hint_y: None
+    height: self.texture_size[1] + dp(2)
+    halign: "left"
+    valign: "top"
+    text_size: self.width, None
+
+<Field>:
+    orientation: "vertical"
+    size_hint_y: None
+    height: self.minimum_height
+    spacing: dp(2)
+
+<FormInput>:
+    font_name: app.font_name
+    font_size: dp(14)
+    multiline: False
+    size_hint_y: None
+    height: dp(46)
+    write_tab: False
+    background_normal: ""
+    background_active: ""
+    background_color: 0, 0, 0, 0
+    foreground_color: app.c_text
+    hint_text_color: app.c_disabled
+    cursor_color: app.a_main
+    selection_color: app.a_main
+    padding: dp(12), dp(11), dp(12), dp(11)
+    canvas.before:
+        Color:
+            rgba: app.c_soft
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(11)]
+        Color:
+            rgba: app.a_main if self.focus else app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(11))
+            width: 1.2
+
+<FormSpinner>:
+    font_name: app.font_name
+    font_size: dp(13)
+    size_hint_y: None
+    height: dp(46)
+    background_normal: ""
+    background_down: ""
+    background_color: 0, 0, 0, 0
+    color: app.c_text
+    canvas.before:
+        Color:
+            rgba: app.c_soft
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(11)]
+        Color:
+            rgba: app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(11))
+            width: 1.2
+
+<RoundedButton>:
+    background_normal: ""
+    background_down: ""
+    background_color: 0, 0, 0, 0
+    font_name: app.font_name
+    font_size: dp(14)
+    bold: True
+    size_hint_y: None
+    height: dp(50)
+    canvas.before:
+        Color:
+            rgba: self.down_color if self.state == "down" else self.fill_color
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [self.radius_px]
+
+<PrimaryButton>:
+    fill_color: app.a_main
+    down_color: app.a_soft
+    text_color: app.a_on
+    color: self.text_color
+
+<GhostButton>:
+    fill_color: app.c_soft
+    down_color: app.a_tint
+    text_color: app.c_text
+    color: self.text_color
+    font_size: dp(13)
+    height: dp(44)
+
+<DangerButton>:
+    fill_color: app.c_card
+    down_color: app.a_tint
+    text_color: app.c_danger
+    color: self.text_color
+    font_size: dp(13)
+    height: dp(44)
+
+<NavButton>:
+    fill_color: app.a_tint if self.active else [0, 0, 0, 0]
+    down_color: app.a_tint
+    text_color: app.a_main if self.active else app.c_muted
+    color: self.text_color
+    font_size: dp(12.5)
+    height: dp(48)
+
+<RowButton>:
+    fill_color: app.c_soft
+    down_color: app.a_tint
+    text_color: app.c_text
+    color: self.text_color
+    bold: False
+    font_size: dp(13)
+    halign: "left"
+    valign: "middle"
+    size_hint_y: None
+    height: self.texture_size[1] + dp(24)
+    text_size: self.width - dp(28), None
+    canvas.before:
+        Color:
+            rgba: self.down_color if self.state == "down" else self.fill_color
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12)]
+        Color:
+            rgba: app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(12))
+            width: 1
+
+<InfoRow>:
+    font_name: app.font_name
+    font_size: dp(12.5)
+    color: app.c_text
+    halign: "left"
+    valign: "middle"
+    size_hint_y: None
+    height: self.texture_size[1] + dp(22)
+    text_size: self.width - dp(28), None
+    canvas.before:
+        Color:
+            rgba: app.c_soft
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12)]
+
+<StatusLabel>:
+    font_name: app.font_name
+    font_size: dp(11.5)
+    color: app.c_muted
+    size_hint_y: None
+    height: dp(20)
+    opacity: 1 if self.text else 0
+    halign: "center"
+    valign: "middle"
+    text_size: self.size
+
+# ==================== 登录 ====================
 
 <LoginScreen>:
     name: "login"
-    BoxLayout:
-        size: root.size
-        orientation: "vertical"
-        padding: dp(24)
-        spacing: dp(14)
-        Label:
-            text: "执行款核算与分配工具"
-            font_name: app.font_name
-            font_size: dp(22)
-            size_hint_y: None
-            height: dp(56)
-        Label:
-            text: "安卓版 · 完全离线 · 数据本机加密"
-            font_name: app.font_name
-            font_size: dp(13)
-            color: 0.4, 0.4, 0.45, 1
-            size_hint_y: None
-            height: dp(28)
-        Label:
-            text: "这个工具做什么：算清执行款利息与剩余债权，按规则分配给各债权人，并生成分配方案文书。"
-            font_name: app.font_name
-            font_size: dp(12)
-            color: 0.35, 0.37, 0.45, 1
-            size_hint_y: None
-            height: dp(34)
-            halign: "left"
-            valign: "middle"
-            text_size: self.width, None
-        Label:
-            text: "第一次使用：① 设口令进入 → ② 新增案件（填被执行人）→ ③ 新增债权（填本金、起算日、利率）"
-            font_name: app.font_name
-            font_size: dp(12)
-            color: 0.35, 0.37, 0.45, 1
-            size_hint_y: None
-            height: dp(34)
-            halign: "left"
-            valign: "middle"
-            text_size: self.width, None
-        Label:
-            text: "④ 进「工作台」依次点 核算 → 规则确认 → 分配 → 导出。填错随时可以改，建议先拿一个案件走一遍。"
-            font_name: app.font_name
-            font_size: dp(12)
-            color: 0.35, 0.37, 0.45, 1
-            size_hint_y: None
-            height: dp(34)
-            halign: "left"
-            valign: "middle"
-            text_size: self.width, None
-        TextInput:
-            id: pw
-            password: True
-            multiline: False
-            font_name: app.font_name
-            hint_text: "数据库口令（至少 6 位）"
-            size_hint_y: None
-            height: dp(48)
-        TextInput:
-            id: pw2
-            password: True
-            multiline: False
-            font_name: app.font_name
-            hint_text: "新建时再次输入口令"
-            size_hint_y: None
-            height: dp(48)
-        Button:
-            text: "解锁 / 创建"
-            font_name: app.font_name
-            size_hint_y: None
-            height: dp(52)
-            on_release: app.on_unlock(pw.text, pw2.text)
-        Label:
-            id: msg
-            text: ""
-            font_name: app.font_name
-            color: 0.85, 0.25, 0.2, 1
-            text_size: self.width, None
-            halign: "center"
-        Widget:
+    ScreenRoot:
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(10)
+                size_hint_y: None
+                height: self.minimum_height
+                BrandCard:
+                    height: dp(126)
+                    Label:
+                        text: "执行款核算与分配"
+                        font_name: app.font_name
+                        font_size: dp(23)
+                        bold: True
+                        color: 1, 1, 1, 1
+                        halign: "left"
+                        valign: "middle"
+                        text_size: self.size
+                    Label:
+                        text: "手机版 · 完全离线 · 数据本机加密"
+                        font_name: app.font_name
+                        font_size: dp(12.5)
+                        color: 1, 1, 1, 0.88
+                        halign: "left"
+                        valign: "middle"
+                        text_size: self.size
+                    Label:
+                        text: "算清利息与剩余债权 → 按规则分配到位款 → 生成方案文书"
+                        font_name: app.font_name
+                        font_size: dp(11.5)
+                        color: 1, 1, 1, 0.8
+                        halign: "left"
+                        valign: "middle"
+                        text_size: self.size
+                Card:
+                    FieldLabel:
+                        text: "本机存储口令"
+                    FormInput:
+                        id: pw
+                        password: True
+                        hint_text: "至少 6 位，如 138000abcd"
+                    FieldHint:
+                        text: "第一次使用：输入口令 → 下格再输入一次 → 点「解锁 / 创建」，即在本机建立加密数据库。"
+                    FormInput:
+                        id: pw2
+                        password: True
+                        hint_text: "新建时再次输入口令"
+                    FieldHint:
+                        text: "已用过本机数据：只需填第一格，直接点「解锁」。口令忘记无法找回。"
+                PrimaryButton:
+                    text: "解锁 / 创建"
+                    height: dp(54)
+                    on_release: app.on_unlock(pw.text, pw2.text)
+                GhostButton:
+                    text: "先看 3 分钟新手引导（不用口令）"
+                    on_release: app.open_guide()
+                Label:
+                    id: msg
+                    text: ""
+                    font_name: app.font_name
+                    font_size: dp(12)
+                    color: app.c_danger
+                    size_hint_y: None
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "center"
+                Label:
+                    text: "不联网、不上传；换手机请用「设置 → 创建加密备份」迁移数据。"
+                    font_name: app.font_name
+                    font_size: dp(10.5)
+                    color: app.c_muted
+                    size_hint_y: None
+                    height: dp(34)
+                    text_size: self.width, None
+                    halign: "center"
+
+# ==================== 案件列表 ====================
 
 <CaseListScreen>:
     name: "cases"
-    BoxLayout:
-        size: root.size
-        orientation: "vertical"
-        padding: dp(12)
-        spacing: dp(8)
+    ScreenRoot:
+        HeaderBar:
+            HeaderLabel:
+                text: "我的案件"
+            GhostButton:
+                text: "引导"
+                size_hint_x: None
+                width: dp(64)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.open_guide()
+        Card:
+            FieldLabel:
+                id: summary
+                text: "共 0 个案件"
+            FieldHint:
+                text: "勾选表示参与本次一起核算与分配；点卡片进入编辑。同一被执行人多个案件可一起勾选。"
         BoxLayout:
             size_hint_y: None
-            height: dp(48)
-            Label:
-                text: "案件"
-                font_name: app.font_name
-                font_size: dp(20)
-                halign: "left"
-                text_size: self.size
-            Button:
-                text: "新增"
-                font_name: app.font_name
-                size_hint_x: None
-                width: dp(80)
-                on_release: app.new_case()
-            Button:
-                text: "工作台"
-                font_name: app.font_name
-                size_hint_x: None
-                width: dp(90)
-                on_release: app.goto_work()
-        BoxLayout:
-            size_hint_y: None
-            height: dp(38)
+            height: dp(42)
             spacing: dp(6)
-            Button:
-                text: "全选核算"
-                font_name: app.font_name
+            GhostButton:
+                text: "全选"
                 on_release: app.select_all_cases()
-            Button:
+            GhostButton:
                 text: "仅选同被执行人"
-                font_name: app.font_name
                 on_release: app.select_same_debtor()
-        Label:
-            text: "点案件进入编辑；勾选表示参与本次一起核算与分配"
-            font_name: app.font_name
-            font_size: dp(11)
-            color: 0.45, 0.47, 0.55, 1
-            size_hint_y: None
-            height: dp(22)
-            halign: "left"
-            text_size: self.width, None
         ScrollView:
+            do_scroll_x: False
             GridLayout:
                 id: case_list
                 cols: 1
-                spacing: dp(6)
+                spacing: dp(8)
                 size_hint_y: None
                 height: self.minimum_height
-        Label:
-            id: list_msg
-            text: ""
-            font_name: app.font_name
-            size_hint_y: None
-            height: dp(28)
-            color: 0.45, 0.32, 0.05, 1
+        PrimaryButton:
+            text: "＋ 新增案件"
+            on_release: app.new_case()
+        GhostButton:
+            text: "进入工作台 →"
+            on_release: app.goto_work()
+        StatusLabel:
+            id: status
+
+# ==================== 案件编辑 ====================
 
 <CaseEditScreen>:
     name: "case_edit"
-    BoxLayout:
-        size: root.size
-        orientation: "vertical"
-        padding: dp(12)
-        spacing: dp(6)
-        BoxLayout:
-            size_hint_y: None
-            height: dp(46)
-            Button:
-                text: "← 返回"
-                font_name: app.font_name
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
                 size_hint_x: None
-                width: dp(90)
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
                 on_release: app.goto_cases()
-            Label:
+            HeaderLabel:
                 text: "案件信息"
-                font_name: app.font_name
-                font_size: dp(18)
+            GhostButton:
+                text: "工作台"
+                size_hint_x: None
+                width: dp(70)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_work()
         ScrollView:
+            do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(6)
+                spacing: dp(8)
                 size_hint_y: None
                 height: self.minimum_height
-                Label:
-                    text: "执行案号"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: case_no
-                    font_name: app.font_name
-                    multiline: False
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "被执行人"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: debtor
-                    font_name: app.font_name
-                    multiline: False
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "主体类型（决定分配规则）"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                Spinner:
-                    id: debtor_type
-                    font_name: app.font_name
-                    text: "自然人"
-                    values: app.debtor_display
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "执行依据"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: judgment
-                    font_name: app.font_name
-                    multiline: False
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "生效日 / 履行天数 / 届满日"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                BoxLayout:
-                    size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
-                    TextInput:
-                        id: effective
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "YYYY-MM-DD"
-                    TextInput:
-                        id: perform_days
-                        font_name: app.font_name
-                        multiline: False
-                        text: "0"
-                        input_filter: "int"
-                    TextInput:
-                        id: expiry
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "届满日"
-                Label:
-                    text: "执行措施日期 / 执行费用"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                BoxLayout:
-                    size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
-                    TextInput:
-                        id: measure
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "查封日期"
-                    TextInput:
-                        id: fee
-                        font_name: app.font_name
-                        multiline: False
-                        text: "0"
-                Label:
-                    text: "债权"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(26)
-                    color: 0.2,0.2,0.25,1
-                GridLayout:
-                    id: claim_list
-                    cols: 1
-                    spacing: dp(4)
-                    size_hint_y: None
-                    height: self.minimum_height
-                Button:
-                    text: "＋ 新增债权"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(46)
-                    on_release: app.new_claim()
-                Button:
+                Card:
+                    FieldLabel:
+                        text: "执行案号（必填）"
+                    FormInput:
+                        id: case_no
+                        hint_text: "（2025）京0105执1234号"
+                    FieldLabel:
+                        text: "被执行人"
+                    FormInput:
+                        id: debtor
+                        hint_text: "姓名或单位全称"
+                    FieldHint:
+                        text: "同一被执行人的多个案件，可分别录入后在案件列表一起勾选。"
+                    FieldLabel:
+                        text: "执行法院"
+                    FormInput:
+                        id: court
+                        hint_text: "北京市朝阳区人民法院"
+                    FieldHint:
+                        text: "法院全称会出现在分配方案文书抬头，建议填写。"
+                    FieldLabel:
+                        text: "主体类型（影响分配规则）"
+                    FormSpinner:
+                        id: debtor_type
+                        text: "自然人"
+                        values: app.debtor_display
+                    FieldHint:
+                        text: "自然人一般是顺序受偿；企业法人适用参与分配。选错会导致分配结果与规则提示不同。"
+                    FieldLabel:
+                        text: "执行依据（判决 / 调解书文号）"
+                    FormInput:
+                        id: judgment
+                        hint_text: "（2024）京0105民初888号"
+                Card:
+                    FieldLabel:
+                        text: "生效日 / 履行天数 / 届满日"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: effective
+                            hint_text: "生效日"
+                        FormInput:
+                            id: perform_days
+                            text: "0"
+                            input_filter: "int"
+                            hint_text: "天数"
+                            size_hint_x: None
+                            width: dp(74)
+                        FormInput:
+                            id: expiry
+                            hint_text: "届满日"
+                    FieldHint:
+                        text: "判决写「生效之日起十日内履行」→ 生效日 + 天数 10 自动推算届满日；判决直接写明届满日的填最后一格。"
+                    FieldLabel:
+                        text: "执行措施日期 / 执行费用"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: measure
+                            hint_text: "查封日期"
+                        FormInput:
+                            id: fee
+                            text: "0"
+                            input_filter: "float"
+                            hint_text: "执行费用"
+                    FieldHint:
+                        text: "查封/扣押/冻结日期用于「按顺序受偿」排序；执行费用会在分配时先行扣除。"
+                Card:
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(24)
+                        Label:
+                            id: claim_title
+                            text: "债权"
+                            font_name: app.font_name
+                            font_size: dp(13)
+                            bold: True
+                            color: app.c_text
+                            halign: "left"
+                            text_size: self.size
+                    GridLayout:
+                        id: claim_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                    GhostButton:
+                        text: "＋ 新增债权"
+                        on_release: app.new_claim()
+                PrimaryButton:
                     text: "保存案件"
-                    font_name: app.font_name
-                    size_hint_y: None
                     height: dp(52)
-                    background_color: 0.29, 0.24, 0.89, 1
                     on_release: app.save_case()
-                Button:
+                DangerButton:
                     text: "删除当前案件"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(46)
-                    background_color: 0.78, 0.22, 0.22, 1
                     on_release: app.delete_current_case()
+                StatusLabel:
+                    id: status
                 Label:
                     id: case_msg
                     text: ""
                     font_name: app.font_name
+                    font_size: dp(11.5)
+                    color: app.c_warn
                     size_hint_y: None
-                    height: dp(30)
-                    color: 0.45, 0.32, 0.05, 1
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "left"
+
+# ==================== 债权编辑 ====================
 
 <ClaimEditScreen>:
     name: "claim_edit"
-    BoxLayout:
-        size: root.size
-        orientation: "vertical"
-        padding: dp(12)
-        spacing: dp(6)
-        BoxLayout:
-            size_hint_y: None
-            height: dp(46)
-            Button:
-                text: "← 返回"
-                font_name: app.font_name
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
                 size_hint_x: None
-                width: dp(90)
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
                 on_release: app.back_to_case()
-            Label:
+            HeaderLabel:
                 text: "债权信息"
-                font_name: app.font_name
-                font_size: dp(18)
         ScrollView:
+            do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(6)
+                spacing: dp(8)
                 size_hint_y: None
                 height: self.minimum_height
-                Label:
-                    text: "债权人"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: creditor
-                    font_name: app.font_name
-                    multiline: False
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "判决本金 / 诉讼费等费用 / 固定利息"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                BoxLayout:
-                    size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
+                Card:
+                    FieldLabel:
+                        text: "债权人（申请执行人）"
+                    FormInput:
+                        id: creditor
+                        hint_text: "某银行北京分行"
+                    FieldLabel:
+                        text: "判决本金 / 诉讼费等费用 / 固定利息"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: principal
+                            text: "0"
+                            input_filter: "float"
+                            hint_text: "本金"
+                        FormInput:
+                            id: costs
+                            text: "0"
+                            input_filter: "float"
+                            hint_text: "费用"
+                        FormInput:
+                            id: fixed_interest
+                            text: "0"
+                            input_filter: "float"
+                            hint_text: "固定利息"
+                    FieldHint:
+                        text: "按判决主文分项填，不要合并；没有的项目填 0。"
+                Card:
+                    FieldLabel:
+                        text: "一般利息起算日"
+                    FormInput:
+                        id: interest_start
+                        hint_text: "YYYY-MM-DD"
+                    FieldHint:
+                        text: "通常填生效日或履行期限届满次日；不填则不计一般利息。"
+                    FieldLabel:
+                        text: "年利率(%) 或 LPR 倍数（只填一个）"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: annual_rate
+                            hint_text: "年利率 如 6"
+                            input_filter: "float"
+                        FormInput:
+                            id: lpr_multiple
+                            hint_text: "LPR 倍数 如 1.5"
+                            input_filter: "float"
+                        FormSpinner:
+                            id: lpr_term
+                            text: "1年期"
+                            values: ("1年期", "5年期以上")
+                            size_hint_x: None
+                            width: dp(96)
+                    FieldHint:
+                        text: "判决写「按年利率 6% 计算」就填 6；写「LPR 的 1.5 倍」就填 1.5 并选期限。"
+                Card:
+                    FieldLabel:
+                        text: "清偿记录（一行一笔：日期,金额,方式）"
                     TextInput:
-                        id: principal
+                        id: payments
                         font_name: app.font_name
-                        multiline: False
-                        text: "0"
-                    TextInput:
-                        id: costs
-                        font_name: app.font_name
-                        multiline: False
-                        text: "0"
-                    TextInput:
-                        id: fixed_interest
-                        font_name: app.font_name
-                        multiline: False
-                        text: "0"
-                Label:
-                    text: "一般利息起算日"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: interest_start
-                    font_name: app.font_name
-                    multiline: False
-                    hint_text: "YYYY-MM-DD"
-                    size_hint_y: None
-                    height: dp(44)
-                Label:
-                    text: "年利率(%) 或 LPR 倍数（填其一）及 LPR 期限"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                BoxLayout:
-                    size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
-                    TextInput:
-                        id: annual_rate
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "如 6"
-                    TextInput:
-                        id: lpr_multiple
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "如 1.5"
-                    Spinner:
-                        id: lpr_term
-                        font_name: app.font_name
-                        text: "1年期"
-                        values: ("1年期", "5年期以上")
-                        size_hint_x: None
-                        width: dp(100)
-                Label:
-                    text: "清偿记录（每行：日期,金额,方式）"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                TextInput:
-                    id: payments
-                    font_name: app.font_name
-                    multiline: True
-                    size_hint_y: None
-                    height: dp(110)
-                    hint_text: "2024-03-01,20000,seizure"
-                Label:
-                    text: "优先权类型 / 优先受偿限额"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(22)
-                    color: 0.4,0.4,0.45,1
-                BoxLayout:
-                    size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
-                    Spinner:
+                        font_size: dp(13)
+                        multiline: True
+                        size_hint_y: None
+                        height: dp(104)
+                        background_normal: ""
+                        background_active: ""
+                        background_color: 0, 0, 0, 0
+                        foreground_color: app.c_text
+                        hint_text_color: app.c_disabled
+                        cursor_color: app.a_main
+                        padding: dp(12), dp(10)
+                        hint_text: "2024-08-01,20000,扣划"
+                        canvas.before:
+                            Color:
+                                rgba: app.c_soft
+                            RoundedRectangle:
+                                pos: self.pos
+                                size: self.size
+                                radius: [dp(11)]
+                            Color:
+                                rgba: app.a_main if self.focus else app.c_border
+                            Line:
+                                rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(11))
+                                width: 1.2
+                    FieldHint:
+                        text: "方式可填：主动履行 / 扣划 / 拍卖变卖。没有清偿记录就留空。"
+                Card:
+                    FieldLabel:
+                        text: "优先权类型"
+                    FormSpinner:
                         id: priority_type
-                        font_name: app.font_name
                         text: "无优先权（普通债权）"
                         values: app.priority_display
-                    TextInput:
+                    FieldLabel:
+                        text: "优先受偿限额"
+                    FormInput:
                         id: secured
-                        font_name: app.font_name
-                        multiline: False
-                        hint_text: "限额"
+                        input_filter: "float"
+                        hint_text: "限额（无优先权可留空）"
+                    FieldHint:
+                        text: "只有抵押、质权、建设工程价款、消费者购房等情形才选，其余保持「无优先权」。"
+                PrimaryButton:
+                    text: "保存债权"
+                    height: dp(52)
+                    on_release: app.save_claim()
+                DangerButton:
+                    text: "删除当前债权"
+                    on_release: app.delete_current_claim()
                 Label:
                     id: claim_msg
                     text: ""
                     font_name: app.font_name
-                    color: 0.85,0.25,0.2,1
+                    font_size: dp(11.5)
+                    color: app.c_danger
                     size_hint_y: None
-                    height: dp(40)
+                    height: self.texture_size[1] + dp(4)
                     text_size: self.width, None
-                Button:
-                    text: "保存债权"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(52)
-                    background_color: 0.29, 0.24, 0.89, 1
-                    on_release: app.save_claim()
-                Button:
-                    text: "删除当前债权"
-                    font_name: app.font_name
-                    size_hint_y: None
-                    height: dp(44)
-                    background_color: 0.78, 0.22, 0.22, 1
-                    on_release: app.delete_current_claim()
+                    halign: "left"
+
+# ==================== 工作台 ====================
 
 <WorkScreen>:
     name: "work"
-    BoxLayout:
-        size: root.size
-        orientation: "vertical"
-        padding: dp(10)
+    ScreenRoot:
+        padding: dp(10), dp(8)
         spacing: dp(6)
-        BoxLayout:
-            size_hint_y: None
-            height: dp(44)
-            Button:
+        HeaderBar:
+            GhostButton:
                 text: "← 案件"
-                font_name: app.font_name
                 size_hint_x: None
-                width: dp(90)
+                width: dp(74)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
                 on_release: app.goto_cases()
-            Label:
+            HeaderLabel:
                 text: "工作台"
-                font_name: app.font_name
-                font_size: dp(18)
-        TabbedPanel:
-            do_default_tab: False
-            tab_width: dp(70)
-            TabbedPanelItem:
-                text: "核算"
-                font_name: app.font_name
-                BoxLayout:
-                    orientation: "vertical"
-                    padding: dp(8)
-                    spacing: dp(6)
-                    BoxLayout:
+            GhostButton:
+                text: "引导"
+                size_hint_x: None
+                width: dp(60)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.open_guide()
+        HintBar:
+            id: step_hint
+            text: "第 1 步 · 先在「案件」里新增案件与债权"
+        ScreenManager:
+            id: work_sm
+            transition: NoTransition()
+            Screen:
+                name: "calc"
+                ScrollView:
+                    do_scroll_x: False
+                    GridLayout:
+                        cols: 1
+                        spacing: dp(8)
+                        padding: dp(2)
                         size_hint_y: None
-                        height: dp(44)
-                        spacing: dp(6)
-                        TextInput:
-                            id: cutoff
-                            font_name: app.font_name
-                            multiline: False
-                            hint_text: "核算截止日 YYYY-MM-DD"
-                        Button:
-                            text: "核算"
-                            font_name: app.font_name
-                            size_hint_x: None
-                            width: dp(80)
-                            on_release: app.do_compute()
-                    BoxLayout:
-                        size_hint_y: None
-                        height: dp(36)
-                        spacing: dp(6)
-                        CheckBox:
-                            id: chk_bankruptcy
-                            size_hint_x: None
-                            width: dp(34)
+                        height: self.minimum_height
+                        Card:
+                            FieldLabel:
+                                text: "核算截止日"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(46)
+                                spacing: dp(6)
+                                FormInput:
+                                    id: cutoff
+                                    hint_text: "YYYY-MM-DD（不填默认今天）"
+                                PrimaryButton:
+                                    text: "开始核算"
+                                    size_hint_x: None
+                                    width: dp(100)
+                                    height: dp(46)
+                                    on_release: app.do_compute()
+                            FieldHint:
+                                text: "一般填执行款到账日或评议日，利息算到这一天为止。"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(34)
+                                spacing: dp(4)
+                                CheckBox:
+                                    id: chk_bankruptcy
+                                    size_hint_x: None
+                                    width: dp(34)
+                                Label:
+                                    text: "已受理破产"
+                                    font_name: app.font_name
+                                    font_size: dp(12)
+                                    color: app.c_text
+                                    halign: "left"
+                                    text_size: self.size
+                                CheckBox:
+                                    id: chk_criminal
+                                    size_hint_x: None
+                                    width: dp(34)
+                                Label:
+                                    text: "涉刑事执行"
+                                    font_name: app.font_name
+                                    font_size: dp(12)
+                                    color: app.c_text
+                                    halign: "left"
+                                    text_size: self.size
+                            FieldHint:
+                                text: "按案件事实勾选，会影响规则提示与受偿顺序。"
                         Label:
-                            text: "已受理破产"
+                            id: calc_msg
+                            text: ""
                             font_name: app.font_name
-                            font_size: dp(12)
+                            font_size: dp(11.5)
+                            color: app.c_warn
+                            size_hint_y: None
+                            height: self.texture_size[1] + dp(4)
+                            text_size: self.width, None
                             halign: "left"
-                            text_size: self.size
-                        CheckBox:
-                            id: chk_criminal
-                            size_hint_x: None
-                            width: dp(34)
-                        Label:
-                            text: "涉刑事执行"
-                            font_name: app.font_name
-                            font_size: dp(12)
-                            halign: "left"
-                            text_size: self.size
-                    Label:
-                        id: calc_msg
-                        text: ""
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(40)
-                        text_size: self.width, None
-                        color: 0.45,0.32,0.05,1
-                    ScrollView:
                         GridLayout:
                             id: result_list
                             cols: 1
-                            spacing: dp(4)
+                            spacing: dp(6)
                             size_hint_y: None
                             height: self.minimum_height
-            TabbedPanelItem:
-                text: "规则"
-                font_name: app.font_name
+            Screen:
+                name: "rule"
                 ScrollView:
+                    do_scroll_x: False
                     GridLayout:
-                        id: rule_list
                         cols: 1
-                        spacing: dp(4)
-                        padding: dp(6)
+                        spacing: dp(6)
+                        padding: dp(2)
                         size_hint_y: None
                         height: self.minimum_height
-            TabbedPanelItem:
-                text: "分配"
-                font_name: app.font_name
-                BoxLayout:
-                    orientation: "vertical"
-                    padding: dp(8)
-                    spacing: dp(6)
-                    BoxLayout:
+                        FieldHint:
+                            text: "点规则查看依据并逐项勾选「人工确认」；未确认完不建议进入分配。"
+                        GridLayout:
+                            id: rule_list
+                            cols: 1
+                            spacing: dp(6)
+                            size_hint_y: None
+                            height: self.minimum_height
+            Screen:
+                name: "dist"
+                ScrollView:
+                    do_scroll_x: False
+                    GridLayout:
+                        cols: 1
+                        spacing: dp(8)
+                        padding: dp(2)
                         size_hint_y: None
-                        height: dp(44)
-                        spacing: dp(6)
-                        TextInput:
-                            id: amount
-                            font_name: app.font_name
-                            multiline: False
-                            hint_text: "到位款项"
-                        TextInput:
-                            id: dist_fee
-                            font_name: app.font_name
-                            multiline: False
-                            hint_text: "执行费用"
-                            text: "0"
-                    BoxLayout:
-                        size_hint_y: None
-                        height: dp(44)
-                        spacing: dp(6)
-                        TextInput:
-                            id: dist_costs
-                            font_name: app.font_name
-                            multiline: False
-                            hint_text: "诉讼费"
-                            text: "0"
-                        Spinner:
-                            id: dist_basis
-                            font_name: app.font_name
-                            text: "按尚未清偿本金"
-                            values: ("按尚未清偿本金", "按剩余债权总额")
-                    BoxLayout:
-                        size_hint_y: None
-                        height: dp(42)
-                        spacing: dp(6)
-                        TextInput:
-                            id: fee_case_no
-                            font_name: app.font_name
-                            multiline: False
-                            hint_text: "费用所属案号（可选）"
-                        CheckBox:
-                            id: fee_offsets_claim
-                            size_hint_x: None
-                            width: dp(36)
+                        height: self.minimum_height
+                        Card:
+                            FieldLabel:
+                                text: "到位款项 / 执行费用"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(46)
+                                spacing: dp(6)
+                                FormInput:
+                                    id: amount
+                                    input_filter: "float"
+                                    hint_text: "本次到位金额"
+                                FormInput:
+                                    id: dist_fee
+                                    text: "0"
+                                    input_filter: "float"
+                                    hint_text: "执行费用"
+                            FieldLabel:
+                                text: "诉讼费 / 分配基数"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(46)
+                                spacing: dp(6)
+                                FormInput:
+                                    id: dist_costs
+                                    text: "0"
+                                    input_filter: "float"
+                                    hint_text: "诉讼费"
+                                FormSpinner:
+                                    id: dist_basis
+                                    text: "按尚未清偿本金"
+                                    values: ("按尚未清偿本金", "按剩余债权总额")
+                            FieldHint:
+                                text: "执行费用与诉讼费会先从到位款项中扣除；基数一般选「尚未清偿本金」。"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(44)
+                                spacing: dp(6)
+                                FormInput:
+                                    id: fee_case_no
+                                    hint_text: "费用所属案号（可选）"
+                                CheckBox:
+                                    id: fee_offsets_claim
+                                    size_hint_x: None
+                                    width: dp(34)
+                                Label:
+                                    text: "冲抵费用"
+                                    font_name: app.font_name
+                                    font_size: dp(12)
+                                    color: app.c_text
+                                    size_hint_x: None
+                                    width: dp(64)
+                                    halign: "left"
+                                    text_size: self.size
+                            FieldLabel:
+                                text: "分配方式"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(46)
+                                spacing: dp(6)
+                                FormSpinner:
+                                    id: mode
+                                    text: "按债权比例分配"
+                                    values: ("按债权比例分配", "按执行措施先后顺序受偿")
+                                CheckBox:
+                                    id: priority_first
+                                    active: True
+                                    size_hint_x: None
+                                    width: dp(34)
+                                Label:
+                                    text: "优先债权先行"
+                                    font_name: app.font_name
+                                    font_size: dp(12)
+                                    color: app.c_text
+                                    size_hint_x: None
+                                    width: dp(96)
+                                    halign: "left"
+                                    text_size: self.size
+                            PrimaryButton:
+                                text: "开始分配"
+                                height: dp(50)
+                                on_release: app.do_distribute()
                         Label:
-                            text: "冲抵费用"
+                            id: dist_msg
+                            text: ""
                             font_name: app.font_name
-                            font_size: dp(12)
-                            size_hint_x: None
-                            width: dp(64)
-                    BoxLayout:
-                        size_hint_y: None
-                        height: dp(44)
-                        spacing: dp(6)
-                        Spinner:
-                            id: mode
-                            font_name: app.font_name
-                            text: "按债权比例分配"
-                            values: ("按债权比例分配", "按执行措施先后顺序受偿")
-                        CheckBox:
-                            id: priority_first
-                            active: True
-                            size_hint_x: None
-                            width: dp(40)
-                        Label:
-                            text: "优先债权先行"
-                            font_name: app.font_name
-                            size_hint_x: None
-                            width: dp(120)
-                        Button:
-                            text: "分配"
-                            font_name: app.font_name
-                            size_hint_x: None
-                            width: dp(70)
-                            on_release: app.do_distribute()
-                    Label:
-                        id: dist_msg
-                        text: ""
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(40)
-                        text_size: self.width, None
-                    ScrollView:
+                            font_size: dp(11.5)
+                            color: app.c_warn
+                            size_hint_y: None
+                            height: self.texture_size[1] + dp(4)
+                            text_size: self.width, None
+                            halign: "left"
                         GridLayout:
                             id: dist_list
                             cols: 1
-                            spacing: dp(4)
+                            spacing: dp(6)
                             size_hint_y: None
                             height: self.minimum_height
-            TabbedPanelItem:
-                text: "导出"
-                font_name: app.font_name
-                BoxLayout:
-                    orientation: "vertical"
-                    padding: dp(8)
-                    spacing: dp(6)
-                    Button:
-                        text: "生成 方案 / 笔录 / Excel / PDF"
-                        font_name: app.font_name
+            Screen:
+                name: "export"
+                ScrollView:
+                    do_scroll_x: False
+                    GridLayout:
+                        cols: 1
+                        spacing: dp(8)
+                        padding: dp(2)
                         size_hint_y: None
-                        height: dp(52)
-                        background_color: 0.29, 0.24, 0.89, 1
-                        on_release: app.do_export()
-                    Button:
-                        text: "系统分享已导出文件"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(44)
-                        on_release: app.share_last_export()
-                    Button:
-                        text: "保存快照到本机"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(46)
-                        on_release: app.save_snapshot()
-                    Label:
-                        id: export_msg
-                        text: ""
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(120)
-                        text_size: self.width, None
-                    Label:
-                        text: "历史快照"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(26)
-                        color: 0.3,0.3,0.35,1
-                    ScrollView:
+                        height: self.minimum_height
+                        PrimaryButton:
+                            text: "生成 方案 / 笔录 / Excel / PDF"
+                            height: dp(54)
+                            on_release: app.do_export()
+                        GhostButton:
+                            text: "系统分享已导出文件"
+                            on_release: app.share_last_export()
+                        GhostButton:
+                            text: "保存核算快照到本机"
+                            on_release: app.save_snapshot()
+                        Label:
+                            id: export_msg
+                            text: ""
+                            font_name: app.font_name
+                            font_size: dp(11.5)
+                            color: app.c_muted
+                            size_hint_y: None
+                            height: self.texture_size[1] + dp(6)
+                            text_size: self.width, None
+                            halign: "left"
+                        FieldLabel:
+                            text: "历史快照（点一条校验是否被篡改）"
                         GridLayout:
                             id: snapshot_list
                             cols: 1
-                            spacing: dp(4)
+                            spacing: dp(6)
                             size_hint_y: None
                             height: self.minimum_height
-            TabbedPanelItem:
-                text: "设置"
-                font_name: app.font_name
+            Screen:
+                name: "settings"
                 ScrollView:
+                    do_scroll_x: False
                     GridLayout:
                         cols: 1
-                        padding: dp(10)
                         spacing: dp(8)
+                        padding: dp(2)
                         size_hint_y: None
                         height: self.minimum_height
-                        BoxLayout:
-                            size_hint_y: None
-                            height: dp(38)
-                            spacing: dp(6)
-                            CheckBox:
-                                id: lpr_verified
-                                size_hint_x: None
-                                width: dp(40)
-                            Label:
-                                text: "LPR 参数已与官方公布值核对"
-                                font_name: app.font_name
-                                halign: "left"
-                                text_size: self.size
-                        BoxLayout:
-                            size_hint_y: None
-                            height: dp(42)
-                            spacing: dp(6)
-                            Spinner:
-                                id: day_basis
-                                font_name: app.font_name
-                                text: "365天制"
-                                values: ("365天制", "360天制")
-                            Spinner:
-                                id: double_start
-                                font_name: app.font_name
-                                text: "届满次日起算"
-                                values: ("届满次日起算", "届满当日起算")
-                        Button:
-                            text: "保存计算口径与设置"
-                            font_name: app.font_name
-                            size_hint_y: None
-                            height: dp(46)
-                            on_release: app.save_settings()
-                        Button:
-                            text: "维护 LPR 参数表"
-                            font_name: app.font_name
-                            size_hint_y: None
-                            height: dp(46)
-                            on_release: app.open_lpr_manager()
-                        Button:
-                            text: "修改存储口令"
-                            font_name: app.font_name
-                            size_hint_y: None
-                            height: dp(46)
-                            on_release: app.open_change_passphrase()
-                        BoxLayout:
-                            size_hint_y: None
-                            height: dp(46)
-                            spacing: dp(6)
-                            Button:
-                                text: "创建加密备份"
-                                font_name: app.font_name
-                                on_release: app.open_create_backup()
-                            Button:
-                                text: "从备份恢复"
-                                font_name: app.font_name
-                                on_release: app.open_restore_backup()
-                        Button:
-                            text: "查看操作日志"
-                            font_name: app.font_name
-                            size_hint_y: None
-                            height: dp(46)
-                            on_release: app.show_audit()
+                        Card:
+                            FieldLabel:
+                                text: "计算口径"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(34)
+                                spacing: dp(4)
+                                CheckBox:
+                                    id: lpr_verified
+                                    size_hint_x: None
+                                    width: dp(34)
+                                Label:
+                                    text: "LPR 参数已与官方公布值核对"
+                                    font_name: app.font_name
+                                    font_size: dp(12)
+                                    color: app.c_text
+                                    halign: "left"
+                                    text_size: self.size
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(46)
+                                spacing: dp(6)
+                                FormSpinner:
+                                    id: day_basis
+                                    text: "365天制"
+                                    values: ("365天制", "360天制")
+                                FormSpinner:
+                                    id: double_start
+                                    text: "届满次日起算"
+                                    values: ("届满次日起算", "届满当日起算")
+                            PrimaryButton:
+                                text: "保存计算口径"
+                                height: dp(46)
+                                on_release: app.save_settings()
+                        Card:
+                            FieldLabel:
+                                text: "界面主题色"
+                            FormSpinner:
+                                id: accent_spinner
+                                text: "藏青（默认）"
+                                values: app.accent_display
+                                on_text: app.on_accent_spinner(self.text)
+                            FieldHint:
+                                text: "切换后立即生效，并记住选择。"
+                        Card:
+                            FieldLabel:
+                                text: "数据与安全"
+                            GhostButton:
+                                text: "维护 LPR 参数表"
+                                on_release: app.open_lpr_manager()
+                            GhostButton:
+                                text: "修改存储口令"
+                                on_release: app.open_change_passphrase()
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(44)
+                                spacing: dp(6)
+                                GhostButton:
+                                    text: "创建加密备份"
+                                    on_release: app.open_create_backup()
+                                GhostButton:
+                                    text: "从备份恢复"
+                                    on_release: app.open_restore_backup()
+                            GhostButton:
+                                text: "查看操作日志"
+                                on_release: app.show_audit()
+                            GhostButton:
+                                text: "锁定并退出"
+                                on_release: app.lock()
                         Label:
                             id: settings_msg
                             text: ""
                             font_name: app.font_name
+                            font_size: dp(11.5)
+                            color: app.c_muted
                             size_hint_y: None
-                            height: dp(64)
+                            height: self.texture_size[1] + dp(4)
                             text_size: self.width, None
-                            color: 0.35,0.35,0.4,1
+                            halign: "left"
+        StatusLabel:
+            id: status
+        BoxLayout:
+            size_hint_y: None
+            height: dp(52)
+            spacing: dp(2)
+            canvas.before:
+                Color:
+                    rgba: app.c_card
+                RoundedRectangle:
+                    pos: self.pos
+                    size: self.size
+                    radius: [dp(14)]
+            NavButton:
+                id: nav_calc
+                text: "核算"
+                active: True
+                on_release: app.switch_work_tab("calc")
+            NavButton:
+                id: nav_rule
+                text: "规则"
+                on_release: app.switch_work_tab("rule")
+            NavButton:
+                id: nav_dist
+                text: "分配"
+                on_release: app.switch_work_tab("dist")
+            NavButton:
+                id: nav_export
+                text: "导出"
+                on_release: app.switch_work_tab("export")
+            NavButton:
+                id: nav_settings
+                text: "设置"
+                on_release: app.switch_work_tab("settings")
 """
+
+
+# ---------------------------------------------------------------------------
+# 界面组件：只负责外观，业务仍全部走 MobileController
+# ---------------------------------------------------------------------------
+
+
+class ScreenRoot(BoxLayout):
+    """页面根容器：统一背景与安全边距。"""
+
+
+class Card(BoxLayout):
+    """圆角白底分组卡片。"""
+
+
+class BrandCard(BoxLayout):
+    """登录页顶部品牌区（主色卡片）。"""
+
+
+class HeaderBar(BoxLayout):
+    """顶部标题栏（主色圆角条）。"""
+
+
+class HeaderLabel(Label):
+    """标题栏内的白色标题。"""
+
+
+class HintBar(BoxLayout):
+    """「下一步」提示条，文案由 Python 侧根据流程状态更新。"""
+
+    text = StringProperty("")
+
+
+class FieldLabel(Label):
+    """输入项名称。"""
+
+
+class FieldHint(Label):
+    """输入项下方的填写说明（新手引导的关键）。"""
+
+
+class Field(BoxLayout):
+    """名称 + 输入框 + 说明的纵向组合。"""
+
+
+class FormInput(TextInput):
+    """统一样式的单行输入框。"""
+
+
+class FormSpinner(Spinner):
+    """统一样式的下拉选择。"""
+
+
+class RoundedButton(Button):
+    """圆角扁平按钮基类：颜色来自主题，避免默认灰色方块。"""
+
+    fill_color = ListProperty(list(_PALETTE["accent_main"]))
+    down_color = ListProperty(list(_PALETTE["accent_soft"]))
+    text_color = ListProperty([1, 1, 1, 1])
+    radius_px = NumericProperty(dp(12))
+
+
+class PrimaryButton(RoundedButton):
+    """主操作按钮。"""
+
+
+class GhostButton(RoundedButton):
+    """次要操作按钮。"""
+
+
+class DangerButton(RoundedButton):
+    """删除类操作按钮。"""
+
+
+class NavButton(RoundedButton):
+    """工作台底部导航项。"""
+
+    active = BooleanProperty(False)
+
+
+class RowButton(RoundedButton):
+    """列表行（可点击）。"""
+
+
+class InfoRow(Label):
+    """列表行（只读展示）。"""
+
+
+class StatusLabel(Label):
+    """页面底部的一行状态提示。"""
 
 
 class LoginScreen(Screen):
@@ -936,6 +1345,11 @@ class ClaimEditScreen(Screen):
 
 class WorkScreen(Screen):
     pass
+
+
+def load_kv() -> None:
+    """加载 KV 模板（单独成函数，便于无图形环境做语法校验）。"""
+    Builder.load_string(KV)
 
 
 def _parse_date(text: str, field: str = "日期") -> date | None:
@@ -962,29 +1376,110 @@ def _parse_money(text: str, field: str = "金额") -> Decimal:
 
 
 class ExecFundApp(App):
-    font_name = "Roboto"
-    debtor_display = DEBTOR_DISPLAY
-    priority_display = PRIORITY_DISPLAY
+    font_name = StringProperty("Roboto")
+    debtor_display = ListProperty(DEBTOR_DISPLAY)
+    priority_display = ListProperty(PRIORITY_DISPLAY)
+    pay_kind_display = ListProperty([label for label, _code in guide_content.PAYMENT_KINDS])
+    accent_display = ListProperty([name for name, _m, _t in theme.ACCENTS.values()])
+    accent_key = StringProperty(theme.DEFAULT_ACCENT)
+
+    # 主题色（a_ = 主色系，c_ = 中性色），由 apply_theme() 动态刷新
+    a_main = ListProperty(list(_PALETTE["accent_main"]))
+    a_soft = ListProperty(list(_PALETTE["accent_soft"]))
+    a_tint = ListProperty(list(_PALETTE["accent_tint"]))
+    a_on = ListProperty(list(_PALETTE["accent_on"]))
+    c_bg = ListProperty(list(_PALETTE["screen_bg"]))
+    c_card = ListProperty(list(_PALETTE["card_bg"]))
+    c_soft = ListProperty(list(_PALETTE["surface_soft"]))
+    c_border = ListProperty(list(_PALETTE["border"]))
+    c_text = ListProperty(list(_PALETTE["text"]))
+    c_muted = ListProperty(list(_PALETTE["muted"]))
+    c_danger = ListProperty(list(_PALETTE["danger"]))
+    c_warn = ListProperty(list(_PALETTE["warn"]))
+    c_success = ListProperty(list(_PALETTE["success"]))
+    c_disabled = ListProperty(list(_PALETTE["disabled"]))
+
+    WORK_TABS = (
+        ("calc", "nav_calc"),
+        ("rule", "nav_rule"),
+        ("dist", "nav_dist"),
+        ("export", "nav_export"),
+        ("settings", "nav_settings"),
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.sm = None
         self.session = None
         self.controller: MobileController | None = None
         self.current_case = None
         self.claim_index: int | None = None
         self._last_export_paths: dict[str, Path] = {}
         self._last_export_uris: dict[str, object] = {}
+        self._work_tab = "calc"
 
     # ---------- 生命周期 ----------
     def build(self):
         self.font_name = register_cjk_font()
         self.title = "执行款核算与分配工具"
-        Builder.load_string(KV)
-        sm = ScreenManager()
+        self._setup_window()
+        load_kv()
+        sm = ScreenManager(transition=SlideTransition(duration=0.18))
         for cls in (LoginScreen, CaseListScreen, CaseEditScreen, ClaimEditScreen, WorkScreen):
             sm.add_widget(cls())
         self.sm = sm
+        self.apply_theme(theme.DEFAULT_ACCENT, persist=False)
+        self.update_step_hint()
         return sm
+
+    def _setup_window(self) -> None:
+        """手机端细节：键盘弹出时把输入框顶到可视区，避免输入被遮挡。"""
+        try:
+            from kivy.core.window import Window
+
+            if Window is not None:
+                Window.softinput_mode = "below_target"
+                Window.clearcolor = tuple(theme.rgba(theme.SCREEN_BG))
+        except Exception:
+            pass
+
+    def on_pause(self):
+        return True
+
+    def on_resume(self):
+        return True
+
+    # ---------- 主题 ----------
+    def apply_theme(self, key: str | None, *, persist: bool = True) -> None:
+        key = theme.normalize_accent(key)
+        pal = theme.palette(key)
+        self.a_main = list(pal["accent_main"])
+        self.a_soft = list(pal["accent_soft"])
+        self.a_tint = list(pal["accent_tint"])
+        self.a_on = list(pal["accent_on"])
+        self.c_bg = list(pal["screen_bg"])
+        self.c_card = list(pal["card_bg"])
+        self.c_soft = list(pal["surface_soft"])
+        self.c_border = list(pal["border"])
+        self.c_text = list(pal["text"])
+        self.c_muted = list(pal["muted"])
+        self.c_danger = list(pal["danger"])
+        self.c_warn = list(pal["warn"])
+        self.c_success = list(pal["success"])
+        self.c_disabled = list(pal["disabled"])
+        self.accent_key = key
+        if persist and self.controller:
+            self.controller.set_setting("ui_accent", key)
+
+    def on_accent_spinner(self, label: str) -> None:
+        for key, (name, _main, _tint) in theme.ACCENTS.items():
+            if name != (label or "").strip():
+                continue
+            if key == self.accent_key:
+                return
+            self.apply_theme(key)
+            self.toast(f"已切换主题：{name}")
+            return
 
     def db_path(self) -> Path:
         env = os.environ.get("EXECFUND_MOBILE_DB")
@@ -1003,6 +1498,7 @@ class ExecFundApp(App):
     def on_unlock(self, pw: str, pw2: str) -> None:
         screen = self.sm.get_screen("login")
         msg = screen.ids.msg
+        msg.text = ""
         if len(pw or "") < 6:
             msg.text = "口令至少 6 位"
             return
@@ -1020,30 +1516,171 @@ class ExecFundApp(App):
             msg.text = f"{type(exc).__name__}: {exc}"
             return
         self.controller = self.session.controller
-        msg.text = ""
+        # 恢复上次选择的主题（不改存储结构，仅读既有 settings 键）
+        self.apply_theme(self.controller.repo.get_setting("ui_accent", ""), persist=False)
         self.sync_settings_ui()
         self.refresh_cases()
+        self.switch_work_tab("calc")
         self.sm.current = "cases"
+        if not is_new and self.controller.repo.get_setting("onboard_seen") == "1":
+            self.toast("已解锁")
+            return
+        self.toast("解锁成功，先花 3 分钟看看怎么用")
+        self.open_guide(first_run=True)
+
+    def lock(self) -> None:
+        """锁定并回到登录页：手机借出或离席时避免数据被看到。"""
+        if self.session is not None:
+            try:
+                self.session.store.close()
+            except Exception:
+                pass
+        self.session = None
+        self.controller = None
+        self.current_case = None
+        self.claim_index = None
+        self._last_export_paths = {}
+        self._last_export_uris = {}
+        self.sm.current = "login"
+        self.sm.get_screen("login").ids.msg.text = "已锁定，重新输入口令解锁。"
+        self.sm.get_screen("login").ids.pw.text = ""
+        self.sm.get_screen("login").ids.pw2.text = ""
+
+    # ---------- 新手引导 ----------
+    def open_guide(self, first_run: bool = False) -> None:
+        pages = guide_content.guide_pages()
+        state = {"i": 0}
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        title = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(16),
+            bold=True,
+            color=self.a_main,
+            size_hint_y=None,
+            height=dp(26),
+            halign="left",
+            valign="middle",
+        )
+        title.bind(size=lambda w, v: setattr(w, "text_size", v))
+        sv = ScrollView(do_scroll_x=False)
+        body = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(13),
+            color=self.c_text,
+            size_hint_y=None,
+            halign="left",
+            valign="top",
+        )
+        body.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
+        body.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
+        sv.add_widget(body)
+        indicator = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(11),
+            color=self.c_muted,
+            size_hint_y=None,
+            height=dp(20),
+        )
+        prev_btn = GhostButton(text="上一步", height=dp(44))
+        close_btn = GhostButton(text="关闭", height=dp(44))
+        next_btn = PrimaryButton(text="下一步", height=dp(48))
+
+        box.add_widget(title)
+        box.add_widget(sv)
+        box.add_widget(indicator)
+        nav = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        nav.add_widget(prev_btn)
+        nav.add_widget(close_btn)
+        box.add_widget(nav)
+        box.add_widget(next_btn)
+
+        popup = Popup(
+            title="新手引导 · 3 分钟上手",
+            content=box,
+            size_hint=(0.95, 0.9),
+            title_size=dp(15),
+            separator_color=self.a_main,
+        )
+
+        def render() -> None:
+            i = state["i"]
+            page_title, page_body = pages[i]
+            title.text = page_title
+            body.text = page_body
+            indicator.text = f"第 {i + 1} / {len(pages)} 页　左右按钮翻页"
+            prev_btn.disabled = i == 0
+            prev_btn.opacity = 0.4 if i == 0 else 1
+            if i == len(pages) - 1:
+                next_btn.text = "填入示例数据，带我走一遍" if self.controller else "我知道了"
+            else:
+                next_btn.text = "下一步"
+
+        def go(delta: int) -> None:
+            state["i"] = min(max(state["i"] + delta, 0), len(pages) - 1)
+            render()
+
+        def on_next(*_args) -> None:
+            if state["i"] < len(pages) - 1:
+                go(1)
+                return
+            if self.controller:
+                self.fill_sample_data()
+            popup.dismiss()
+
+        prev_btn.bind(on_release=lambda *_: go(-1))
+        next_btn.bind(on_release=on_next)
+        close_btn.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=lambda *_: self._mark_onboard_seen())
+        render()
+        popup.open()
+
+    def _mark_onboard_seen(self) -> None:
+        if self.controller:
+            self.controller.set_setting("onboard_seen", "1")
+
+    def fill_sample_data(self) -> None:
+        """写入一条可直接核算的示例案件（普通案件记录，不改存储结构）。"""
+        if not self.controller:
+            return
+        case = guide_content.build_sample_case()
+        self.controller.repo.save_case(case)
+        self.refresh_cases()
+        self.sm.current = "cases"
+        self.toast("已填入示例案件（2 笔债权），进「工作台」可直接核算")
 
     # ---------- 案件列表 ----------
     def refresh_cases(self) -> None:
-        grid = self.sm.get_screen("cases").ids.case_list
+        screen = self.sm.get_screen("cases")
+        grid = screen.ids.case_list
         grid.clear_widgets()
         if not self.controller:
             return
         self.controller.refresh()
-        if not self.controller.cases:
-            grid.add_widget(Label(text="还没有案件，点右上角新增", font_name=self.font_name, size_hint_y=None, height=dp(48)))
+        cases = self.controller.cases
+        screen.ids.summary.text = (
+            f"共 {len(cases)} 个案件，已勾选 {len(self.controller.selected_case_ids)} 个参与本次核算"
+        )
+        if not cases:
+            grid.add_widget(
+                InfoRow(
+                    text="还没有案件。点下方「＋ 新增案件」开始录入；点右上角「引导」可填入示例数据先试一遍。"
+                )
+            )
             return
-        for case in self.controller.cases:
+        for case in cases:
             total = sum((c.principal for c in case.claims), Decimal("0"))
-            row = BoxLayout(size_hint_y=None, height=dp(64), spacing=dp(6))
-            cb = CheckBox(active=(case.id in self.controller.selected_case_ids), size_hint_x=None, width=dp(40))
+            row = BoxLayout(size_hint_y=None, height=dp(68), spacing=dp(4))
+            cb = CheckBox(
+                active=(case.id in self.controller.selected_case_ids),
+                size_hint_x=None,
+                width=dp(40),
+            )
             cb.bind(active=lambda _w, val, cid=case.id: self.controller.set_case_selected(cid, val))
-            btn = Button(
-                text=f"{case.case_no}\n{case.debtor or '（未填被执行人）'}　本金合计 {fmt(total)}",
-                font_name=self.font_name,
-                halign="left",
+            btn = RowButton(
+                text=f"{case.case_no}\n{case.debtor or '（未填被执行人）'} · 本金合计 {fmt(total)}"
             )
             btn.bind(on_release=lambda _b, cid=case.id: self.open_case(cid))
             row.add_widget(cb)
@@ -1061,14 +1698,18 @@ class ExecFundApp(App):
         if not self.controller:
             return
         target = self.current_case.debtor if self.current_case else ""
-        if not target and self.controller.cases:
+        if not target:
             for c in self.controller.cases:
                 if c.id in self.controller.selected_case_ids and (c.debtor or "").strip():
                     target = c.debtor
                     break
+        if not target and self.controller.cases:
+            target = self.controller.cases[0].debtor
         count = self.controller.select_cases_by_debtor(target)
         self.refresh_cases()
-        self.toast(f"已筛选同被执行人「{target}」共 {count} 个案件" if count else "请先打开或填写一个含被执行人的案件")
+        self.toast(
+            f"已筛选同被执行人「{target}」共 {count} 个案件" if count else "请先填写被执行人后再筛选"
+        )
 
     def new_case(self) -> None:
         if not self.controller:
@@ -1084,6 +1725,7 @@ class ExecFundApp(App):
         s = self.sm.get_screen("case_edit")
         s.ids.case_no.text = case.case_no
         s.ids.debtor.text = case.debtor
+        s.ids.court.text = case.court
         s.ids.debtor_type.text = DEBTOR_TYPE_LABELS.get(case.debtor_type, DEBTOR_DISPLAY[0])
         s.ids.judgment.text = case.judgment_no
         s.ids.effective.text = case.effective_date.isoformat() if case.effective_date else ""
@@ -1091,24 +1733,25 @@ class ExecFundApp(App):
         s.ids.expiry.text = case.expiry_date.isoformat() if case.expiry_date else ""
         s.ids.measure.text = case.measure_date.isoformat() if case.measure_date else ""
         s.ids.fee.text = str(case.execution_fee)
+        s.ids.case_msg.text = ""
         self.refresh_claims()
         self.sm.current = "case_edit"
 
     def refresh_claims(self) -> None:
-        grid = self.sm.get_screen("case_edit").ids.claim_list
+        s = self.sm.get_screen("case_edit")
+        grid = s.ids.claim_list
         grid.clear_widgets()
         if not self.current_case:
             return
-        if not self.current_case.claims:
-            grid.add_widget(Label(text="（暂无债权）", font_name=self.font_name, size_hint_y=None, height=dp(36)))
+        claims = self.current_case.claims
+        s.ids.claim_title.text = f"债权（{len(claims)} 条）· 点一条修改"
+        if not claims:
+            grid.add_widget(InfoRow(text="还没有债权。点下面「＋ 新增债权」录入本金、起算日、利率。"))
             return
-        for i, claim in enumerate(self.current_case.claims):
-            btn = Button(
-                text=f"{claim.creditor}　本金 {fmt(claim.principal)}　剩余按核算",
-                font_name=self.font_name,
-                size_hint_y=None,
-                height=dp(46),
-                halign="left",
+        for i, claim in enumerate(claims):
+            priority_label = PRIORITY_LABELS.get(claim.priority.type, "")
+            btn = RowButton(
+                text=f"{claim.creditor}\n本金 {fmt(claim.principal)} · 优先权：{priority_label}"
             )
             btn.bind(on_release=lambda _b, idx=i: self.edit_claim(idx))
             grid.add_widget(btn)
@@ -1121,6 +1764,7 @@ class ExecFundApp(App):
         try:
             case.case_no = s.ids.case_no.text.strip() or case.case_no
             case.debtor = s.ids.debtor.text.strip()
+            case.court = s.ids.court.text.strip()
             idx = DEBTOR_DISPLAY.index(s.ids.debtor_type.text) if s.ids.debtor_type.text in DEBTOR_DISPLAY else 0
             case.debtor_type = DEBTOR_VALUES[idx]
             case.judgment_no = s.ids.judgment.text.strip()
@@ -1130,11 +1774,13 @@ class ExecFundApp(App):
             case.measure_date = _parse_date(s.ids.measure.text, "执行措施日期")
             case.execution_fee = _parse_money(s.ids.fee.text, "执行费用")
         except ValueError as exc:
-            self.toast(str(exc))
+            s.ids.case_msg.text = str(exc)
             return
+        s.ids.case_msg.text = ""
         self.controller.save_case(case)
-        self.toast("案件已保存")
+        self.current_case = self.controller.case(case.id)
         self.refresh_cases()
+        self.toast("案件已保存")
 
     def delete_current_case(self) -> None:
         if not self.controller or not self.current_case:
@@ -1143,6 +1789,7 @@ class ExecFundApp(App):
         self.current_case = None
         self.refresh_cases()
         self.sm.current = "cases"
+        self.toast("案件已删除")
 
     # ---------- 债权 ----------
     def new_claim(self) -> None:
@@ -1167,11 +1814,21 @@ class ExecFundApp(App):
         s.ids.annual_rate.text = f"{float(seg.annual_rate) * 100:g}" if seg and seg.annual_rate is not None else ""
         s.ids.lpr_multiple.text = str(seg.lpr_multiple) if seg and seg.lpr_multiple is not None else ""
         s.ids.lpr_term.text = "5年期以上" if (seg and seg.lpr_term == "5y") else "1年期"
+        # 清偿方式按中文显示，用户不必记英文代码
         s.ids.payments.text = (
-            "\n".join(f"{p.date.isoformat()},{p.amount},{p.kind}" for p in claim.payments) if claim else ""
+            "\n".join(
+                f"{p.date.isoformat()},{p.amount},{guide_content.payment_kind_label(p.kind)}"
+                for p in claim.payments
+            )
+            if claim
+            else ""
         )
-        s.ids.priority_type.text = PRIORITY_LABELS.get(claim.priority.type, PRIORITY_DISPLAY[0]) if claim else PRIORITY_DISPLAY[0]
-        s.ids.secured.text = str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
+        s.ids.priority_type.text = (
+            PRIORITY_LABELS.get(claim.priority.type, PRIORITY_DISPLAY[0]) if claim else PRIORITY_DISPLAY[0]
+        )
+        s.ids.secured.text = (
+            str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
+        )
         self.sm.current = "claim_edit"
 
     def delete_current_claim(self) -> None:
@@ -1183,6 +1840,7 @@ class ExecFundApp(App):
         self.refresh_claims()
         self.refresh_cases()
         self.sm.current = "case_edit"
+        self.toast("债权已删除")
 
     def save_claim(self) -> None:
         s = self.sm.get_screen("claim_edit")
@@ -1217,14 +1875,14 @@ class ExecFundApp(App):
                 line = line.strip()
                 if not line:
                     continue
-                parts = [p.strip() for p in line.split(",")]
+                parts = [p.strip() for p in line.replace("，", ",").split(",")]
                 if len(parts) < 2:
                     raise ValueError("清偿记录格式应为：日期,金额,方式")
                 payments.append(
                     Payment(
                         date=_parse_date(parts[0], "清偿日期"),
                         amount=_parse_money(parts[1], "清偿金额"),
-                        kind=parts[2] if len(parts) > 2 else "voluntary",
+                        kind=guide_content.payment_kind_code(parts[2] if len(parts) > 2 else ""),
                     )
                 )
             ptype = PRIORITY_VALUES[PRIORITY_DISPLAY.index(s.ids.priority_type.text)]
@@ -1241,7 +1899,9 @@ class ExecFundApp(App):
                 payments=payments,
                 priority=Priority(
                     type=ptype,
-                    secured_amount=_parse_money(s.ids.secured.text, "优先受偿限额") if s.ids.secured.text.strip() else None,
+                    secured_amount=_parse_money(s.ids.secured.text, "优先受偿限额")
+                    if s.ids.secured.text.strip()
+                    else None,
                     subject=existing.priority.subject if existing else "",
                     registered=existing.priority.registered if existing else None,
                     rank=existing.priority.rank if existing else None,
@@ -1253,6 +1913,7 @@ class ExecFundApp(App):
         except ValueError as exc:
             s.ids.claim_msg.text = str(exc)
             return
+        s.ids.claim_msg.text = ""
         if self.claim_index is None:
             self.controller.add_claim(self.current_case, claim)
         else:
@@ -1260,10 +1921,17 @@ class ExecFundApp(App):
         self.refresh_claims()
         self.refresh_cases()
         self.sm.current = "case_edit"
+        self.toast("债权已保存")
 
     # ---------- 工作台 ----------
     def goto_work(self) -> None:
+        if not self.controller:
+            return
         self.sm.current = "work"
+        self.switch_work_tab(self._work_tab)
+        self.refresh_snapshots()
+        self.sync_settings_ui()
+        self.update_step_hint()
 
     def goto_cases(self) -> None:
         self.refresh_cases()
@@ -1271,6 +1939,45 @@ class ExecFundApp(App):
 
     def back_to_case(self) -> None:
         self.sm.current = "case_edit"
+
+    def switch_work_tab(self, name: str) -> None:
+        try:
+            work = self.sm.get_screen("work")
+            work.ids.work_sm.current = name
+            for key, btn_id in self.WORK_TABS:
+                work.ids[btn_id].active = key == name
+        except Exception:
+            return
+        self._work_tab = name
+        if name == "export":
+            self.refresh_snapshots()
+        elif name == "settings":
+            self.sync_settings_ui()
+        self.update_step_hint()
+
+    def update_step_hint(self) -> None:
+        """顶部「下一步」提示：让第一次用的人知道现在该点哪里。"""
+        if not self.sm:
+            return
+        try:
+            bar = self.sm.get_screen("work").ids.step_hint
+        except Exception:
+            return
+        if not self.controller or not self.controller.workflow:
+            bar.text = "第 1→2 步 · 回到「案件」录入债权，再来这里点【开始核算】"
+            return
+        wf = self.controller.workflow
+        pending = sum(int(r.get("pending") or 0) for r in self.controller.rule_rows())
+        if pending:
+            bar.text = f"第 3 步 · 去「规则」逐项确认（还剩 {pending} 项）"
+        elif not wf.distribution:
+            bar.text = "第 4 步 · 去「分配」填到位款项后点【开始分配】"
+        elif not self.controller.review_passed():
+            bar.text = "复核有错误项 · 请在「导出」页按提示处理后再导出"
+        elif not self._last_export_paths:
+            bar.text = "第 5 步 · 去「导出」生成方案 / 笔录 / Excel / PDF"
+        else:
+            bar.text = "已完成 · 可分享文书，或核对历史快照"
 
     def do_compute(self) -> None:
         s = self.sm.get_screen("work")
@@ -1288,22 +1995,23 @@ class ExecFundApp(App):
         grid.clear_widgets()
         if wf is None:
             s.ids.calc_msg.text = self.controller.last_error
+            self.update_step_hint()
             return
-        s.ids.calc_msg.text = f"截止 {cutoff}，共 {len(wf.results)} 条债权（点击行看逐段明细）"
+        s.ids.calc_msg.text = f"截止 {cutoff}，共 {len(wf.results)} 条债权（点一行看逐段计息明细）"
         for idx, row in enumerate(self.controller.result_rows()):
-            btn = Button(
-                text=f"{row.case_no} / {row.creditor}\n本金 {row.principal}　一般利息 {row.general_interest}\n"
-                f"加倍 {row.double_interest}　已清偿 {row.paid}　剩余 {row.outstanding}",
-                font_name=self.font_name,
-                size_hint_y=None,
-                height=dp(78),
-                halign="left",
-                valign="middle",
-                text_size=(dp(310), None),
+            btn = RowButton(
+                text=(
+                    f"{row.case_no} / {row.creditor}\n"
+                    f"本金 {row.principal}　一般利息 {row.general_interest}\n"
+                    f"加倍 {row.double_interest}　已清偿 {row.paid}\n"
+                    f"剩余 {row.outstanding}　{row.priority}"
+                )
             )
             btn.bind(on_release=lambda _b, i=idx: self.show_claim_detail(i))
             grid.add_widget(btn)
         self.refresh_rules()
+        self.update_step_hint()
+        self.toast(f"核算完成：{len(wf.results)} 条债权，去「规则」确认")
 
     def show_claim_detail(self, index: int) -> None:
         if not self.controller:
@@ -1311,74 +2019,88 @@ class ExecFundApp(App):
         detail = self.controller.claim_detail_text(index)
         if not detail:
             return
-        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
-        sv = ScrollView()
-        lbl = Label(
-            text=detail,
-            font_name=self.font_name,
-            text_size=(dp(300), None),
-            size_hint_y=None,
-            halign="left",
-            valign="top",
-        )
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(12)))
-        sv.add_widget(lbl)
-        box.add_widget(sv)
-        close = Button(text="关闭", font_name=self.font_name, size_hint_y=None, height=dp(44))
-        box.add_widget(close)
-        popup = Popup(title="逐段计息与清偿明细", content=box, size_hint=(0.94, 0.9))
-        close.bind(on_release=lambda *_: popup.dismiss())
-        popup.open()
+        self._text_popup("逐段计息与清偿明细", detail)
 
     def refresh_rules(self) -> None:
         grid = self.sm.get_screen("work").ids.rule_list
         grid.clear_widgets()
         if not self.controller:
             return
-        for row in self.controller.rule_rows():
-            btn = Button(
-                text=f"{row['id']} {row['title']}\n{row['status']}　待确认 {row['pending']}",
-                font_name=self.font_name,
-                size_hint_y=None,
-                height=dp(60),
-                halign="left",
+        rows = self.controller.rule_rows()
+        if not rows:
+            grid.add_widget(InfoRow(text="先完成「核算」，这里才会列出适用的规则与人工确认项。"))
+            return
+        for row in rows:
+            btn = RowButton(
+                text=f"{row['id']} {row['title']}\n{row['status']} · 待确认 {row['pending']} 项"
             )
             btn.bind(on_release=lambda _b, rid=row["id"]: self.open_rule(rid))
             grid.add_widget(btn)
 
     def open_rule(self, rule_id: str) -> None:
+        if not self.controller:
+            return
         rows = [r for r in self.controller.rule_rows() if r["id"] == rule_id]
         if not rows:
             return
         row = rows[0]
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        sv = ScrollView(do_scroll_x=False)
+        grid = GridLayout(cols=1, spacing=dp(6), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter("height"))
         info = Label(
-            text=f"{row['summary']}\n\n{row['basis']}\n\n{row['notes']}\n\n本工具不作出法律结论，请逐项确认。",
+            text=(
+                f"{row['summary']}\n\n依据：{row['basis']}\n\n{row['notes']}\n\n"
+                "本工具不作出法律结论，请逐项确认后再继续。"
+            ),
             font_name=self.font_name,
-            text_size=(dp(300), None),
+            font_size=dp(12),
+            color=self.c_text,
             size_hint_y=None,
-            height=dp(320),
             halign="left",
+            valign="top",
         )
-        box.add_widget(info)
-        for item in row["confirmations"]:
-            line = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(6))
-            cb = CheckBox(active=item in row["confirmed"], size_hint_x=None, width=dp(40))
-            label = Label(text=item, font_name=self.font_name, text_size=(dp(250), None), halign="left")
+        info.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        info.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
+        grid.add_widget(info)
+        confirmations = row["confirmations"]
+        if not confirmations:
+            grid.add_widget(InfoRow(text="本条规则无需人工确认项。"))
+        for item in confirmations:
+            line = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(4))
+            cb = CheckBox(active=item in row["confirmed"], size_hint_x=None, width=dp(38))
+            lbl = Label(
+                text=item,
+                font_name=self.font_name,
+                font_size=dp(12),
+                color=self.c_text,
+                halign="left",
+                valign="middle",
+            )
+            lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
             cb.bind(active=lambda _w, value, it=item: self.controller.confirm(rule_id, it, value))
+            cb.bind(active=lambda *_a: self.update_step_hint())
             line.add_widget(cb)
-            line.add_widget(label)
-            box.add_widget(line)
-        close = Button(text="关闭", font_name=self.font_name, size_hint_y=None, height=dp(46))
+            line.add_widget(lbl)
+            grid.add_widget(line)
+        sv.add_widget(grid)
+        box.add_widget(sv)
+        close = PrimaryButton(text="完成，返回列表", height=dp(46))
         box.add_widget(close)
-        popup = Popup(title=f"{row['id']} {row['title']}", content=box, size_hint=(0.94, 0.9))
-        close.bind(on_release=lambda *_: (popup.dismiss(), self.refresh_rules()))
+        popup = Popup(
+            title=f"{row['id']} {row['title']}",
+            content=box,
+            size_hint=(0.95, 0.9),
+            title_size=dp(14),
+            separator_color=self.a_main,
+        )
+        close.bind(on_release=lambda *_: (popup.dismiss(), self.refresh_rules(), self.update_step_hint()))
         popup.open()
 
     def do_distribute(self) -> None:
         s = self.sm.get_screen("work")
         if not self.controller or not self.controller.workflow:
-            s.ids.dist_msg.text = "请先执行核算"
+            s.ids.dist_msg.text = "请先在「核算」页执行核算"
             return
         mode = "sequential" if "顺序" in s.ids.mode.text else "proportional"
         basis = "principal" if "本金" in s.ids.dist_basis.text else "total"
@@ -1400,26 +2122,27 @@ class ExecFundApp(App):
         grid.clear_widgets()
         if dist is None:
             s.ids.dist_msg.text = self.controller.last_error
+            self.update_step_hint()
             return
         passed = self.controller.review_passed()
         s.ids.dist_msg.text = (
             f"可分配 {fmt(dist.distributable)}，基数 {fmt(dist.basis_total)}，"
-            f"清偿率 {dist.settle_ratio_percent or '—'}；已分 {fmt(dist.allocated_total)}，"
-            f"未分配 {fmt(dist.unallocated)}；复核{'通过' if passed else '存在错误'}"
+            f"清偿率 {dist.settle_ratio_percent or '—'}\n已分 {fmt(dist.allocated_total)}，"
+            f"未分配 {fmt(dist.unallocated)}；复核{'通过' if passed else '存在错误项'}"
         )
         for row in self.controller.distribution_rows():
             grid.add_widget(
-                Label(
-                    text=f"{row.case_no} / {row.creditor}　顺位 {row.rank}\n"
-                    f"优先 {row.priority_amount}　普通 {row.ordinary_amount}　本次 {row.total}　余 {row.remaining_after}",
-                    font_name=self.font_name,
-                    size_hint_y=None,
-                    height=dp(64),
-                    halign="left",
-                    text_size=(dp(330), None),
+                InfoRow(
+                    text=(
+                        f"{row.case_no} / {row.creditor}\n"
+                        f"优先 {row.priority_amount}　普通 {row.ordinary_amount}\n"
+                        f"本次 {row.total}　余 {row.remaining_after}"
+                    )
                 )
             )
         self.refresh_review_inline()
+        self.update_step_hint()
+        self.toast("分配完成，去「导出」生成文书")
 
     def refresh_review_inline(self) -> None:
         s = self.sm.get_screen("work")
@@ -1430,31 +2153,33 @@ class ExecFundApp(App):
             extra = "；".join(f"[{lv}] {t}" for lv, t, _ in problems[:3])
             s.ids.export_msg.text = "复核提示：" + extra
         else:
-            s.ids.export_msg.text = "复核无异常"
+            s.ids.export_msg.text = "复核无异常，可以生成文书。"
 
     def save_snapshot(self) -> None:
         s = self.sm.get_screen("work")
         if not self.controller or not self.controller.workflow:
-            s.ids.export_msg.text = "请先核算"
+            s.ids.export_msg.text = "请先执行核算"
             return
         sid = self.controller.repo.save_snapshot(self.controller.workflow.snapshot)
         s.ids.export_msg.text = f"快照已保存：{sid}"
         self.refresh_snapshots()
+        self.toast("快照已保存")
 
     def refresh_snapshots(self) -> None:
         grid = self.sm.get_screen("work").ids.snapshot_list
         grid.clear_widgets()
         if not self.controller:
             return
-        for snap in self.controller.repo.list_snapshots()[:20]:
-            btn = Button(
-                text=f"{snap['id']}　截止 {snap['cutoff']}\n剩余合计 {fmt(snap['total_outstanding'])}　"
-                f"指纹 {snap['sha256'][:12]}（点击校验）",
-                font_name=self.font_name,
-                size_hint_y=None,
-                height=dp(58),
-                halign="left",
-                text_size=(dp(310), None),
+        snaps = self.controller.repo.list_snapshots()[:20]
+        if not snaps:
+            grid.add_widget(InfoRow(text="还没有快照。核算后点「保存核算快照」即可留档校验。"))
+            return
+        for snap in snaps:
+            btn = RowButton(
+                text=(
+                    f"{snap['id']}　截止 {snap['cutoff']}\n"
+                    f"剩余合计 {fmt(snap['total_outstanding'])}　指纹 {snap['sha256'][:12]}\n点一下校验是否被篡改"
+                )
             )
             btn.bind(on_release=lambda _b, sid=snap["id"]: self.verify_snapshot_popup(sid))
             grid.add_widget(btn)
@@ -1468,6 +2193,7 @@ class ExecFundApp(App):
             if ok
             else f"快照 {snapshot_id} 校验失败：内容与指纹不一致！"
         )
+        self.toast("校验通过" if ok else "校验失败")
 
     def do_export(self) -> None:
         s = self.sm.get_screen("work")
@@ -1476,7 +2202,8 @@ class ExecFundApp(App):
             return
         out = self.export_dir()
         try:
-            paths = self.controller.export(out, debtor=self.current_case.debtor if self.current_case else "")
+            # 被执行人由本次参与核算的案件推导，避免用到别的案件的被执行人
+            paths = self.controller.export(out)
         except Exception as exc:
             s.ids.export_msg.text = str(exc)
             return
@@ -1484,13 +2211,15 @@ class ExecFundApp(App):
         self._last_export_uris = self._publish_to_android_downloads(paths)
         lines = ["已生成（同一快照）："]
         for key, p in paths.items():
-            lines.append(f"{key.upper()}  {p.name}")
+            lines.append(f"{key.upper()}　{p.name}")
         if self._last_export_uris:
-            lines.append("已同步保存至手机「下载/ExecFund」目录")
+            lines.append("已同步保存到手机「下载 / ExecFund」目录，可直接用 WPS 打开。")
         else:
             lines.append(f"目录：{out}")
         s.ids.export_msg.text = "\n".join(lines)
         self.refresh_snapshots()
+        self.update_step_hint()
+        self.toast("文书已生成")
 
     def _publish_to_android_downloads(self, paths: dict[str, Path]) -> dict[str, object]:
         """在 Android 10+ (API 29+) 通过 MediaStore.Downloads 写入公共下载目录，无需存储权限。"""
@@ -1567,6 +2296,7 @@ class ExecFundApp(App):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    # ---------- 设置 ----------
     def sync_settings_ui(self) -> None:
         if not self.controller:
             return
@@ -1575,6 +2305,7 @@ class ExecFundApp(App):
         s.ids.lpr_verified.active = cfg.get("lpr_verified") == "1"
         s.ids.day_basis.text = "360天制" if cfg.get("day_basis") == "360" else "365天制"
         s.ids.double_start.text = "届满当日起算" if cfg.get("double_start_rule") == "expiry_date" else "届满次日起算"
+        s.ids.accent_spinner.text = theme.accent_label(cfg.get("ui_accent"))
 
     def save_settings(self) -> None:
         s = self.sm.get_screen("work")
@@ -1586,55 +2317,74 @@ class ExecFundApp(App):
             "double_start_rule", "expiry_date" if "当日" in s.ids.double_start.text else "next_day"
         )
         s.ids.settings_msg.text = "计算口径与核对状态已保存，下次核算生效。"
+        self.toast("设置已保存")
 
     def open_lpr_manager(self) -> None:
         if not self.controller:
             return
         box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
-        sv = ScrollView()
+        sv = ScrollView(do_scroll_x=False)
         grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
         grid.bind(minimum_height=grid.setter("height"))
         sv.add_widget(grid)
 
-        def _reload():
+        def _reload() -> None:
             grid.clear_widgets()
-            for entry in reversed(self.controller.lpr_entries()):
-                row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(4))
+            entries = list(reversed(self.controller.lpr_entries()))
+            if not entries:
+                grid.add_widget(InfoRow(text="LPR 表为空，请至少录入一条（如 2026-01-20 / 2.95）。"))
+            for entry in entries:
+                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
                 five = f" / 5Y:{float(entry.five_year) * 100:.2f}%" if entry.five_year else ""
-                row.add_widget(
-                    Label(
-                        text=f"{entry.effective_date}  1Y:{float(entry.one_year) * 100:.2f}%{five}",
-                        font_name=self.font_name,
-                        halign="left",
+                lbl = Label(
+                    text=f"{entry.effective_date}　1Y:{float(entry.one_year) * 100:.2f}%{five}",
+                    font_name=self.font_name,
+                    font_size=dp(12),
+                    color=self.c_text,
+                    halign="left",
+                    valign="middle",
+                )
+                lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
+                del_btn = GhostButton(text="删", size_hint_x=None, width=dp(52), height=dp(36))
+                del_btn.bind(
+                    on_release=lambda _b, d=entry.effective_date: (
+                        self.controller.delete_lpr_entry(d),
+                        _reload(),
                     )
                 )
-                del_btn = Button(text="删", font_name=self.font_name, size_hint_x=None, width=dp(48))
-                del_btn.bind(on_release=lambda _b, d=entry.effective_date: (self.controller.delete_lpr_entry(d), _reload()))
+                row.add_widget(lbl)
                 row.add_widget(del_btn)
                 grid.add_widget(row)
 
         _reload()
         box.add_widget(sv)
 
-        ed_date = TextInput(hint_text="生效日 YYYY-MM-DD", multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(40))
-        add_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
-        ed_1y = TextInput(hint_text="1年期%", multiline=False, font_name=self.font_name)
-        ed_5y = TextInput(hint_text="5年期%(可空)", multiline=False, font_name=self.font_name)
+        ed_date = FormInput(hint_text="生效日 YYYY-MM-DD")
+        add_row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
+        ed_1y = FormInput(hint_text="1年期%", input_filter="float")
+        ed_5y = FormInput(hint_text="5年期%(可空)", input_filter="float")
         add_row.add_widget(ed_1y)
         add_row.add_widget(ed_5y)
-        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(26), color=(0.85, 0.2, 0.2, 1))
+        msg_lbl = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(12),
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(26),
+        )
         box.add_widget(ed_date)
         box.add_widget(add_row)
         box.add_widget(msg_lbl)
 
         btn_row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_add = Button(text="新增/更新", font_name=self.font_name)
-        b_close = Button(text="关闭", font_name=self.font_name)
+        b_add = PrimaryButton(text="新增/更新", height=dp(44))
+        b_close = GhostButton(text="关闭", height=dp(44))
         btn_row.add_widget(b_add)
         btn_row.add_widget(b_close)
         box.add_widget(btn_row)
 
-        def _on_add(*_):
+        def _on_add(*_args) -> None:
             try:
                 d = _parse_date(ed_date.text, "生效日")
                 if d is None:
@@ -1643,12 +2393,12 @@ class ExecFundApp(App):
                 ed_date.text = ""
                 ed_1y.text = ""
                 ed_5y.text = ""
-                msg_lbl.text = ""
+                msg_lbl.text = "已保存"
                 _reload()
             except Exception as exc:
                 msg_lbl.text = str(exc)
 
-        popup = Popup(title="LPR 参数维护（单位：%）", content=box, size_hint=(0.94, 0.9))
+        popup = Popup(title="LPR 参数维护（单位：%）", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
         b_add.bind(on_release=_on_add)
         b_close.bind(on_release=lambda *_: popup.dismiss())
         popup.open()
@@ -1657,19 +2407,30 @@ class ExecFundApp(App):
         if not self.controller:
             return
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        old_pw = TextInput(hint_text="原口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
-        new_pw1 = TextInput(hint_text="新口令（至少 6 位）", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
-        new_pw2 = TextInput(hint_text="确认新口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
-        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(30), color=(0.85, 0.2, 0.2, 1))
-        box.add_widget(old_pw); box.add_widget(new_pw1); box.add_widget(new_pw2); box.add_widget(msg_lbl)
+        old_pw = FormInput(hint_text="原口令", password=True)
+        new_pw1 = FormInput(hint_text="新口令（至少 6 位）", password=True)
+        new_pw2 = FormInput(hint_text="确认新口令", password=True)
+        msg_lbl = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(12),
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(30),
+        )
+        box.add_widget(old_pw)
+        box.add_widget(new_pw1)
+        box.add_widget(new_pw2)
+        box.add_widget(msg_lbl)
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_ok = Button(text="确认修改", font_name=self.font_name)
-        b_cancel = Button(text="取消", font_name=self.font_name)
-        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        b_ok = PrimaryButton(text="确认修改", height=dp(44))
+        b_cancel = GhostButton(text="取消", height=dp(44))
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title="修改存储口令", content=box, size_hint=(0.9, 0.65))
+        popup = Popup(title="修改存储口令", content=box, size_hint=(0.95, 0.62), title_size=dp(15))
 
-        def _submit(*_):
+        def _submit(*_args) -> None:
             if new_pw1.text != new_pw2.text:
                 msg_lbl.text = "两次输入的新口令不一致"
                 return
@@ -1694,17 +2455,27 @@ class ExecFundApp(App):
         if not self.controller:
             return
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        pw = TextInput(hint_text="设置备份口令（至少 6 位）", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
-        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(36), text_size=(dp(280), None))
-        box.add_widget(pw); box.add_widget(msg_lbl)
+        pw = FormInput(hint_text="设置备份口令（至少 6 位）", password=True)
+        msg_lbl = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(12),
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(36),
+        )
+        msg_lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
+        box.add_widget(pw)
+        box.add_widget(msg_lbl)
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_ok = Button(text="生成备份", font_name=self.font_name)
-        b_cancel = Button(text="取消", font_name=self.font_name)
-        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        b_ok = PrimaryButton(text="生成备份", height=dp(44))
+        b_cancel = GhostButton(text="取消", height=dp(44))
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title="创建加密备份", content=box, size_hint=(0.9, 0.5))
+        popup = Popup(title="创建加密备份", content=box, size_hint=(0.95, 0.48), title_size=dp(15))
 
-        def _submit(*_):
+        def _submit(*_args) -> None:
             try:
                 dest = self._backup_dir() / f"execfund-{date.today().strftime('%Y%m%d')}.mbak"
                 out = self.controller.create_backup(dest, pw.text)
@@ -1726,18 +2497,29 @@ class ExecFundApp(App):
             self.sm.get_screen("work").ids.settings_msg.text = f"未找到备份文件（目录：{self._backup_dir()}）"
             return
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        sp = Spinner(text=files[0].name, values=[f.name for f in files], font_name=self.font_name, size_hint_y=None, height=dp(44))
-        pw = TextInput(hint_text="输入备份口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
-        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(36), text_size=(dp(280), None))
-        box.add_widget(sp); box.add_widget(pw); box.add_widget(msg_lbl)
+        sp = FormSpinner(text=files[0].name, values=[f.name for f in files])
+        pw = FormInput(hint_text="输入备份口令", password=True)
+        msg_lbl = Label(
+            text="恢复会覆盖当前数据（原库自动留 .before-restore 副本）。",
+            font_name=self.font_name,
+            font_size=dp(11),
+            color=self.c_warn,
+            size_hint_y=None,
+            height=dp(34),
+        )
+        msg_lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
+        box.add_widget(sp)
+        box.add_widget(pw)
+        box.add_widget(msg_lbl)
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_ok = Button(text="确认恢复", font_name=self.font_name)
-        b_cancel = Button(text="取消", font_name=self.font_name)
-        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        b_ok = PrimaryButton(text="确认恢复", height=dp(44))
+        b_cancel = GhostButton(text="取消", height=dp(44))
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title="从加密备份恢复", content=box, size_hint=(0.9, 0.55))
+        popup = Popup(title="从加密备份恢复", content=box, size_hint=(0.95, 0.55), title_size=dp(15))
 
-        def _submit(*_):
+        def _submit(*_args) -> None:
             try:
                 self.controller.restore_backup(self._backup_dir() / sp.text, pw.text)
             except Exception as exc:
@@ -1756,27 +2538,52 @@ class ExecFundApp(App):
         if not self.controller:
             return
         rows = self.controller.audit(100)
-        text = "\n".join(f"{r['ts']} {r['action']} {r['target']}" for r in rows) or "（暂无日志）"
-        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
-        sv = ScrollView()
-        lbl = Label(text=text, font_name=self.font_name, text_size=(dp(300), None), size_hint_y=None, halign="left", valign="top")
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(12)))
+        text = "\n".join(f"{r['ts']}　{r['action']}　{r['target']}" for r in rows) or "（暂无日志）"
+        self._text_popup("操作日志", text)
+
+    # ---------- 工具 ----------
+    def _text_popup(self, title: str, text: str) -> None:
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        sv = ScrollView(do_scroll_x=False)
+        lbl = Label(
+            text=text,
+            font_name=self.font_name,
+            font_size=dp(12.5),
+            color=self.c_text,
+            size_hint_y=None,
+            halign="left",
+            valign="top",
+        )
+        lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
+        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
         sv.add_widget(lbl)
         box.add_widget(sv)
-        close = Button(text="关闭", font_name=self.font_name, size_hint_y=None, height=dp(46))
+        close = GhostButton(text="关闭", height=dp(44))
         box.add_widget(close)
-        popup = Popup(title="操作日志", content=box, size_hint=(0.94, 0.9))
+        popup = Popup(title=title, content=box, size_hint=(0.95, 0.9), title_size=dp(15))
         close.bind(on_release=lambda *_: popup.dismiss())
         popup.open()
 
-    # ---------- 工具 ----------
     def toast(self, text: str) -> None:
-        """在当前位置显示一行状态文字（不用弹窗，避免遮挡内容）。"""
+        """在页面底部显示一行状态文字，几秒后自动消失。"""
+        if not text or not self.sm:
+            return
         screen = self.sm.current_screen
-        for attr in ("case_msg", "claim_msg", "list_msg", "calc_msg", "dist_msg", "export_msg", "settings_msg"):
-            if attr in screen.ids:
-                screen.ids[attr].text = text
-                return
+        if "status" in screen.ids:
+            screen.ids["status"].text = text
+            Clock.unschedule(self._clear_status)
+            Clock.schedule_once(self._clear_status, 3.0)
+
+    def _clear_status(self, *_args) -> None:
+        if not self.sm:
+            return
+        for name in ("cases", "case_edit", "claim_edit", "work", "login"):
+            try:
+                screen = self.sm.get_screen(name)
+            except Exception:
+                continue
+            if "status" in screen.ids:
+                screen.ids["status"].text = ""
 
 
 def main() -> None:

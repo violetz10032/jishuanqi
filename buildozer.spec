@@ -10,7 +10,7 @@ source.include_patterns = app/rules/*.json
 source.exclude_dirs = tests,docs,tools,packaging,build,dist,.venv,.git,__pycache__
 source.exclude_patterns = *.pyc,*.spec
 
-version = 1.1.0
+version = 1.2.0
 
 # 说明：
 # - 不打包 python-docx（其依赖 lxml 需交叉编译，失败率高），

@@ -1,0 +1,162 @@
+"""手机端新手引导内容与示例数据（纯 Python，不依赖 Kivy）。
+
+为什么单独成模块：
+1. 引导文案与示例数据可以脱离图形界面测试，避免"引导打不开/示例数据算不出来"；
+2. 与桌面端 app/ui/guide.py 保持同一套说明口径，但手机屏幕窄，文案按短句重排；
+3. 示例数据以普通案件形式写入既有 cases 记录，不改动存储结构，可随时编辑或删除。
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from ..core.models import (
+    DEBTOR_NATURAL,
+    PAY_AUCTION,
+    PAY_SEIZURE,
+    PAY_VOLUNTARY,
+    Case,
+    Claim,
+    Payment,
+    Priority,
+    RateSegment,
+    new_entity_id,
+)
+
+# 清偿方式：中文标签 <-> 模型值（手机端录入用中文，模型仍存英文代码）
+PAYMENT_KINDS: list[tuple[str, str]] = [
+    ("主动履行", PAY_VOLUNTARY),
+    ("扣划", PAY_SEIZURE),
+    ("拍卖变卖", PAY_AUCTION),
+]
+PAYMENT_KIND_TO_CODE = {label: code for label, code in PAYMENT_KINDS}
+PAYMENT_CODE_TO_LABEL = {code: label for label, code in PAYMENT_KINDS}
+
+
+def payment_kind_code(text: str) -> str:
+    """把用户输入的方式转成模型代码：支持中文标签、英文代码，空值按主动履行。"""
+    raw = (text or "").strip()
+    if not raw:
+        return PAY_VOLUNTARY
+    if raw in PAYMENT_KIND_TO_CODE:
+        return PAYMENT_KIND_TO_CODE[raw]
+    lowered = raw.lower()
+    for _label, code in PAYMENT_KINDS:
+        if lowered == code:
+            return code
+    return PAY_VOLUNTARY
+
+
+def payment_kind_label(code: str) -> str:
+    return PAYMENT_CODE_TO_LABEL.get((code or "").strip(), "主动履行")
+
+
+# 引导分页：(标题, 正文)
+GUIDE_PAGES: list[tuple[str, str]] = [
+    (
+        "这个工具能帮你做什么",
+        "执行款核算与分配辅助工具，三件事：\n\n"
+        "① 算清楚：本金、一般利息、加倍部分利息、已清偿、剩余债权。\n"
+        "② 分得清：按规则把到位的执行款分给各债权人。\n"
+        "③ 出得来：一键生成分配方案（Word）、明细（Excel）、PDF 与评议笔录。\n\n"
+        "全程离线，数据只存在本机加密数据库，退出后重新打开需要口令。",
+    ),
+    (
+        "它不做什么",
+        "本工具不作出法律结论，也不代替承办人判断。\n\n"
+        "规则引擎只提示「是否可能适用」并列出依据，每一条都要你在「规则」里人工勾选确认；"
+        "复核有错误项时不允许导出正式文书。\n\n"
+        "换句话说：算数和排版交给它，定性和把关仍然是你。",
+    ),
+    (
+        "第一次使用，按这五步走",
+        "① 案件：点「＋ 新增案件」，填案号、被执行人、主体类型。\n"
+        "② 债权：进入案件后点「＋ 新增债权」，填本金、起算日、利率。\n"
+        "③ 核算：工作台「核算」页确认截止日，点「开始核算」。\n"
+        "④ 分配：先在「规则」里逐项确认，再在「分配」页填到位款项。\n"
+        "⑤ 导出：「导出」页生成方案/笔录/Excel/PDF，可直接分享。\n\n"
+        "每一步顶部都有「下一步」提示，跟着点即可。",
+    ),
+    (
+        "每个空该怎么填",
+        "案号：照判决/立案信息抄全，会出现在文书里。\n"
+        "被执行人：姓名或单位全称；同一人的多个案件可分别录入后一起勾选核算。\n"
+        "主体类型：自然人 / 其他组织 / 企业法人，影响分配规则，别选错。\n"
+        "生效日 + 履行天数：判决写「生效之日起十日内履行」就填 10 天，届满日自动推算。\n"
+        "债权金额：判决本金、诉讼费等费用、固定利息分开填，不要合并。\n"
+        "计息起算日：一般填生效日或届满次日；止算日不填表示算到核算截止日。\n"
+        "利率：年利率（%）与 LPR 倍数只填一个，例如 6 或 1.5。\n"
+        "清偿记录：一行一笔，格式「日期,金额,方式」，例如 2024-08-01,20000,扣划。\n"
+        "优先权：只有抵押、工程款、消费者购房等情形才选，其余保持「无优先权」。",
+    ),
+]
+
+# 字段速查表：(位置, 输入项, 怎么填, 示例)
+FIELD_ROWS: list[tuple[str, str, str, str]] = [
+    ("案件", "执行案号", "必填，照判决/立案信息抄全", "（2025）京0105执1234号"),
+    ("案件", "被执行人", "姓名或单位全称", "张三"),
+    ("案件", "执行法院", "文书抬头用，填法院全称", "北京市朝阳区人民法院"),
+    ("案件", "主体类型", "决定分配规则：自然人多为顺序受偿", "自然人"),
+    ("案件", "生效日/履行天数", "判决写「十日内履行」就填 10", "2024-05-01 / 10"),
+    ("案件", "届满日", "判决写明具体日期的直接填，优先于推算", "2024-05-11"),
+    ("案件", "执行措施日期", "查封、扣押、冻结日期，按顺序受偿时用", "2024-06-01"),
+    ("案件", "执行费用", "评估、拍卖、保管等实际支出", "500"),
+    ("债权", "债权人", "申请执行人名称", "某银行北京分行"),
+    ("债权", "本金/费用/固定利息", "分开填，不要合计", "100000 / 2300 / 0"),
+    ("债权", "计息起算日", "一般填生效日或届满次日", "2024-05-12"),
+    ("债权", "年利率或 LPR 倍数", "两者只填一个", "6 或 1.5"),
+    ("债权", "清偿记录", "一行一笔：日期,金额,方式", "2024-08-01,20000,扣划"),
+    ("债权", "优先权", "只有抵押等情形才选", "抵押权 / 限额 80000"),
+    ("核算", "核算截止日", "一般填执行款到账日或评议日", "2025-03-31"),
+    ("分配", "到位款项", "本次可供分配的执行款总额", "60000"),
+    ("导出", "输出位置", "自动存到手机「下载/ExecFund」", "—"),
+]
+
+
+def guide_pages() -> list[tuple[str, str]]:
+    """引导分页内容：静态说明 + 由字段速查表拼出的「每个空怎么填」页。"""
+    rows = ["每个空怎么填（速查，随时可以回来翻）：", ""]
+    for where, field, how, sample in FIELD_ROWS:
+        rows.append(f"〔{where}〕{field}\n　　{how}　例：{sample}")
+    return list(GUIDE_PAGES) + [("每个空怎么填（速查）", "\n".join(rows))]
+
+
+def build_sample_case() -> Case:
+    """构造一条可直接核算的示例案件（用固定年利率，不依赖 LPR 参数）。"""
+    claim1 = Claim(
+        id=new_entity_id("CL"),
+        creditor="示例银行北京分行",
+        principal=Decimal("100000"),
+        court_costs=Decimal("2300"),
+        interest_start=date(2024, 5, 12),
+        rate_segments=[RateSegment(start=date(2024, 5, 12), annual_rate=Decimal("0.06"), label="判决利率")],
+        payments=[Payment(date=date(2024, 8, 1), amount=Decimal("20000"), kind=PAY_SEIZURE, note="示例：扣划")],
+        priority=Priority(),
+        note="示例数据：可编辑或删除",
+    )
+    claim2 = Claim(
+        id=new_entity_id("CL"),
+        creditor="示例李某",
+        principal=Decimal("50000"),
+        court_costs=Decimal("0"),
+        interest_start=date(2024, 5, 12),
+        rate_segments=[RateSegment(start=date(2024, 5, 12), annual_rate=Decimal("0.0435"), label="判决利率")],
+        priority=Priority(),
+        note="示例数据：可编辑或删除",
+    )
+    return Case(
+        id=new_entity_id("CASE"),
+        case_no="（2025）示例执字第001号",
+        debtor="示例被执行人张三",
+        debtor_type=DEBTOR_NATURAL,
+        court="示例市示例区人民法院",
+        judgment_no="（2024）示例民初字第888号",
+        effective_date=date(2024, 5, 1),
+        perform_days=10,
+        expiry_date=date(2024, 5, 11),
+        measure_date=date(2024, 6, 1),
+        execution_fee=Decimal("500"),
+        claims=[claim1, claim2],
+        note="由「新手引导」生成的示例案件，可随时删除。",
+    )

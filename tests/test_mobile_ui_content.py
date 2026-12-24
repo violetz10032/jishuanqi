@@ -1,0 +1,217 @@
+"""手机端界面文案、主题与 KV 模板的静态检查。
+
+这套测试不依赖 Kivy / PySide6，因此在 CI 里也能跑：
+1. 主题色与桌面端保持同一套键，颜色换算正确；
+2. 新手引导内容齐全（第一页讲清产品做什么、五步流程、逐项填写说明）；
+3. 示例数据能被控制器直接核算、分配并导出；
+4. app.py 里引用的每个 id / app 属性 / 控件类都真实存在（防止改 KV 后运行时报错）；
+5. KV 中没有超窄屏放不下的固定宽度（避免小屏元素被裁掉点不到）。
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from app.mobile import guide, theme
+from app.mobile.controller import open_session
+
+APP_PATH = Path(__file__).resolve().parents[1] / "app" / "mobile" / "app.py"
+
+
+def _source() -> str:
+    return APP_PATH.read_text(encoding="utf-8")
+
+
+def _kv_text() -> str:
+    text = _source()
+    start = text.index('KV = """') + len('KV = """')
+    end = text.index('"""', start)
+    return text[start:end]
+
+
+def _python_part() -> str:
+    text = _source()
+    end = text.index('KV = """')
+    tail_start = text.index('"""', end + len('KV = """')) + 3
+    return text[:end] + text[tail_start:]
+
+
+# ---------------------------------------------------------------- 主题
+
+
+def test_theme_keys_match_desktop():
+    assert set(theme.ACCENTS) == {"indigo", "teal", "crimson", "violet", "slate"}
+    assert theme.normalize_accent("") == theme.DEFAULT_ACCENT
+    assert theme.normalize_accent("Teal") == "teal"
+    assert theme.normalize_accent("不存在") == theme.DEFAULT_ACCENT
+    assert theme.accent_label("teal") == "墨绿"
+
+
+def test_rgba_conversion():
+    assert theme.rgba("#FFFFFF") == [1.0, 1.0, 1.0, 1.0]
+    assert theme.rgba("#000000", 0.5) == [0.0, 0.0, 0.0, 0.5]
+    assert abs(theme.rgba("3B4BD8")[0] - 0x3B / 255) < 1e-9
+    try:
+        theme.rgba("zzz")
+    except ValueError:
+        pass
+    else:  # pragma: no cover - 明确要求非法颜色报错
+        raise AssertionError("非法颜色应报错")
+
+
+def test_palette_contains_all_ui_colors():
+    pal = theme.palette("crimson")
+    for key in ("accent_main", "accent_soft", "accent_tint", "screen_bg", "card_bg",
+                "surface_soft", "border", "text", "muted", "danger", "warn", "disabled"):
+        assert key in pal, key
+        assert len(pal[key]) == 4
+    # 主色必须真的随主题变化，否则等于没做个性化
+    assert theme.palette("crimson")["accent_main"] != theme.palette("teal")["accent_main"]
+
+
+# ---------------------------------------------------------------- 新手引导
+
+
+def test_guide_pages_cover_product_and_flow():
+    pages = guide.guide_pages()
+    assert len(pages) >= 5
+    joined = "".join(title + body for title, body in pages)
+    for keyword in ("算清楚", "分得清", "出得来", "勾选确认", "核算", "分配", "导出"):
+        assert keyword in joined, keyword
+    # 最后一页由字段速查表生成，必须带上每个输入项的填写示例
+    assert "每个空怎么填" in pages[-1][0]
+    for _where, field, _how, sample in guide.FIELD_ROWS:
+        assert field in pages[-1][1], field
+        assert sample in pages[-1][1], sample
+
+
+def test_guide_field_rows_explain_key_inputs():
+    fields = {row[1]: row for row in guide.FIELD_ROWS}
+    for name in ("执行案号", "被执行人", "主体类型", "生效日/履行天数", "本金/费用/固定利息",
+                 "计息起算日", "年利率或 LPR 倍数", "清偿记录", "优先权", "核算截止日", "到位款项"):
+        assert name in fields, name
+    # 每一行都要有"怎么填"和示例，否则新手还是不知道填什么
+    for _where, _field, how, sample in guide.FIELD_ROWS:
+        assert how.strip(), "缺少填写说明"
+        assert sample.strip(), "缺少示例"
+
+
+def test_payment_kind_mapping():
+    assert guide.payment_kind_code("扣划") == "seizure"
+    assert guide.payment_kind_code("主动履行") == "voluntary"
+    assert guide.payment_kind_code("seizure") == "seizure"
+    assert guide.payment_kind_code("") == "voluntary"
+    assert guide.payment_kind_code("看不懂的方式") == "voluntary"
+    assert guide.payment_kind_label("auction") == "拍卖变卖"
+    assert guide.payment_kind_label("unknown") == "主动履行"
+
+
+# ---------------------------------------------------------------- 示例数据可算可导出
+
+
+def test_sample_case_runs_through_mobile_controller(tmp_path):
+    session = open_session(tmp_path / "guide.db", "Guide-Pass-123")
+    try:
+        c = session.controller
+        c.repo.save_case(guide.build_sample_case())
+        c.refresh()
+        assert len(c.cases) == 1
+        wf = c.compute(date(2025, 12, 31))
+        assert wf is not None, c.last_error
+        assert len(wf.results) == 2
+        assert all(Decimal(r.total_outstanding) >= 0 for r in wf.results)
+
+        dist = c.distribute("60000", "500", court_costs="2300")
+        assert dist is not None, c.last_error
+        assert dist.distributable == Decimal("57200.00")
+        assert c.review_passed()
+
+        paths = c.export(tmp_path / "out")
+        assert set(paths) >= {"word", "excel", "pdf", "minutes"}
+        for path in paths.values():
+            assert path.exists() and path.stat().st_size > 1000
+    finally:
+        session.store.close()
+
+
+# ---------------------------------------------------------------- KV 静态一致性
+
+
+def test_ids_used_in_python_are_declared_in_kv():
+    kv = _kv_text()
+    declared = set(re.findall(r"^\s*id:\s*([A-Za-z_][\w]*)", kv, re.M))
+    used = set(re.findall(r"\.ids\.([A-Za-z_][\w]*)", _python_part()))
+    missing = used - declared
+    assert not missing, f"Python 里用到的 id 未在 KV 声明：{sorted(missing)}"
+
+
+def test_kv_app_attributes_and_handlers_exist():
+    kv = _kv_text()
+    py = _source()
+    used = set(re.findall(r"\bapp\.([A-Za-z_][\w]*)", kv))
+    for name in sorted(used):
+        defined = (
+            re.search(rf"^\s*{name}\s*=\s*", py, re.M)
+            or re.search(rf"^\s*def {name}\(", py, re.M)
+        )
+        assert defined, f"KV 引用的 app.{name} 在 ExecFundApp 中不存在"
+
+
+KIVY_WIDGETS = {
+    "BoxLayout",
+    "Button",
+    "CheckBox",
+    "GridLayout",
+    "Label",
+    "Popup",
+    "Screen",
+    "ScreenManager",
+    "ScrollView",
+    "Spinner",
+    "TextInput",
+    "Widget",
+    # canvas 绘图指令不算控件
+    "Color",
+    "Ellipse",
+    "Line",
+    "Rectangle",
+    "RoundedRectangle",
+}
+
+
+def test_kv_classes_exist_in_module():
+    kv = _kv_text()
+    py = _source()
+    rule_classes = set(re.findall(r"^<([A-Za-z_][\w]*)>:", kv, re.M))
+    used_classes = set(re.findall(r"^\s{4,}([A-Z][A-Za-z0-9_]*):\s*$", kv, re.M))
+    for name in sorted(rule_classes | (used_classes - KIVY_WIDGETS)):
+        assert re.search(rf"^class {name}\b", py, re.M), f"KV 使用了未定义的类：{name}"
+
+
+def test_kv_has_no_oversized_fixed_width():
+    """手机竖屏 360dp 也能放下：KV 里不应出现超过 340dp 的固定宽度。"""
+    kv = _kv_text()
+    widths = [int(v) for v in re.findall(r"^\s*width:\s*dp\((\d+)\)", kv, re.M)]
+    assert widths, "未找到固定宽度声明，检查正则"
+    assert max(widths) <= 340, f"存在过宽固定元素：{max(widths)}dp"
+
+
+def test_kv_uses_bottom_nav_instead_of_tabbedpanel():
+    """工作台改用底部导航，避免 TabbedPanel 在窄屏上页签被裁掉点不到。"""
+    kv = _kv_text()
+    assert "TabbedPanel" not in kv
+    for name in ("nav_calc", "nav_rule", "nav_dist", "nav_export", "nav_settings"):
+        assert f"id: {name}" in kv, name
+
+
+def test_mobile_kv_parses_when_kivy_available():
+    """有 Kivy 环境时直接解析 KV 模板，捕获语法错误。"""
+    import pytest
+
+    pytest.importorskip("kivy")
+    from app.mobile import app as mobile_app
+
+    mobile_app.load_kv()
