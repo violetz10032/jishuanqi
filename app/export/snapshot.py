@@ -38,6 +38,15 @@ EXPORT_STATE_LABELS = {
     EXPORT_FORMAL: "正式复核版",
 }
 
+# 分配明细排版：两种排版读取同一份快照数据，金额必须完全一致
+ASSET_LAYOUT_BATCH = "batch"
+ASSET_LAYOUT_PER_ASSET = "per_asset"
+
+ASSET_LAYOUT_LABELS = {
+    ASSET_LAYOUT_BATCH: "按批次汇总（一张明细表）",
+    ASSET_LAYOUT_PER_ASSET: "按执行标的物分表",
+}
+
 
 def build_snapshot(
     *,
@@ -54,9 +63,12 @@ def build_snapshot(
     facts: dict[str, Any] | None = None,
     fact_records: list | None = None,
     export_state: str = EXPORT_DRAFT,
+    asset_layout: str = ASSET_LAYOUT_BATCH,
 ) -> dict[str, Any]:
     if export_state not in (EXPORT_DRAFT, EXPORT_FORMAL):
         raise ValueError(f"未知的导出状态：{export_state}")
+    if asset_layout not in ASSET_LAYOUT_LABELS:
+        raise ValueError(f"未知的分配明细排版：{asset_layout}")
     meta = meta or {}
     totals = {
         "principal": sum((r.principal_in for r in results), ZERO),
@@ -79,6 +91,9 @@ def build_snapshot(
         "facts": facts or {},
         "fact_records": [r.to_dict() for r in (fact_records or [])],
         "cases": [c.to_dict() for c in cases],
+        "assets": [a.to_dict() for c in cases for a in getattr(c, "assets", [])],
+        "asset_layout": asset_layout,
+        "asset_layout_label": ASSET_LAYOUT_LABELS[asset_layout],
         "results": [r.to_dict() for r in results],
         "rule_evaluations": [e.to_dict() for e in rule_evaluations],
         "confirmations": {k: sorted(v) for k, v in confirmations.items()},

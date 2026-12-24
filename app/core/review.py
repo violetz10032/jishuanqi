@@ -17,6 +17,10 @@ from typing import Any
 
 from .distribution import MODE_PROPORTIONAL, DistributionResult
 from .facts import FACT_BY_KEY
+from .models import (
+    PRIORITY_REVIEW_CONFIRMED,
+    PRIORITY_REVIEW_REJECTED,
+)
 from .money import ZERO, q2
 from .settlement import ClaimResult
 
@@ -110,9 +114,12 @@ def run_review(
     rule_evaluations: list | None = None,
     params: dict[str, Any] | None = None,
     fact_records: list | None = None,
+    assets: list | None = None,
 ) -> ReviewReport:
     report = ReviewReport()
     params = params or {}
+    assets = list(assets or [])
+    asset_by_id = {a.asset_id: a for a in assets}
 
     # ---- 1. 债权金额内部勾稽 ----
     for r in results:
@@ -193,6 +200,77 @@ def run_review(
                 "优先受偿限额高于剩余债权",
                 f"限额 {r.secured_amount}，剩余债权 {r.total_outstanding}，按剩余债权处理",
                 f"{r.case_no} / {r.creditor}",
+            )
+
+    # ---- 3-1. 优先权与执行标的物的对应关系（不同财产的优先权不得跨物混排） ----
+    for r in results:
+        if not r.is_priority:
+            continue
+        asset = asset_by_id.get(r.asset_id)
+        if assets and not r.asset_id:
+            report.add(
+                "PRIORITY_NO_ASSET",
+                LEVEL_ERROR,
+                "优先权未关联执行标的物",
+                f"优先权类型 {r.priority_type}，未指明对应的执行标的物，"
+                "无法确定其可优先受偿的财产范围，不得据此自动排列顺位。",
+                f"{r.case_no} / {r.creditor}",
+            )
+        elif r.asset_id and assets and asset is None:
+            report.add(
+                "PRIORITY_ASSET_UNKNOWN",
+                LEVEL_ERROR,
+                "优先权指向的标的物不存在",
+                f"标的物编号 {r.asset_id} 未在本案标的物清单中登记，请先补录标的物。",
+                f"{r.case_no} / {r.creditor}",
+            )
+        if asset is not None:
+            if asset.disposal_amount is None:
+                report.add(
+                    "ASSET_NO_DISPOSAL",
+                    LEVEL_WARNING,
+                    "标的物未填写处置变价款",
+                    f"标的物“{asset.asset_name}”未填写处置金额，无法限定优先受偿的财产范围，请补充。",
+                    asset.asset_name,
+                )
+            elif r.secured_amount is not None and r.secured_amount > asset.disposal_amount:
+                report.add(
+                    "PRIORITY_OVER_ASSET",
+                    LEVEL_WARNING,
+                    "优先受偿限额高于标的物变价款",
+                    f"限额 {r.secured_amount} 元，标的物“{asset.asset_name}”变价 {asset.disposal_amount} 元，"
+                    "超出部分不得就本标的物优先受偿。",
+                    f"{r.case_no} / {r.creditor}",
+                )
+        if r.priority_review_status == PRIORITY_REVIEW_REJECTED:
+            report.add(
+                "PRIORITY_REVIEW_REJECTED",
+                LEVEL_ERROR,
+                "优先权已核实不成立但仍参与优先受偿",
+                f"优先权类型 {r.priority_type} 的审查状态为“核实不成立”，请更正优先权信息后重新核算。",
+                f"{r.case_no} / {r.creditor}",
+            )
+        elif r.priority_review_status != PRIORITY_REVIEW_CONFIRMED:
+            report.add(
+                "PRIORITY_REVIEW_PENDING",
+                LEVEL_WARNING,
+                "优先权审查状态未确认",
+                f"优先权类型 {r.priority_type} 的审查状态为“待核查/无法判断”，"
+                "方案中须披露该情形，并由承办人核实权利成立与范围。",
+                f"{r.case_no} / {r.creditor}",
+            )
+
+    if assets and distribution is not None:
+        total_disposal = q2(
+            sum((a.disposal_amount for a in assets if a.disposal_amount is not None), ZERO)
+        )
+        if total_disposal > ZERO and distribution.request.amount > total_disposal:
+            report.add(
+                "AMOUNT_OVER_ASSET_DISPOSAL",
+                LEVEL_WARNING,
+                "到位款项高于已登记标的物变价合计",
+                f"到位 {distribution.request.amount} 元，标的物处置变价合计 {total_disposal} 元，"
+                "请确认款项来源及是否存在未登记的标的物。",
             )
 
     # ---- 4. 分配金额校验 ----

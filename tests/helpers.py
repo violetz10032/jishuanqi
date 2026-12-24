@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 
 from app.core.models import (
+    Asset,
     Case,
     Claim,
     Payment,
@@ -66,6 +67,7 @@ def case(
     claims: list | None = None,
     execution_fee: str = "0",
     judgment_no: str = "",
+    assets: list | None = None,
 ) -> Case:
     return Case(
         id=cid,
@@ -79,6 +81,41 @@ def case(
         measure_date=date.fromisoformat(measure) if measure else None,
         execution_fee=Decimal(execution_fee),
         claims=claims or [],
+        assets=assets or [],
+    )
+
+
+def asset(
+    aid: str = "AST-1",
+    name: str = "标的物",
+    asset_type: str = "house",
+    appraisal: str | None = None,
+    disposal: str | None = None,
+    disposal_date: str | None = None,
+) -> Asset:
+    return Asset(
+        asset_id=aid,
+        asset_name=name,
+        asset_type=asset_type,
+        appraisal_value=Decimal(appraisal) if appraisal else None,
+        disposal_amount=Decimal(disposal) if disposal else None,
+        disposal_date=date.fromisoformat(disposal_date) if disposal_date else None,
+    )
+
+
+def priority(
+    ptype: str = "mortgage",
+    secured: str | None = None,
+    asset_id: str = "",
+    rank: int | None = None,
+    review: str = "confirmed",
+) -> Priority:
+    return Priority(
+        type=ptype,
+        secured_amount=Decimal(secured) if secured else None,
+        asset_id=asset_id,
+        rank=rank,
+        review_status=review,
     )
 
 
@@ -90,6 +127,8 @@ def claim_result(
     secured: str | None = None,
     measure: str | None = None,
     case_no: str = "（2024）执1号",
+    asset_id: str = "",
+    review: str = "confirmed",
 ) -> ClaimResult:
     amount = Decimal(remaining)
     return ClaimResult(
@@ -110,5 +149,7 @@ def claim_result(
         outstanding_double_interest=Decimal("0"),
         priority_type=priority,
         secured_amount=Decimal(secured) if secured else None,
+        asset_id=asset_id,
+        priority_review_status=review,
         measure_date=date.fromisoformat(measure) if measure else None,
     )

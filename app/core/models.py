@@ -56,6 +56,36 @@ PRIORITY_LABELS = {
 
 SECURITY_PRIORITIES = {PRIORITY_MORTGAGE, PRIORITY_PLEDGE, PRIORITY_LIEN}
 
+# ---- 优先权审查状态 ----
+PRIORITY_REVIEW_PENDING = "pending"          # 待核（默认，不得据此自动定顺位）
+PRIORITY_REVIEW_CONFIRMED = "confirmed"      # 已核实成立
+PRIORITY_REVIEW_REJECTED = "rejected"        # 核实后不成立
+PRIORITY_REVIEW_UNDETERMINED = "undetermined"  # 条件不足，无法判断
+
+PRIORITY_REVIEW_LABELS = {
+    PRIORITY_REVIEW_PENDING: "待核查",
+    PRIORITY_REVIEW_CONFIRMED: "已核实成立",
+    PRIORITY_REVIEW_REJECTED: "核实不成立",
+    PRIORITY_REVIEW_UNDETERMINED: "条件不足无法判断",
+}
+
+# ---- 执行标的物类型 ----
+ASSET_HOUSE = "house"
+ASSET_LAND = "land"
+ASSET_VEHICLE = "vehicle"
+ASSET_EQUIPMENT = "equipment"
+ASSET_DEPOSIT = "deposit"
+ASSET_OTHER = "other"
+
+ASSET_TYPE_LABELS = {
+    ASSET_HOUSE: "不动产（房屋）",
+    ASSET_LAND: "土地使用权",
+    ASSET_VEHICLE: "机动车",
+    ASSET_EQUIPMENT: "机器设备",
+    ASSET_DEPOSIT: "银行存款",
+    ASSET_OTHER: "其他财产",
+}
+
 # ---- 清偿类型 ----
 PAY_VOLUNTARY = "voluntary"   # 被执行人主动履行
 PAY_SEIZURE = "seizure"       # 法院扣划、提取
@@ -180,11 +210,71 @@ class Payment:
 
 
 @dataclass
+class Asset:
+    """一项执行标的物（具体财产）。
+
+    优先权必须落到具体标的物上：抵押权、建设工程价款优先受偿权等只在该财产的
+    变价款范围内优先，不同财产的优先权不得直接混合排序。
+    """
+
+    asset_id: str
+    asset_name: str
+    case_id: str = ""
+    asset_type: str = ASSET_OTHER
+    appraisal_value: Decimal | None = None
+    disposal_amount: Decimal | None = None
+    disposal_date: date | None = None
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("appraisal_value", "disposal_amount"):
+            v = getattr(self, name)
+            if v is not None:
+                v = _num(v)
+                if v < 0:
+                    raise ValueError("标的物评估值、处置金额不能为负数")
+                setattr(self, name, v)
+        if not self.asset_id:
+            raise ValueError("标的物编号不能为空")
+
+    @property
+    def type_label(self) -> str:
+        return ASSET_TYPE_LABELS.get(self.asset_type, self.asset_type)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
+            "case_id": self.case_id,
+            "asset_type": self.asset_type,
+            "asset_type_label": self.type_label,
+            "appraisal_value": str(self.appraisal_value) if self.appraisal_value is not None else None,
+            "disposal_amount": str(self.disposal_amount) if self.disposal_amount is not None else None,
+            "disposal_date": self.disposal_date.isoformat() if self.disposal_date else None,
+            "notes": self.notes,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Asset":
+        return cls(
+            asset_id=data["asset_id"],
+            asset_name=data.get("asset_name", ""),
+            case_id=data.get("case_id", ""),
+            asset_type=data.get("asset_type", ASSET_OTHER),
+            appraisal_value=_num(data["appraisal_value"]) if data.get("appraisal_value") else None,
+            disposal_amount=_num(data["disposal_amount"]) if data.get("disposal_amount") else None,
+            disposal_date=date.fromisoformat(data["disposal_date"]) if data.get("disposal_date") else None,
+            notes=data.get("notes", ""),
+        )
+
+
+@dataclass
 class Priority:
     """优先权事实。
 
     secured_amount 是"优先受偿限额"，即就该标的物可以优先拿到的上限；
     未填则视为与债权剩余额相同（需人工确认）。
+    asset_id 指向具体执行标的物：优先权只在对应财产的变价款范围内优先。
     """
 
     type: str = PRIORITY_NONE
@@ -193,10 +283,19 @@ class Priority:
     registered: bool | None = None   # 是否已办理登记
     rank: int | None = None    # 人工指定的顺位，None 表示按规则配置
     note: str = ""
+    asset_id: str = ""         # 关联的执行标的物编号，空表示未归属
+    scope: str = ""            # 优先受偿范围说明
+    establishment_date: date | None = None
+    registration_date: date | None = None
+    evidence_reference: str = ""
+    legal_basis: str = ""
+    review_status: str = PRIORITY_REVIEW_PENDING
 
     def __post_init__(self) -> None:
         if self.secured_amount is not None:
             self.secured_amount = _num(self.secured_amount)
+        if self.review_status not in PRIORITY_REVIEW_LABELS:
+            raise ValueError(f"未知的优先权审查状态：{self.review_status}")
 
     @property
     def is_none(self) -> bool:
@@ -214,6 +313,14 @@ class Priority:
             "registered": self.registered,
             "rank": self.rank,
             "note": self.note,
+            "asset_id": self.asset_id,
+            "scope": self.scope,
+            "establishment_date": self.establishment_date.isoformat() if self.establishment_date else None,
+            "registration_date": self.registration_date.isoformat() if self.registration_date else None,
+            "evidence_reference": self.evidence_reference,
+            "legal_basis": self.legal_basis,
+            "review_status": self.review_status,
+            "review_status_label": PRIORITY_REVIEW_LABELS.get(self.review_status, self.review_status),
         }
 
     @classmethod
@@ -225,6 +332,13 @@ class Priority:
             registered=data.get("registered"),
             rank=data.get("rank"),
             note=data.get("note", ""),
+            asset_id=data.get("asset_id", ""),
+            scope=data.get("scope", ""),
+            establishment_date=date.fromisoformat(data["establishment_date"]) if data.get("establishment_date") else None,
+            registration_date=date.fromisoformat(data["registration_date"]) if data.get("registration_date") else None,
+            evidence_reference=data.get("evidence_reference", ""),
+            legal_basis=data.get("legal_basis", ""),
+            review_status=data.get("review_status", PRIORITY_REVIEW_PENDING),
         )
 
 
@@ -305,6 +419,7 @@ class Case:
     measure_date: date | None = None      # 执行措施（查封/扣押/冻结）日期
     execution_fee: Decimal = Decimal("0")
     claims: list[Claim] = field(default_factory=list)
+    assets: list[Asset] = field(default_factory=list)
     note: str = ""
 
     def __post_init__(self) -> None:
@@ -328,6 +443,7 @@ class Case:
             "measure_date": self.measure_date.isoformat() if self.measure_date else None,
             "execution_fee": str(self.execution_fee),
             "claims": [c.to_dict() for c in self.claims],
+            "assets": [a.to_dict() for a in self.assets],
             "note": self.note,
         }
 
@@ -346,6 +462,7 @@ class Case:
             measure_date=date.fromisoformat(data["measure_date"]) if data.get("measure_date") else None,
             execution_fee=_num(data.get("execution_fee", "0")),
             claims=[Claim.from_dict(c) for c in data.get("claims", [])],
+            assets=[Asset.from_dict(a) for a in data.get("assets", [])],
             note=data.get("note", ""),
         )
 

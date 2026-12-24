@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import Any
 
 from ..core.calendar_utils import cn_date
+from ..core.models import PRIORITY_LABELS
 from ..core.money import D, fmt
 from . import legal_texts
 
@@ -92,6 +93,59 @@ def _money_or_blank(value: Any) -> str:
     return "" if amount == 0 else fmt(amount)
 
 
+ASSET_ORDER_NUMERALS = "一二三四五六七八九十"
+
+
+def _asset_priority_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    headers = ["序号", "案号", "申请执行人", "优先权类型", "顺位", "优先受偿金额（元）"]
+    body = [
+        [
+            str(r["no"]),
+            r["case_no"],
+            r["creditor"],
+            r["priority_label"],
+            str(r["rank"]),
+            fmt(r["amount"]),
+        ]
+        for r in rows
+    ]
+    body.append(
+        [
+            "合计",
+            "",
+            "",
+            "",
+            "",
+            fmt(sum((r["amount"] for r in rows), D("0"))),
+        ]
+    )
+    return {"kind": "table", "headers": headers, "rows": body,
+            "widths": [1.0, 3.6, 2.4, 3.0, 1.2, 2.8], "align": "center"}
+
+
+def _asset_priority_rows(snapshot: dict[str, Any], asset_id: str) -> list[dict[str, Any]]:
+    """某一标的物上实际获得优先受偿的债权明细（只取该物的优先部分）。"""
+    dist = snapshot.get("distribution") or {}
+    rows: list[dict[str, Any]] = []
+    for line in dist.get("lines") or []:
+        if line.get("asset_id") != asset_id:
+            continue
+        amount = D(line.get("priority_amount", "0"))
+        if amount <= 0:
+            continue
+        rows.append(
+            {
+                "no": len(rows) + 1,
+                "case_no": line.get("case_no", ""),
+                "creditor": line.get("creditor", ""),
+                "priority_label": PRIORITY_LABELS.get(line.get("priority_type", ""), line.get("priority_type", "")),
+                "rank": line.get("priority_rank", ""),
+                "amount": amount,
+            }
+        )
+    return rows
+
+
 def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
     headers = [
         "序号",
@@ -132,10 +186,14 @@ def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "widths": [1.0, 3.4, 1.7, 2.5, 2.3, 1.6, 1.6, 2.0], "align": "center"}
 
 
-def _principle_clause(dist: dict[str, Any], req: dict[str, Any]) -> str:
+def _principle_clause(dist: dict[str, Any], req: dict[str, Any], assets: list | None = None) -> str:
     """根据实际分配方式与优先债权受偿情况生成分配原则表述。"""
     priority_paid = sum((D(l.get("priority_amount", "0")) for l in dist.get("lines") or []), D("0"))
-    prefix = "依法先行清偿享有优先受偿权的债权后，" if priority_paid > 0 else ""
+    prefix = ""
+    if assets:
+        prefix += "各执行标的物上的优先债权仅就该标的物的处置变价款优先受偿，不同标的物的优先权不作跨物顺位比较；"
+    if priority_paid > 0:
+        prefix += "依法先行清偿享有优先受偿权的债权后，"
     mode = req.get("mode") or "proportional"
     if mode == "sequential":
         body = "对于普通债权，按照执行法院采取查封、扣押、冻结等执行措施的先后顺序依次受偿"
@@ -202,10 +260,26 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
         text = "（二）尚未录入执行到位金额。"
     blocks.append({"kind": "para", "text": text})
 
+    assets = snapshot.get("assets") or []
+    if assets:
+        parts = []
+        for asset in assets:
+            amount = asset.get("disposal_amount")
+            parts.append(
+                f"{asset.get('asset_name', '')}（{asset.get('asset_type_label', '')}"
+                f"{'，处置变价款' + fmt(D(amount)) + '元' if amount else '，变价款未填写'}）"
+            )
+        blocks.append(
+            {
+                "kind": "para",
+                "text": f"（三）本案执行标的物共{len(assets)}项：" + "；".join(parts) + "。",
+            }
+        )
+
     # 二、分配原则
     blocks.append({"kind": "head", "text": "二、分配原则"})
     if dist:
-        basis_text = _principle_clause(dist, req)
+        basis_text = _principle_clause(dist, req, assets)
         blocks.append(
             {
                 "kind": "para",
@@ -273,6 +347,35 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
 
     # 四、分配明细表
     blocks.append({"kind": "head", "text": f"四、涉被执行人{name}执行款分配明细表"})
+    if (snapshot.get("asset_layout") or "batch") == "per_asset" and assets:
+        for index, asset in enumerate(assets):
+            numeral = (
+                ASSET_ORDER_NUMERALS[index]
+                if index < len(ASSET_ORDER_NUMERALS)
+                else str(index + 1)
+            )
+            amount = asset.get("disposal_amount")
+            blocks.append(
+                {
+                    "kind": "small_head",
+                    "text": (
+                        f"（{numeral}）标的物：{asset.get('asset_name', '')}"
+                        f"（{asset.get('asset_type_label', '')}"
+                        f"{'，处置变价款 ' + fmt(D(amount)) + ' 元' if amount else '，变价款未填写'}）"
+                    ),
+                }
+            )
+            asset_rows = _asset_priority_rows(snapshot, asset.get("asset_id", ""))
+            if asset_rows:
+                blocks.append(_asset_priority_table(asset_rows))
+            else:
+                blocks.append({"kind": "small", "text": "该标的物上无经确认的优先受偿债权。"})
+        blocks.append(
+            {
+                "kind": "small_head",
+                "text": "（全部）各债权人分配金额汇总表（含普通债权按比例分配部分，金额与上列各表同源）",
+            }
+        )
     blocks.append(_detail_table(rows))
     return blocks
 
@@ -378,7 +481,7 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
     blocks.append({"kind": "para", "text": "请合议庭评议？"})
     mode = ctx["req"].get("mode") or "proportional"
     if ctx["dist"]:
-        basis_text = f"执行所得款优先扣除执行费、诉讼费，{_principle_clause(ctx['dist'], ctx['req'])}"
+        basis_text = f"执行所得款优先扣除执行费、诉讼费，{_principle_clause(ctx['dist'], ctx['req'], snapshot.get('assets') or [])}"
     else:
         basis_text = "本次仅对各案债权金额进行核算确认"
     blocks.append(

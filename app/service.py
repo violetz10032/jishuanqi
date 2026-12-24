@@ -82,6 +82,7 @@ def run_workflow(
     facts_extra: dict[str, Any] | None = None,
     fact_records: list | None = None,
     export_state: str = "draft",
+    asset_layout: str = "batch",
     meta: dict[str, Any] | None = None,
 ) -> WorkflowResult:
     confirmations = confirmations or {}
@@ -95,11 +96,12 @@ def run_workflow(
     facts = build_facts(cases, facts_extra)
     evaluations = rule_set.evaluate(facts, confirmations)
 
+    assets = [a for c in cases for a in getattr(c, "assets", [])]
     distribution: DistributionResult | None = None
     if request is not None:
         if not request.rank_map:
             request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
-        distribution = distribute(results, request, rank_of=rule_set.priority_rank)
+        distribution = distribute(results, request, rank_of=rule_set.priority_rank, assets=assets)
 
     debtors: list[str] = []
     for c in cases:
@@ -117,6 +119,7 @@ def run_workflow(
             "debtors": debtors,
         },
         fact_records=fact_records,
+        assets=assets,
     )
 
     snapshot = build_snapshot(
@@ -133,6 +136,7 @@ def run_workflow(
         facts=facts,
         fact_records=fact_records,
         export_state=export_state,
+        asset_layout=asset_layout,
     )
 
     return WorkflowResult(

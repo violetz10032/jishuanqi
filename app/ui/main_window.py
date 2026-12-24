@@ -60,11 +60,14 @@ from ..core.distribution import (
     DistributionRequest,
 )
 from ..core.models import (
+    ASSET_OTHER,
+    ASSET_TYPE_LABELS,
     DEBTOR_LEGAL_PERSON,
     DEBTOR_NATURAL,
     DEBTOR_OTHER_ORG,
     DEBTOR_TYPE_LABELS,
     PRIORITY_LABELS,
+    Asset,
     Case,
     Claim,
     new_entity_id,
@@ -75,9 +78,18 @@ from ..service import params_from_settings, run_workflow, write_reports
 from ..storage import repo
 from ..storage.db import Database
 from ..version import APP_VERSION
-from .dialogs import ChangePassphraseDialog, ClaimDialog, parse_money
+from .dialogs import ChangePassphraseDialog, ClaimDialog, parse_date, parse_money
 
 DEBTOR_CHOICES = [DEBTOR_NATURAL, DEBTOR_OTHER_ORG, DEBTOR_LEGAL_PERSON]
+
+
+def _asset_type_key(text: str) -> str:
+    """把表格中显示的类型文字还原为类型键；无法识别时归入"其他财产"。"""
+    raw = (text or "").strip()
+    for key, label in ASSET_TYPE_LABELS.items():
+        if raw in (key, label):
+            return key
+    return ASSET_OTHER
 
 
 def _date_edit(value: date | None = None) -> QDateEdit:
@@ -256,10 +268,26 @@ class MainWindow(QMainWindow):
         cl.addLayout(cb)
         right.addWidget(claims_box, 1)
 
+        asset_box = QGroupBox("执行标的物（优先权必须落到具体财产上）")
+        al = QVBoxLayout(asset_box)
+        self.tb_assets = QTableWidget(0, 6)
+        self.tb_assets.setHorizontalHeaderLabels(
+            ["标的物名称", "类型", "评估值", "处置变价款", "处置日期", "备注"]
+        )
+        self.tb_assets.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        al.addWidget(self.tb_assets)
+        ab = QHBoxLayout()
+        b_asset_add = QPushButton("新增标的物")
+        b_asset_del = QPushButton("删除标的物")
+        b_asset_add.clicked.connect(self._add_asset_row)
+        b_asset_del.clicked.connect(lambda: self.tb_assets.removeRow(self.tb_assets.currentRow()))
+        ab.addWidget(b_asset_add); ab.addWidget(b_asset_del); ab.addStretch(1)
+        al.addLayout(ab)
+        right.addWidget(asset_box, 1)
+
         b_save = QPushButton("保存案件")
         b_save.clicked.connect(self._save_case)
         right.addWidget(b_save, alignment=Qt.AlignRight)
-
         layout.addLayout(right, 1)
         return w
 
@@ -331,6 +359,7 @@ class MainWindow(QMainWindow):
         self.ed_fee.setText(str(c.execution_fee))
         self.ed_case_note.setText(c.note)
         self._refresh_claims_table()
+        self._refresh_assets_table()
 
     def _refresh_claims_table(self) -> None:
         self.tb_claims.setRowCount(0)
@@ -348,6 +377,70 @@ class MainWindow(QMainWindow):
             self.tb_claims.setItem(r, 6, _item(str(len(claim.payments))))
             self.tb_claims.setItem(r, 7, _item(PRIORITY_LABELS.get(claim.priority.type, "")))
 
+    # ---------- 执行标的物 ----------
+    @staticmethod
+    def _cell(table: QTableWidget, row: int, col: int) -> str:
+        item = table.item(row, col)
+        return item.text().strip() if item else ""
+
+    def _add_asset_row(self) -> None:
+        r = self.tb_assets.rowCount()
+        self.tb_assets.insertRow(r)
+        name = QTableWidgetItem(f"标的物{r + 1}")
+        name.setData(Qt.UserRole, new_entity_id("AST"))
+        self.tb_assets.setItem(r, 0, name)
+        self.tb_assets.setItem(r, 1, QTableWidgetItem(ASSET_TYPE_LABELS[ASSET_OTHER]))
+        self.tb_assets.setItem(r, 2, QTableWidgetItem(""))
+        self.tb_assets.setItem(r, 3, QTableWidgetItem(""))
+        self.tb_assets.setItem(r, 4, QTableWidgetItem(""))
+        self.tb_assets.setItem(r, 5, QTableWidgetItem(""))
+
+    def _refresh_assets_table(self) -> None:
+        self.tb_assets.setRowCount(0)
+        if not self._current_case:
+            return
+        for asset in self._current_case.assets:
+            r = self.tb_assets.rowCount()
+            self.tb_assets.insertRow(r)
+            name = QTableWidgetItem(asset.asset_name)
+            name.setData(Qt.UserRole, asset.asset_id)
+            self.tb_assets.setItem(r, 0, name)
+            self.tb_assets.setItem(r, 1, QTableWidgetItem(asset.type_label))
+            self.tb_assets.setItem(
+                r, 2, QTableWidgetItem(str(asset.appraisal_value) if asset.appraisal_value is not None else "")
+            )
+            self.tb_assets.setItem(
+                r, 3, QTableWidgetItem(str(asset.disposal_amount) if asset.disposal_amount is not None else "")
+            )
+            self.tb_assets.setItem(
+                r, 4, QTableWidgetItem(asset.disposal_date.isoformat() if asset.disposal_date else "")
+            )
+            self.tb_assets.setItem(r, 5, QTableWidgetItem(asset.notes))
+
+    def _collect_assets(self) -> list[Asset]:
+        assets: list[Asset] = []
+        for row in range(self.tb_assets.rowCount()):
+            name = self._cell(self.tb_assets, row, 0)
+            if not name:
+                continue
+            item = self.tb_assets.item(row, 0)
+            asset_id = (item.data(Qt.UserRole) if item is not None else "") or new_entity_id("AST")
+            appraisal = self._cell(self.tb_assets, row, 2)
+            disposal = self._cell(self.tb_assets, row, 3)
+            assets.append(
+                Asset(
+                    asset_id=asset_id,
+                    asset_name=name,
+                    case_id=self._current_case.id if self._current_case else "",
+                    asset_type=_asset_type_key(self._cell(self.tb_assets, row, 1)),
+                    appraisal_value=parse_money(appraisal, "标的物评估值") if appraisal else None,
+                    disposal_amount=parse_money(disposal, "标的物处置变价款") if disposal else None,
+                    disposal_date=parse_date(self._cell(self.tb_assets, row, 4), "标的物处置日期"),
+                    notes=self._cell(self.tb_assets, row, 5),
+                )
+            )
+        return assets
+
     def _collect_case_form(self, case: Case) -> Case:
         case.case_no = self.ed_case_no.text().strip() or case.case_no
         case.debtor = self.ed_debtor.text().strip()
@@ -360,6 +453,7 @@ class MainWindow(QMainWindow):
         case.measure_date = self.de_measure.get_date()
         case.execution_fee = parse_money(self.ed_fee.text(), "执行费用")
         case.note = self.ed_case_note.text().strip()
+        case.assets = self._collect_assets()
         return case
 
     def _new_case(self) -> None:
@@ -419,7 +513,7 @@ class MainWindow(QMainWindow):
         if not self._current_case:
             QMessageBox.warning(self, "提示", "请先选择案件")
             return
-        dlg = ClaimDialog(parent=self)
+        dlg = ClaimDialog(parent=self, assets=self._current_case.assets)
         if dlg.exec() == QDialog.Accepted:
             self._current_case.claims.append(dlg.result_claim())
             repo.save_case(self.db, self._current_case)
@@ -429,7 +523,7 @@ class MainWindow(QMainWindow):
         row = self.tb_claims.currentRow()
         if not self._current_case or row < 0 or row >= len(self._current_case.claims):
             return
-        dlg = ClaimDialog(self._current_case.claims[row], parent=self)
+        dlg = ClaimDialog(self._current_case.claims[row], parent=self, assets=self._current_case.assets)
         if dlg.exec() == QDialog.Accepted:
             self._current_case.claims[row] = dlg.result_claim()
             repo.save_case(self.db, self._current_case)
@@ -560,6 +654,7 @@ class MainWindow(QMainWindow):
                 facts_extra=facts_extra,
                 fact_records=self._fact_records(),
                 export_state=self._export_state(),
+                asset_layout=self._asset_layout(),
                 meta={"operator": self.db.get_setting("operator", "")},
             )
         except Exception as exc:  # 输入错误要明确告知，不能静默
@@ -925,6 +1020,15 @@ class MainWindow(QMainWindow):
         state_row.addWidget(self.rb_formal)
         layout.addWidget(state_box)
 
+        layout_box = QGroupBox("分配明细排版（两种排版取自同一快照，金额完全一致）")
+        layout_row = QHBoxLayout(layout_box)
+        self.rb_layout_batch = QRadioButton("按批次汇总（一张明细表）")
+        self.rb_layout_asset = QRadioButton("按执行标的物分表（每项财产一张表）")
+        self.rb_layout_batch.setChecked(True)
+        layout_row.addWidget(self.rb_layout_batch)
+        layout_row.addWidget(self.rb_layout_asset)
+        layout.addWidget(layout_box)
+
         bar = QHBoxLayout()
         b_all = QPushButton("一键生成 方案 / 笔录 / Excel / PDF")
         b_all.clicked.connect(self._export_all)
@@ -956,6 +1060,9 @@ class MainWindow(QMainWindow):
     def _export_state(self) -> str:
         return "formal" if getattr(self, "rb_formal", None) is not None and self.rb_formal.isChecked() else "draft"
 
+    def _asset_layout(self) -> str:
+        return "per_asset" if getattr(self, "rb_layout_asset", None) is not None and self.rb_layout_asset.isChecked() else "batch"
+
     def _ensure_snapshot(self) -> bool:
         if self.workflow is None:
             QMessageBox.warning(self, "提示", "请先执行核算")
@@ -971,10 +1078,17 @@ class MainWindow(QMainWindow):
                 "可改为导出内部草稿（全篇会标注“草稿·待人工复核”）。",
             )
             return False
-        if self.workflow.snapshot.get("export_state") != state:
-            # 状态变化必须重新核算生成新快照，不得把旧草稿"升级"为正式版
+        if (
+            self.workflow.snapshot.get("export_state") != state
+            or self.workflow.snapshot.get("asset_layout") != self._asset_layout()
+        ):
+            # 状态或排版变化必须重新核算生成新快照，不得把旧草稿"升级"为正式版
             self._run(self._last_request)
-            if self.workflow is None or self.workflow.snapshot.get("export_state") != state:
+            if (
+                self.workflow is None
+                or self.workflow.snapshot.get("export_state") != state
+                or self.workflow.snapshot.get("asset_layout") != self._asset_layout()
+            ):
                 return False
         return True
 

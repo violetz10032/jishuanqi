@@ -55,6 +55,10 @@ BASIS_LABELS = {
 # 普通债权的默认顺位
 ORDINARY_RANK = 100
 
+# 优先权无法归属到具体标的物时的分组名称
+UNASSIGNED_ASSET_LABEL = "未归属具体标的物"
+UNKNOWN_ASSET_LABEL = "未登记的标的物"
+
 
 @dataclass
 class DistributionRequest:
@@ -132,6 +136,8 @@ class AllocationLine:
     costs_before: Decimal = ZERO          # 尚未清偿费用（诉讼费等）
     fee_offset: Decimal = ZERO            # 已由优先扣除费用冲抵的金额
     basis_weight: Decimal = ZERO          # 参与比例分配的基数
+    asset_id: str = ""                    # 优先权对应的执行标的物
+    asset_name: str = ""
 
     @property
     def total(self) -> Decimal:
@@ -158,6 +164,8 @@ class AllocationLine:
             "ordinary_amount": str(self.ordinary_amount),
             "total": str(self.total),
             "remaining_after": str(self.remaining_after),
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
             "measure_date": self.measure_date.isoformat() if self.measure_date else None,
         }
 
@@ -169,6 +177,8 @@ class TierResult:
     pool_out: Decimal
     paid_total: Decimal
     claim_ids: list[str] = field(default_factory=list)
+    asset_id: str = ""
+    asset_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +187,8 @@ class TierResult:
             "pool_out": str(self.pool_out),
             "paid_total": str(self.paid_total),
             "claim_ids": list(self.claim_ids),
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
         }
 
 
@@ -337,16 +349,64 @@ def _apply_tie_break(
     return _proportional_split(pool, weights, caps)
 
 
+def _priority_groups(
+    priority_lines: list[AllocationLine],
+    assets: list | None,
+    warnings: list[str],
+) -> list[tuple[str, str, list[AllocationLine]]]:
+    """把优先债权按执行标的物归组。
+
+    不同财产的优先权只在本组内比较顺位，绝不跨物混排；无法归属的单独成组，
+    保持"待人工确认"状态，由复核环节决定是否阻断。
+    """
+    assets = list(assets or [])
+    if not priority_lines:
+        return []
+    if not assets or not any(l.asset_id for l in priority_lines):
+        return [("", "", priority_lines)]
+
+    known = {a.asset_id for a in assets}
+    groups: list[tuple[str, str, list[AllocationLine]]] = []
+    for asset in assets:
+        group = [l for l in priority_lines if l.asset_id == asset.asset_id]
+        if group:
+            for line in group:
+                line.asset_name = asset.asset_name
+            groups.append((asset.asset_id, asset.asset_name, group))
+    unknown = [l for l in priority_lines if l.asset_id and l.asset_id not in known]
+    if unknown:
+        for line in unknown:
+            line.asset_name = UNKNOWN_ASSET_LABEL
+        warnings.append(
+            "存在指向未登记标的物的优先权（"
+            + "、".join(sorted({l.asset_id for l in unknown}))
+            + "），已单独归组，请人工核实标的物信息。"
+        )
+        groups.append(("", UNKNOWN_ASSET_LABEL, unknown))
+    unassigned = [l for l in priority_lines if not l.asset_id]
+    if unassigned:
+        groups.append(("", UNASSIGNED_ASSET_LABEL, unassigned))
+    return groups
+
+
 def distribute(
     results: list[ClaimResult],
     request: DistributionRequest,
     rank_of: Callable[[str], int] | None = None,
+    assets: list | None = None,
 ) -> DistributionResult:
     if rank_of is None:
         rank_of = lambda t: int(request.rank_map.get(t, ORDINARY_RANK))  # noqa: E731
 
     warnings: list[str] = []
     trace: list[str] = []
+    assets = list(assets or [])
+    asset_by_id = {a.asset_id: a for a in assets}
+    asset_cap = {
+        a.asset_id: q2(a.disposal_amount)
+        for a in assets
+        if a.disposal_amount is not None
+    }
 
     fee_total = request.fee_total
     distributable = q2(request.amount - fee_total)
@@ -408,43 +468,65 @@ def distribute(
                 costs_before=costs_before,
                 fee_offset=fee_offset,
                 basis_weight=weight,
+                asset_id=r.asset_id if r.is_priority else "",
+                asset_name=(
+                    asset_by_id[r.asset_id].asset_name
+                    if r.is_priority and r.asset_id in asset_by_id
+                    else ""
+                ),
             )
         )
 
     pool = distributable
     tiers: list[TierResult] = []
 
-    # ---------- 第一段：优先债权，按顺位逐级清偿 ----------
+    # ---------- 第一段：优先债权，按标的物归组、组内按顺位逐级清偿 ----------
     if request.settle_priority_first:
         priority_lines = [l for l in lines if l.priority_cap > ZERO]
-        ranks = sorted({l.priority_rank for l in priority_lines})
-        for rank in ranks:
-            if pool <= ZERO:
-                break
-            group = [l for l in priority_lines if l.priority_rank == rank]
-            needs = [l.priority_cap for l in group]
-            total_need = sum(needs, ZERO)
-            pool_in = pool
-            if pool >= total_need:
-                pay = needs
-            else:
-                pay = _apply_tie_break(pool, needs, request.tie_break, needs)
-            for l, amount in zip(group, pay):
-                l.priority_amount = amount
-                pool = q2(pool - amount)
-            paid = sum(pay, ZERO)
-            tiers.append(
-                TierResult(
-                    rank=rank,
-                    pool_in=pool_in,
-                    pool_out=q2(pool),
-                    paid_total=q2(paid),
-                    claim_ids=[l.claim_id for l in group],
+        asset_paid: dict[str, Decimal] = {}
+        for asset_id, asset_name, group in _priority_groups(priority_lines, assets, warnings):
+            ranks = sorted({l.priority_rank for l in group})
+            for rank in ranks:
+                if pool <= ZERO:
+                    break
+                tier_lines = [l for l in group if l.priority_rank == rank]
+                needs = [l.priority_cap for l in tier_lines]
+                total_need = sum(needs, ZERO)
+                pool_in = pool
+                if pool >= total_need:
+                    pay = list(needs)
+                else:
+                    pay = _apply_tie_break(pool, needs, request.tie_break, needs)
+                paid = sum(pay, ZERO)
+                if asset_id and asset_id in asset_cap:
+                    available = q2(asset_cap[asset_id] - asset_paid.get(asset_id, ZERO))
+                    if available < paid:
+                        pay = _apply_tie_break(max(available, ZERO), needs, request.tie_break, needs)
+                        paid = sum(pay, ZERO)
+                        warnings.append(
+                            f"标的物“{asset_name}”的优先受偿已达到处置变价款 "
+                            f"{asset_cap[asset_id]} 元上限，超出部分未在本轮优先受偿，请人工确认。"
+                        )
+                for l, amount in zip(tier_lines, pay):
+                    l.priority_amount = amount
+                    pool = q2(pool - amount)
+                if asset_id:
+                    asset_paid[asset_id] = q2(asset_paid.get(asset_id, ZERO) + paid)
+                tiers.append(
+                    TierResult(
+                        rank=rank,
+                        pool_in=pool_in,
+                        pool_out=q2(pool),
+                        paid_total=q2(paid),
+                        claim_ids=[l.claim_id for l in tier_lines],
+                        asset_id=asset_id,
+                        asset_name=asset_name,
+                    )
                 )
-            )
-            trace.append(
-                f"顺位 {rank}：需求 {q2(total_need)} 元，可用 {q2(pool_in)} 元，实付 {q2(paid)} 元。"
-            )
+                where = f"标的物“{asset_name}”" if asset_name else ""
+                trace.append(
+                    f"{where}顺位 {rank}：需求 {q2(total_need)} 元，可用 {q2(pool_in)} 元，实付 {q2(paid)} 元。"
+                )
 
     # ---------- 第二段：普通债权 ----------
     ordinary_pool = pool

@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
 
 from ..core.models import (
     PRIORITY_LABELS,
+    PRIORITY_REVIEW_LABELS,
+    PRIORITY_REVIEW_PENDING,
     Claim,
     Payment,
     Priority,
@@ -183,12 +185,19 @@ class ClaimDialog(QDialog):
     SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注"]
     PAY_HEADERS = ["日期", "金额", "方式", "备注"]
 
-    def __init__(self, claim: Claim | None = None, case_id: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        claim: Claim | None = None,
+        case_id: str = "",
+        parent: QWidget | None = None,
+        assets: list | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("编辑债权" if claim else "新增债权")
-        self.resize(860, 720)
+        self.resize(860, 760)
         self._claim = claim
         self._case_id = case_id
+        self._assets = list(assets or [])
 
         root = QVBoxLayout(self)
 
@@ -277,6 +286,28 @@ class ClaimDialog(QDialog):
         prow2.addWidget(self.cb_registered)
         prow2.addWidget(QLabel("人工指定顺位")); prow2.addWidget(self.sp_rank); prow2.addStretch(1)
         pf.addRow("", self._wrap(prow2))
+
+        prow3 = QHBoxLayout()
+        self.cb_asset = QComboBox()
+        self.cb_asset.addItem("（未归属具体标的物）", "")
+        for asset in self._assets:
+            self.cb_asset.addItem(f"{asset.asset_name}（{asset.type_label}）", asset.asset_id)
+        self.cb_review = QComboBox()
+        for key, label in PRIORITY_REVIEW_LABELS.items():
+            self.cb_review.addItem(label, key)
+        prow3.addWidget(QLabel("所属标的物")); prow3.addWidget(self.cb_asset)
+        prow3.addWidget(QLabel("审查状态")); prow3.addWidget(self.cb_review)
+        pf.addRow("", self._wrap(prow3))
+
+        prow4 = QHBoxLayout()
+        self.ed_scope = QLineEdit()
+        self.ed_scope.setPlaceholderText("优先受偿范围（如：本金、利息、违约金）")
+        self.ed_basis = QLineEdit()
+        self.ed_basis.setPlaceholderText("法律依据（条文名称及条款）")
+        self.ed_evidence = QLineEdit()
+        self.ed_evidence.setPlaceholderText("证明材料 / 核查依据")
+        prow4.addWidget(self.ed_scope); prow4.addWidget(self.ed_basis); prow4.addWidget(self.ed_evidence)
+        pf.addRow("范围与依据：", self._wrap(prow4))
         root.addWidget(pri_box)
 
         self.ed_note = QTextEdit()
@@ -347,6 +378,13 @@ class ClaimDialog(QDialog):
         self.cb_registered.setChecked(bool(claim.priority.registered))
         if claim.priority.rank is not None:
             self.sp_rank.setValue(claim.priority.rank)
+        idx = self.cb_asset.findData(claim.priority.asset_id)
+        self.cb_asset.setCurrentIndex(idx if idx >= 0 else 0)
+        idx = self.cb_review.findData(claim.priority.review_status)
+        self.cb_review.setCurrentIndex(idx if idx >= 0 else 0)
+        self.ed_scope.setText(claim.priority.scope)
+        self.ed_basis.setText(claim.priority.legal_basis)
+        self.ed_evidence.setText(claim.priority.evidence_reference)
         self.ed_note.setPlainText(claim.note)
 
     # ---------- 收集 ----------
@@ -405,6 +443,11 @@ class ClaimDialog(QDialog):
             subject=self.ed_subject.text().strip(),
             registered=self.cb_registered.isChecked() or None,
             rank=int(rank_text) if rank_text else None,
+            asset_id=self.cb_asset.currentData() or "",
+            scope=self.ed_scope.text().strip(),
+            legal_basis=self.ed_basis.text().strip(),
+            evidence_reference=self.ed_evidence.text().strip(),
+            review_status=self.cb_review.currentData() or PRIORITY_REVIEW_PENDING,
         )
 
         return Claim(

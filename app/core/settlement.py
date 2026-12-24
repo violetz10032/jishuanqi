@@ -27,6 +27,7 @@ from .models import (
     PAY_AUCTION,
     PAY_SEIZURE,
     PRIORITY_NONE,
+    PRIORITY_REVIEW_PENDING,
     Case,
     Claim,
     Payment,
@@ -157,6 +158,8 @@ class ClaimResult:
     priority_type: str = PRIORITY_NONE
     priority_rank: int | None = None
     secured_amount: Decimal | None = None
+    asset_id: str = ""
+    priority_review_status: str = PRIORITY_REVIEW_PENDING
     measure_date: date | None = None
     intervals: list[AccrualInterval] = field(default_factory=list)
     applications: list[PaymentApplication] = field(default_factory=list)
@@ -196,6 +199,8 @@ class ClaimResult:
             "priority_type": self.priority_type,
             "priority_rank": self.priority_rank,
             "secured_amount": str(self.secured_amount) if self.secured_amount is not None else None,
+            "asset_id": self.asset_id,
+            "priority_review_status": self.priority_review_status,
             "measure_date": d2s(self.measure_date),
             "intervals": [i.to_dict() for i in self.intervals],
             "applications": [a.to_dict() for a in self.applications],
@@ -223,6 +228,8 @@ class ClaimResult:
             priority_type=data.get("priority_type", PRIORITY_NONE),
             priority_rank=int(data["priority_rank"]) if data.get("priority_rank") is not None else None,
             secured_amount=D(data["secured_amount"]) if data.get("secured_amount") else None,
+            asset_id=data.get("asset_id", ""),
+            priority_review_status=data.get("priority_review_status", PRIORITY_REVIEW_PENDING),
             measure_date=date.fromisoformat(data["measure_date"]) if data.get("measure_date") else None,
             warnings=list(data.get("warnings", [])),
         )
@@ -466,6 +473,8 @@ def compute_claim(
         priority_type=claim.priority.type,
         priority_rank=claim.priority.rank,
         secured_amount=claim.priority.secured_amount,
+        asset_id=claim.priority.asset_id,
+        priority_review_status=claim.priority.review_status,
         measure_date=case.measure_date,
         intervals=intervals,
         applications=applications,
