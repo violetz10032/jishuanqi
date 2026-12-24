@@ -21,9 +21,10 @@ version = 1.1.0
 # 因此安卓端不产出 PDF（Word/Excel 正常），PDF 由桌面端按同一快照导出
 requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
 
-# 固定 python-for-android 稳定版：master 已改为用 pip 构建 wheel，
-# 对没有 Android wheel 的 C 扩展（pycryptodome 等）会在探测阶段直接失败。
-p4a.branch = v2024.01.21
+# 使用 2026 版 p4a：NDK 28 默认按 16 KB 页对齐原生库；
+# 旧版 p4a/NDK 25 产出的 so 为 4 KB 对齐，在 16 KB 页大小的新机型
+# （Android 15+ / 澎湃 OS 4）上无法加载，表现为启动即闪退。
+p4a.branch = v2026.05.09
 
 orientation = portrait
 fullscreen = 0
@@ -33,11 +34,9 @@ android.archs = arm64-v8a
 # 不申请任何网络权限
 android.permissions =
 android.accept_sdk_license = True
-android.api = 34
+android.api = 35
 android.minapi = 24
-# 固定 build-tools 版本：不固定时 p4a 会挑选仓库中不存在的预发布版本，导致缺少 aidl
-android.build_tools_version = 34.0.0
-android.ndk = 25b
+android.ndk = 28c
 
 [buildozer]
 log_level = 2
