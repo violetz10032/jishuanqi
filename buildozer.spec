@@ -29,6 +29,8 @@ android.permissions =
 android.accept_sdk_license = True
 android.api = 34
 android.minapi = 24
+# 固定 build-tools 版本：不固定时 p4a 会挑选仓库中不存在的预发布版本，导致缺少 aidl
+android.build_tools_version = 34.0.0
 android.ndk = 25b
 
 [buildozer]
