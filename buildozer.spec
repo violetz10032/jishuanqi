@@ -19,8 +19,9 @@ version = 1.1.0
 # - 必须显式包含 sqlite3、pillow、et_xmlfile、pyjnius，避免 APK 启动或导出缺失原生/辅助库
 # 不打包 reportlab：其 python-for-android 配方从 hg.reportlab.com 下载，该源对 CI 返回 403，
 # 因此安卓端不产出 PDF（Word/Excel 正常），PDF 由桌面端按同一快照导出
-# charset-normalizer 固定为纯 Python 版本：新版会构建平台专属 wheel，p4a 安装阶段不识别
-requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius,charset-normalizer==2.0.12
+requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
+# 本地配方：charset-normalizer（纯 Python 安装，规避 p4a 平台 wheel 安装失败）
+p4a.local_recipes = ./p4a-recipes
 
 # 使用 2026 版 p4a：NDK 28 默认按 16 KB 页对齐原生库；
 # 旧版 p4a/NDK 25 产出的 so 为 4 KB 对齐，在 16 KB 页大小的新机型
