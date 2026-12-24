@@ -17,12 +17,17 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from ..core.facts import FACT_KEYS, normalize_extra
+from ..core.facts import FACT_BY_KEY, FACT_KEYS, normalize_extra
 
 STATUS_APPLICABLE = "applicable"
 STATUS_NOT_APPLICABLE = "not_applicable"
 STATUS_UNDETERMINED = "undetermined"
 STATUS_EXCLUDED = "excluded"
+
+# 规则的复核等级：决定未确认/无法判断时是阻断、须披露还是仅记录
+REVIEW_BLOCK = "block"
+REVIEW_WARN = "warn"
+REVIEW_INFO = "info"
 
 STATUS_LABELS = {
     STATUS_APPLICABLE: "条件满足（须人工确认）",
@@ -57,22 +62,47 @@ class Rule:
     conclusion_template: str = ""
     notes: str = ""
     effective_date: str = ""
+    rule_name: str = ""
+    rule_version: str = ""
+    legal_source: list[str] = field(default_factory=list)
+    article_number: list[str] = field(default_factory=list)
+    expiry_date: str = ""
+    applicable_conditions: list[str] = field(default_factory=list)
+    excluded_conditions: list[str] = field(default_factory=list)
+    required_facts: list[str] = field(default_factory=list)
+    review_level: str = REVIEW_BLOCK
+    source_verified_date: str = ""
+
+    @property
+    def verified(self) -> bool:
+        """条文是否已标注核验日期；未标注即视为"待法律核验"，不得伪装成已确认。"""
+        return bool(self.source_verified_date)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "version": self.version,
+            "rule_name": self.rule_name,
+            "rule_version": self.rule_version,
             "title": self.title,
             "category": self.category,
             "summary": self.summary,
             "legal_basis": [b.to_dict() for b in self.legal_basis],
+            "legal_source": list(self.legal_source),
+            "article_number": list(self.article_number),
+            "effective_date": self.effective_date,
+            "expiry_date": self.expiry_date,
+            "applicable_conditions": list(self.applicable_conditions),
+            "excluded_conditions": list(self.excluded_conditions),
+            "required_facts": list(self.required_facts),
+            "review_level": self.review_level,
+            "source_verified_date": self.source_verified_date,
             "applies_when": self.applies_when,
             "excludes_when": self.excludes_when,
             "manual_confirm": self.manual_confirm,
             "auto_conclusion": self.auto_conclusion,
             "conclusion_template": self.conclusion_template,
             "notes": self.notes,
-            "effective_date": self.effective_date,
         }
 
 
@@ -94,13 +124,31 @@ class RuleEvaluation:
     def to_dict(self) -> dict[str, Any]:
         return {
             "rule_id": self.rule.id,
-            "rule_version": self.rule.version,
+            "rule_name": self.rule.rule_name or self.rule.title,
+            "rule_version": self.rule.rule_version or self.rule.version,
             "title": self.rule.title,
             "status": self.status,
             "reasons": list(self.reasons),
             "pending_confirmations": list(self.pending_confirmations),
+            "review_level": self.rule.review_level,
+            "required_facts": list(self.rule.required_facts),
+            "source_verified_date": self.rule.source_verified_date,
             "legal_basis": [b.to_dict() for b in self.rule.legal_basis],
         }
+
+
+def _facts_in(cond: dict[str, Any] | None) -> list[str]:
+    """从条件表达式递归提取所依赖的关键事实键。"""
+    if not cond:
+        return []
+    found: list[str] = []
+    for group in ("all", "any", "none"):
+        for item in cond.get(group) or []:
+            found.extend(_facts_in(item))
+    field_name = cond.get("field")
+    if field_name in FACT_KEYS and field_name not in found:
+        found.append(field_name)
+    return found
 
 
 def _eval_condition(cond: dict[str, Any], facts: dict[str, Any]) -> bool | None:
@@ -182,23 +230,44 @@ class RuleSet:
 
     @staticmethod
     def _parse_rule(raw: dict[str, Any]) -> Rule:
+        applies_when = raw.get("applies_when", {})
+        excludes_when = raw.get("excludes_when", {})
+        required = list(raw.get("required_facts") or [])
+        if not required:
+            # 未显式声明时，由条件表达式推导所依赖的关键事实，保证三态语义不被绕过
+            for key in _facts_in(applies_when) + _facts_in(excludes_when):
+                if key not in required:
+                    required.append(key)
+        legal_basis = [
+            LegalBasis(b.get("source", ""), b.get("article", ""), b.get("text", ""))
+            for b in raw.get("legal_basis", [])
+        ]
+        title = raw.get("title", raw["id"])
+        version = raw.get("version", "0.0.0")
         return Rule(
             id=raw["id"],
-            version=raw.get("version", "0.0.0"),
-            title=raw.get("title", raw["id"]),
+            version=version,
+            title=title,
             category=raw.get("category", ""),
             summary=raw.get("summary", ""),
-            legal_basis=[
-                LegalBasis(b.get("source", ""), b.get("article", ""), b.get("text", ""))
-                for b in raw.get("legal_basis", [])
-            ],
-            applies_when=raw.get("applies_when", {}),
-            excludes_when=raw.get("excludes_when", {}),
+            legal_basis=legal_basis,
+            applies_when=applies_when,
+            excludes_when=excludes_when,
             manual_confirm=list(raw.get("manual_confirm", [])),
             auto_conclusion=bool(raw.get("auto_conclusion", False)),
             conclusion_template=raw.get("conclusion_template", ""),
             notes=raw.get("notes", ""),
             effective_date=raw.get("effective_date", ""),
+            rule_name=raw.get("rule_name") or title,
+            rule_version=raw.get("rule_version") or version,
+            legal_source=list(raw.get("legal_source") or [b.source for b in legal_basis]),
+            article_number=list(raw.get("article_number") or [b.article for b in legal_basis]),
+            expiry_date=raw.get("expiry_date") or "",
+            applicable_conditions=list(raw.get("applicable_conditions") or []),
+            excluded_conditions=list(raw.get("excluded_conditions") or []),
+            required_facts=required,
+            review_level=raw.get("review_level") or REVIEW_BLOCK,
+            source_verified_date=raw.get("source_verified_date") or "",
         )
 
     @classmethod
@@ -246,6 +315,14 @@ class RuleSet:
             else:
                 status = STATUS_UNDETERMINED
                 reasons.append("缺少判断所需事实")
+            missing = [k for k in rule.required_facts if facts.get(k) is None]
+            if missing and status == STATUS_APPLICABLE:
+                # 必需事实未核实：即使现有条件看似命中，也不得认定规则适用
+                status = STATUS_UNDETERMINED
+                labels = "、".join(
+                    FACT_BY_KEY[k].label if k in FACT_BY_KEY else k for k in missing
+                )
+                reasons.append(f"必需事实未核实：{labels}")
             confirmed = set(confirmations.get(rule.id, []))
             pending = [c for c in rule.manual_confirm if c not in confirmed]
             results.append(RuleEvaluation(rule=rule, status=status, reasons=reasons, pending_confirmations=pending))
@@ -269,8 +346,17 @@ class RuleSet:
                 {
                     "id": r.id,
                     "version": r.version,
+                    "rule_name": r.rule_name,
+                    "rule_version": r.rule_version,
                     "title": r.title,
                     "legal_basis": [b.to_dict() for b in r.legal_basis],
+                    "legal_source": list(r.legal_source),
+                    "article_number": list(r.article_number),
+                    "effective_date": r.effective_date,
+                    "expiry_date": r.expiry_date,
+                    "required_facts": list(r.required_facts),
+                    "review_level": r.review_level,
+                    "source_verified_date": r.source_verified_date,
                     "manual_confirm": r.manual_confirm,
                 }
                 for r in self.rules

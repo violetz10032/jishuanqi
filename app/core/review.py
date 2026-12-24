@@ -353,20 +353,30 @@ def run_review(
             )
     if rule_evaluations:
         for ev in rule_evaluations:
+            level = _rule_level(ev.rule)
             if ev.status == "applicable" and ev.pending_confirmations:
                 report.add(
                     "RULE_UNCONFIRMED",
-                    LEVEL_ERROR,
+                    level,
                     f"规则 {ev.rule.id} 尚未人工确认",
                     f"待确认 {len(ev.pending_confirmations)} 项：{ev.rule.title}",
                 )
             if ev.status == "undetermined":
                 report.add(
                     "RULE_UNDETERMINED",
-                    LEVEL_ERROR,
+                    level,
                     f"规则 {ev.rule.id} 无法判断",
                     f"{ev.rule.title}：{'；'.join(ev.reasons) or '缺少判断所需事实'}",
                 )
+        unverified = [ev.rule.id for ev in rule_evaluations if not getattr(ev.rule, "verified", False)]
+        if unverified:
+            report.add(
+                "RULES_UNVERIFIED",
+                LEVEL_INFO,
+                "部分规则条文待法律核验",
+                f"{len(unverified)} 条规则未标注条文核验日期：{'、'.join(unverified)}。"
+                "出具正式方案前应逐条核对现行有效文本。",
+            )
     if not results:
         report.add("NO_CLAIMS", LEVEL_ERROR, "没有可分配的债权", "请先录入案件与债权信息")
     debtors = [d for d in (params.get("debtors") or []) if d]
@@ -387,3 +397,10 @@ def run_review(
 
 def _unapplied(result: ClaimResult) -> Decimal:
     return q2(sum((a.unapplied for a in result.applications), ZERO))
+
+
+def _rule_level(rule) -> str:
+    """按规则库声明的复核等级决定阻断/须披露/提示，默认阻断。"""
+    return {"warn": LEVEL_WARNING, "info": LEVEL_INFO}.get(
+        getattr(rule, "review_level", ""), LEVEL_ERROR
+    )

@@ -40,6 +40,8 @@ def main() -> int:
             f"### {r.id} {r.title}",
             "",
             f"- **版本**：{r.version}　**生效日期**：{r.effective_date}　**类别**：{r.category}",
+            f"- **复核等级**：{r.review_level}　**条文核验日期**：{r.source_verified_date or '待法律核验'}",
+            f"- **必需事实**：{'、'.join(r.required_facts) if r.required_facts else '无'}",
             f"- **摘要**：{r.summary}",
             "",
             "**法律依据**",
@@ -49,7 +51,11 @@ def main() -> int:
             lines.append(f"- {b.source}{b.article}")
             if b.text:
                 lines.append(f"  > {b.text}")
-        lines += ["", "**适用条件**", "", "```json"]
+        lines += ["", "**适用条件（人工审读口径）**", ""]
+        lines += [f"- {item}" for item in r.applicable_conditions] or ["- 未声明"]
+        lines += ["", "**排除 / 不适用情形**", ""]
+        lines += [f"- {item}" for item in r.excluded_conditions] or ["- 未声明"]
+        lines += ["", "**适用条件（机器求值）**", "", "```json"]
         lines.append(json.dumps(r.applies_when, ensure_ascii=False, indent=2))
         lines += ["```", "", "**排除条件**", "", "```json"]
         lines.append(json.dumps(r.excludes_when, ensure_ascii=False, indent=2))

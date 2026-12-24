@@ -1,7 +1,7 @@
 {
-  "rules_version": "1.1.0",
-  "updated_at": "2026-12-23",
-  "disclaimer": "本文件是本工具的法律规则配置，不是法律意见。每条规则仅用于提示适用条件并要求人工确认，程序不得据此自动作出法律结论。使用前应逐条核对现行有效的法律、司法解释及本地法院操作规范。",
+  "rules_version": "1.2.0",
+  "updated_at": "2026-12-24",
+  "disclaimer": "本文件是本工具的法律规则配置，不是法律意见。每条规则仅用于提示适用条件并要求人工确认，程序不得据此自动作出法律结论。使用前应逐条核对现行有效的法律、司法解释及本地法院操作规范。 每条规则的 source_verified_date 为空表示条文尚未完成正式核验，应标注为“待法律核验”。",
   "priority_order": [
     {
       "type": "home_buyer",
@@ -97,7 +97,10 @@
           {
             "field": "debtor_type",
             "op": "in",
-            "value": ["natural_person", "other_org"]
+            "value": [
+              "natural_person",
+              "other_org"
+            ]
           }
         ]
       },
@@ -118,7 +121,33 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "可提示适用参与分配程序：扣除执行费用、清偿优先债权后，普通债权按债权比例受偿。",
-      "notes": "参与分配属程序性权利，是否准许由执行法院审查决定，本工具不代法院作出判断。"
+      "notes": "参与分配属程序性权利，是否准许由执行法院审查决定，本工具不代法院作出判断。",
+      "rule_name": "自然人、其他组织参与分配",
+      "rule_version": "1.1.0",
+      "legal_source": [
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》",
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》",
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》"
+      ],
+      "article_number": [
+        "第506条",
+        "第507条",
+        "第508条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "被执行人为公民或者其他组织",
+        "被执行人财产不能清偿所有债权",
+        "其他已取得执行依据的债权人在执行程序开始后、被执行人财产执行终结前申请参与分配"
+      ],
+      "excluded_conditions": [
+        "破产申请已被人民法院裁定受理（应转由破产程序清偿）"
+      ],
+      "required_facts": [
+        "bankruptcy_accepted"
+      ],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-02",
@@ -145,6 +174,11 @@
             "field": "debtor_type",
             "op": "eq",
             "value": "legal_person"
+          },
+          {
+            "field": "bankruptcy_accepted",
+            "op": "eq",
+            "value": false
           }
         ]
       },
@@ -164,7 +198,32 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "可提示按执行措施先后顺序受偿，而非按债权比例分配。",
-      "notes": "首查封优先不等于先起诉优先。存在优先权、担保物权的，仍应先予清偿。"
+      "notes": "首查封优先不等于先起诉优先。存在优先权、担保物权的，仍应先予清偿。",
+      "rule_name": "企业法人按执行措施先后顺序受偿",
+      "rule_version": "1.1.0",
+      "legal_source": [
+        "《最高人民法院关于人民法院执行工作若干问题的规定（试行）》",
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》"
+      ],
+      "article_number": [
+        "第55条",
+        "第514条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "被执行人为企业法人",
+        "各普通债权人对执行标的物均无担保物权",
+        "被执行人未被裁定受理破产；存在当事人不同意移送破产或住所地法院不受理破产情形的，方可按执行措施先后顺序清偿"
+      ],
+      "excluded_conditions": [
+        "破产申请已被人民法院裁定受理",
+        "已进入破产程序，应转由破产程序统一清偿"
+      ],
+      "required_facts": [
+        "bankruptcy_accepted"
+      ],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-03",
@@ -202,7 +261,28 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "需先行审查优先权，再按被执行人主体性质选择分配规则。",
-      "notes": "本规则为流程性审查提示，本身不产生分配结果。"
+      "notes": "本规则为流程性审查提示，本身不产生分配结果。",
+      "rule_name": "多份生效法律文书下多债权人清偿顺序审查",
+      "rule_version": "1.1.0",
+      "legal_source": [
+        "《最高人民法院关于人民法院执行工作若干问题的规定（试行）》",
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》"
+      ],
+      "article_number": [
+        "第55条",
+        "第506条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "存在两份以上生效法律文书",
+        "多个债权人对同一被执行人申请执行"
+      ],
+      "excluded_conditions": [
+        "破产申请已被裁定受理（应转入破产程序处理）"
+      ],
+      "required_facts": [],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-04",
@@ -240,7 +320,27 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "需先确定同一执行依据下各债权人的份额，再分配。",
-      "notes": "份额不明的，法律上视为份额相同，但该认定应由执行法院作出。"
+      "notes": "份额不明的，法律上视为份额相同，但该认定应由执行法院作出。",
+      "rule_name": "一份生效法律文书下多个债权人",
+      "rule_version": "1.0.0",
+      "legal_source": [
+        "《民法典》",
+        "《民法典》"
+      ],
+      "article_number": [
+        "第517条",
+        "第518条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "同一份生效法律文书确定两个以上债权人"
+      ],
+      "excluded_conditions": [
+        "债权人份额已在执行依据中明确且无需再行分配"
+      ],
+      "required_facts": [],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-05",
@@ -284,7 +384,29 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "优先债权应先于普通债权受偿，顺位按规则配置与人工确认结果确定。",
-      "notes": "本工具默认顺位仅供参考，不同优先权之间的竞合须逐案判断，不得直接套用。"
+      "notes": "本工具默认顺位仅供参考，不同优先权之间的竞合须逐案判断，不得直接套用。",
+      "rule_name": "优先债权及担保物权审查",
+      "rule_version": "1.0.0",
+      "legal_source": [
+        "《民法典》",
+        "《民法典》",
+        "《最高人民法院关于首先查封法院与优先债权执行法院处分查封财产有关问题的批复》（法释〔2016〕6号）"
+      ],
+      "article_number": [
+        "第386条",
+        "第414条",
+        "全文"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "有债权人主张抵押权、质权、留置权、建设工程价款优先受偿权、商品房消费者权利等优先受偿权"
+      ],
+      "excluded_conditions": [
+        "优先权已被生效裁判否定或权利人已放弃"
+      ],
+      "required_facts": [],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-06",
@@ -328,7 +450,30 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "加倍部分债务利息按日万分之一点七五计算，基数与起止日须经确认。",
-      "notes": "法释条文表述为“自届满之日起计算”，实务中亦有按届满次日起算的做法，本工具默认次日起算并把该选择写入快照。注：条文中引用的《民事诉讼法》第253条在2023年修正《民事诉讼法》中对应为第264条。"
+      "notes": "法释条文表述为“自届满之日起计算”，实务中亦有按届满次日起算的做法，本工具默认次日起算并把该选择写入快照。注：条文中引用的《民事诉讼法》第253条在2023年修正《民事诉讼法》中对应为第264条。",
+      "rule_name": "加倍部分债务利息计算",
+      "rule_version": "1.0.0",
+      "legal_source": [
+        "《最高人民法院关于执行程序中计算迟延履行期间的债务利息适用法律若干问题的解释》（法释〔2014〕8号）",
+        "《最高人民法院关于执行程序中计算迟延履行期间的债务利息适用法律若干问题的解释》（法释〔2014〕8号）",
+        "《最高人民法院关于执行程序中计算迟延履行期间的债务利息适用法律若干问题的解释》（法释〔2014〕8号）"
+      ],
+      "article_number": [
+        "第1条",
+        "第2条",
+        "第3条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "生效法律文书确定的履行期间已届满",
+        "存在尚未清偿的、除一般债务利息之外的金钱债务"
+      ],
+      "excluded_conditions": [
+        "依法不计入加倍部分债务利息的期间应予扣除，不得计入迟延履行期间"
+      ],
+      "required_facts": [],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-07",
@@ -366,7 +511,28 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "默认按费用、一般利息、本金、加倍部分债务利息的顺序抵充，可另行约定。",
-      "notes": "本工具默认抵充顺序为“实现债权费用→一般债务利息→本金→加倍部分债务利息”，该顺序为可配置项。"
+      "notes": "本工具默认抵充顺序为“实现债权费用→一般债务利息→本金→加倍部分债务利息”，该顺序为可配置项。",
+      "rule_name": "清偿抵充顺序",
+      "rule_version": "1.0.0",
+      "legal_source": [
+        "《最高人民法院关于执行程序中计算迟延履行期间的债务利息适用法律若干问题的解释》（法释〔2014〕8号）",
+        "《民法典》"
+      ],
+      "article_number": [
+        "第4条",
+        "第561条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "存在清偿记录",
+        "被执行人财产不足以清偿全部债务"
+      ],
+      "excluded_conditions": [
+        "当事人对抵充顺序另有约定且不违反法律强制性规定"
+      ],
+      "required_facts": [],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-08",
@@ -398,7 +564,28 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "可分配合计＝到位款项－执行费用。",
-      "notes": "执行费用由执行法院核定，本工具仅按录入金额扣减。"
+      "notes": "执行费用由执行法院核定，本工具仅按录入金额扣减。",
+      "rule_name": "执行费用优先扣除",
+      "rule_version": "1.1.0",
+      "legal_source": [
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》"
+      ],
+      "article_number": [
+        "第508条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "已启动执行款分配程序",
+        "执行所得价款已到位"
+      ],
+      "excluded_conditions": [
+        "执行费用尚未实际发生或已由被执行人另行缴纳"
+      ],
+      "required_facts": [
+        "distribution_started"
+      ],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-09",
@@ -431,7 +618,28 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "需按刑事涉财产执行的法定顺序处理，优先权在医疗费用之后受偿。",
-      "notes": "刑民交叉情形复杂，本工具仅提示顺序，不参与刑事部分的金额认定。"
+      "notes": "刑民交叉情形复杂，本工具仅提示顺序，不参与刑事部分的金额认定。",
+      "rule_name": "刑事裁判涉财产执行与民事执行的竞合",
+      "rule_version": "1.0.0",
+      "legal_source": [
+        "《最高人民法院关于刑事裁判涉财产部分执行的若干规定》（法释〔2014〕13号）"
+      ],
+      "article_number": [
+        "第13条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "同一被执行人同时承担刑事责任与民事责任",
+        "财产不足以支付全部债务"
+      ],
+      "excluded_conditions": [
+        "不存在刑事裁判涉财产部分执行"
+      ],
+      "required_facts": [
+        "cross_criminal"
+      ],
+      "review_level": "block",
+      "source_verified_date": null
     },
     {
       "id": "R-10",
@@ -458,6 +666,11 @@
             "field": "debtor_type",
             "op": "eq",
             "value": "legal_person"
+          },
+          {
+            "field": "bankruptcy_accepted",
+            "op": "eq",
+            "value": false
           }
         ]
       },
@@ -477,7 +690,30 @@
       ],
       "auto_conclusion": false,
       "conclusion_template": "应评估是否移送破产审查；一旦受理破产，按企业破产法顺序清偿。",
-      "notes": "破产受理后，个别清偿行为受限，本工具的分配结果不得再作为执行依据。"
+      "notes": "破产受理后，个别清偿行为受限，本工具的分配结果不得再作为执行依据。",
+      "rule_name": "企业法人破产程序提示",
+      "rule_version": "1.1.0",
+      "legal_source": [
+        "《最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释》",
+        "《中华人民共和国企业破产法》"
+      ],
+      "article_number": [
+        "第511条",
+        "第113条"
+      ],
+      "expiry_date": null,
+      "applicable_conditions": [
+        "被执行人为企业法人",
+        "被执行人符合企业破产法第二条第一款规定情形"
+      ],
+      "excluded_conditions": [
+        "破产申请已被裁定受理（应直接适用破产清偿顺序）"
+      ],
+      "required_facts": [
+        "bankruptcy_accepted"
+      ],
+      "review_level": "block",
+      "source_verified_date": null
     }
   ]
 }

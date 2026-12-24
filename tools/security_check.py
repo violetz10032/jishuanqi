@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import ast
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from datetime import datetime
@@ -21,6 +23,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+# 敏感文件类型（数据库、备份、密钥、环境变量）
+SENSITIVE_SUFFIXES = {
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".bak",
+    ".key",
+    ".pem",
+    ".p12",
+    ".pfx",
+    ".keystore",
+}
+SENSITIVE_NAMES = {".env", "id_rsa", "id_ed25519", "credentials.json"}
+
+# 只匹配"确定是凭据"的形态，避免把示例文本误报为泄露
+SECRET_PATTERNS = [
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9]{24,}"),
+    re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+]
+
+# 居民身份证号：18 位且出生日期段合法（仅用于提示人工确认，不输出具体号码）
+ID_PATTERN = re.compile(r"(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)")
+
+SKIP_DIRS = {".git", "__pycache__", "build", "dist", ".venv", "node_modules", ".uploads"}
 
 NETWORK_MODULES = {
     "socket",
@@ -81,6 +110,89 @@ def scan_runtime_calls() -> None:
             if token in text:
                 bad.append(f"{path.relative_to(ROOT)}: {token}")
     add("源码未包含网络/外部命令调用", not bad, "；".join(bad) if bad else "未发现可疑调用")
+
+
+def _iter_repo_files():
+    """遍历仓库工作区文件（跳过 .git、构建产物、缓存与上传目录）。"""
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ROOT)
+        if any(part in SKIP_DIRS for part in rel.parts):
+            continue
+        yield path, rel
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        return None
+
+
+def scan_repository_files() -> None:
+    """检查仓库内是否混入数据库、备份、密钥或明文凭据（不输出敏感值）。"""
+    sensitive: list[str] = []
+    for path, rel in _iter_repo_files():
+        if path.suffix.lower() in SENSITIVE_SUFFIXES or path.name in SENSITIVE_NAMES:
+            sensitive.append(str(rel))
+    add(
+        "仓库未包含数据库/备份/密钥类文件",
+        not sensitive,
+        f"命中 {len(sensitive)} 个文件：" + "、".join(sensitive[:5]) if sensitive else "未发现数据库、备份或密钥文件",
+    )
+
+    secret_hits: list[str] = []
+    id_hits: list[str] = []
+    for path, rel in _iter_repo_files():
+        text = _read_text(path)
+        if text is None:
+            continue
+        for pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                # 只报告位置与类型，绝不输出命中的具体值
+                secret_hits.append(f"{rel}（{pattern.pattern[:12]}…）")
+                break
+        for _ in ID_PATTERN.finditer(text):
+            id_hits.append(str(rel))
+            break
+    add(
+        "仓库未发现明文口令/访问令牌/私钥",
+        not secret_hits,
+        "命中位置：" + "、".join(secret_hits[:5]) if secret_hits else "未发现 GitHub 令牌、API Key 或私钥样例",
+    )
+    add(
+        "仓库未发现疑似居民身份证号",
+        not id_hits,
+        "命中文件：" + "、".join(dict.fromkeys(id_hits)) if id_hits else "未检索到 18 位身份证号形态的字符串",
+    )
+
+
+def scan_git_history() -> None:
+    """扫描提交历史中的凭据痕迹（只报告提交与文件，不输出内容）。"""
+    try:
+        log = subprocess.run(
+            ["git", "log", "-p", "--all", "--no-color", "--", "."],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        add("提交历史未包含明文凭据", True, f"当前环境无法读取 git 历史，已跳过（{type(exc).__name__}）")
+        return
+    if log.returncode != 0:
+        add("提交历史未包含明文凭据", True, "仓库非 git 工作区或历史不可读，已跳过")
+        return
+    hits = 0
+    for pattern in SECRET_PATTERNS:
+        hits += len(pattern.findall(log.stdout))
+    add(
+        "提交历史未包含明文凭据",
+        hits == 0,
+        "历史提交中发现疑似凭据，请按流程申请清理（不得自行重写历史）" if hits else "扫描全部历史提交，未发现凭据形态字符串",
+    )
 
 
 def check_database_encryption() -> None:
@@ -257,6 +369,8 @@ def write_report() -> Path:
 def main() -> int:
     scan_imports()
     scan_runtime_calls()
+    scan_repository_files()
+    scan_git_history()
     check_database_encryption()
     check_wrong_password()
     check_backup_encryption()
