@@ -1109,7 +1109,7 @@ KV = """
                         size_hint_y: None
                         height: self.minimum_height
                         PrimaryButton:
-                            text: "生成 方案 / 笔录 / Excel / PDF"
+                            text: "生成 方案 / 笔录 / Excel"
                             height: dp(54)
                             on_release: app.do_export()
                         GhostButton:
@@ -2291,7 +2291,7 @@ class ExecFundApp(App):
         elif not self.controller.review_passed():
             bar.text = "复核有错误项 · 请在「导出」页按提示处理后再导出"
         elif not self._last_export_paths:
-            bar.text = "第 5 步 · 去「导出」生成方案 / 笔录 / Excel / PDF"
+            bar.text = "第 5 步 · 去「导出」生成方案 / 笔录 / Excel"
         else:
             bar.text = "已完成 · 可分享文书，或核对历史快照"
 
