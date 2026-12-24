@@ -19,7 +19,11 @@ version = 1.1.0
 # - 必须显式包含 sqlite3、pillow、et_xmlfile、pyjnius，避免 APK 启动或导出缺失原生/辅助库
 # 不打包 reportlab：其 python-for-android 配方从 hg.reportlab.com 下载，该源对 CI 返回 403，
 # 因此安卓端不产出 PDF（Word/Excel 正常），PDF 由桌面端按同一快照导出
-requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
+requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
+
+# 固定 python-for-android 稳定版：master 已改为用 pip 构建 wheel，
+# 对没有 Android wheel 的 C 扩展（pycryptodome 等）会在探测阶段直接失败。
+p4a.branch = v2024.01.21
 
 orientation = portrait
 fullscreen = 0
