@@ -1121,6 +1121,14 @@ KV = """
                         height: self.minimum_height
                         Card:
                             FieldLabel:
+                                text: "操作人"
+                            FormInput:
+                                id: operator
+                                hint_text: "姓名或工号，如：张三"
+                            FieldHint:
+                                text: "会写进核算快照与操作日志，便于事后追溯是谁算的、谁导出的。"
+                        Card:
+                            FieldLabel:
                                 text: "计算口径"
                             BoxLayout:
                                 size_hint_y: None
@@ -2500,6 +2508,7 @@ class ExecFundApp(App):
             return
         s = self.sm.get_screen("work")
         cfg = self.controller.settings()
+        s.ids.operator.text = cfg.get("operator", "")
         s.ids.lpr_verified.active = cfg.get("lpr_verified") == "1"
         s.ids.day_basis.text = "360天制" if cfg.get("day_basis") == "360" else "365天制"
         s.ids.double_start.text = "届满当日起算" if cfg.get("double_start_rule") == "expiry_date" else "届满次日起算"
@@ -2514,7 +2523,8 @@ class ExecFundApp(App):
         self.controller.set_setting(
             "double_start_rule", "expiry_date" if "当日" in s.ids.double_start.text else "next_day"
         )
-        s.ids.settings_msg.text = "计算口径与核对状态已保存，下次核算生效。"
+        self.controller.set_setting("operator", s.ids.operator.text.strip())
+        s.ids.settings_msg.text = "计算口径、操作人与核对状态已保存，下次核算生效。"
         self.toast("设置已保存")
 
     def open_lpr_manager(self) -> None:
