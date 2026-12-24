@@ -758,6 +758,13 @@ KV = """
                     FieldHint:
                         text: "通常填生效日或履行期限届满次日；不填则不计一般利息。"
                     FieldLabel:
+                        text: "一般利息止算日（可留空）"
+                    FormInput:
+                        id: interest_end
+                        hint_text: "YYYY-MM-DD，如 2024-12-31"
+                    FieldHint:
+                        text: "判决/和解约定了利息截止日就填；留空表示算到核算截止日。"
+                    FieldLabel:
                         text: "年利率(%) 或 LPR 倍数（只填一个）"
                     BoxLayout:
                         size_hint_y: None
@@ -1810,6 +1817,7 @@ class ExecFundApp(App):
         s.ids.costs.text = str(claim.court_costs) if claim else "0"
         s.ids.fixed_interest.text = str(claim.fixed_interest) if claim else "0"
         s.ids.interest_start.text = claim.interest_start.isoformat() if claim and claim.interest_start else ""
+        s.ids.interest_end.text = claim.interest_end.isoformat() if claim and claim.interest_end else ""
         seg = claim.rate_segments[0] if claim and claim.rate_segments else None
         s.ids.annual_rate.text = f"{float(seg.annual_rate) * 100:g}" if seg and seg.annual_rate is not None else ""
         s.ids.lpr_multiple.text = str(seg.lpr_multiple) if seg and seg.lpr_multiple is not None else ""
@@ -1853,6 +1861,9 @@ class ExecFundApp(App):
         )
         try:
             start = _parse_date(s.ids.interest_start.text, "计息起算日")
+            interest_end = _parse_date(s.ids.interest_end.text, "计息止算日")
+            if start and interest_end and interest_end < start:
+                raise ValueError("止算日不能早于计息起算日")
             annual = s.ids.annual_rate.text.strip()
             mult = s.ids.lpr_multiple.text.strip()
             lpr_term = "5y" if "5" in s.ids.lpr_term.text else "1y"
@@ -1895,7 +1906,7 @@ class ExecFundApp(App):
                 fixed_interest_date=existing.fixed_interest_date if existing else None,
                 rate_segments=segments,
                 interest_start=start,
-                interest_end=existing.interest_end if existing else None,
+                interest_end=interest_end,
                 payments=payments,
                 priority=Priority(
                     type=ptype,
