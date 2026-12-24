@@ -41,7 +41,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             git zip unzip openjdk-17-jdk python3-pip \
-            autoconf libtool pkg-config zlib1g-dev \
+            autoconf automake libtool libtool-bin libltdl-dev pkg-config zlib1g-dev \
             libncurses-dev libtinfo6 cmake libffi-dev \
             libssl-dev lld
 
@@ -51,13 +51,35 @@ jobs:
           path: |
             .buildozer
             ~/.buildozer
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
-          restore-keys: |
-            buildozer-${{ runner.os }}-
+          # 不用 restore-keys 前缀回退：p4a/NDK 变更后必须重新解包构建，
+          # 否则会复用旧构建产物，导致新机型启动闪退。
+          key: buildozer-v6-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
 
       - name: Install Buildozer & Cython
         run: |
           pip install --upgrade buildozer "cython>=0.29,<3.1"
+
+      - name: Patch buildozer to skip preview build-tools
+        # buildozer 1.5 会无条件选择 sdkmanager 列表中最新的 build-tools，
+        # 该版本目前是预览版（需 --channel 才能安装），导致缺少 aidl 而构建失败。
+        # 这里仅在 CI 中跳过预览版本，选择最新的稳定版 build-tools。
+        run: |
+          python - <<'PY'
+          import pathlib
+          import buildozer
+
+          path = pathlib.Path(buildozer.__file__).parent / "targets" / "android.py"
+          source = path.read_text(encoding="utf-8")
+          old = "            build_tools_versions.append(parse(version))"
+          new = (
+              "            if any(tag in version for tag in ('rc', 'alpha', 'beta')):\n"
+              "                continue\n"
+              "            build_tools_versions.append(parse(version))"
+          )
+          assert old in source, "buildozer 源码结构已变化，需要重新评估该补丁"
+          path.write_text(source.replace(old, new, 1), encoding="utf-8")
+          print("patched:", path)
+          PY
 
       - name: Build Android Debug APK
         run: |
