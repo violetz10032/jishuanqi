@@ -385,8 +385,11 @@ def test_mobile_kv_syntax_and_isolated_imports():
 
     code = (
         "import sys; "
-        "[sys.modules.__setitem__(m, None) for m in ['cryptography','docx','PySide6','sqlcipher3']]; "
+        "[sys.modules.__setitem__(m, None) for m in ['cryptography','docx','PySide6','sqlcipher3','reportlab']]; "
         "import app.mobile.controller as c, app.mobile.crypto_backend as cb; "
+        "from app.service import write_reports; "
+        "import app.export as ex; "
+        "assert ex.export_pdf is None, '缺少 reportlab 时应跳过 PDF 而不是导入失败'; "
         "assert cb.backend_name() in ('pycryptodome', 'cryptography')"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
