@@ -27,12 +27,18 @@ pip install buildozer cython
 
 ## 打包
 
+### 方式一：GitHub Actions 云端自动构建（推荐，无需本地 Linux/WSL 环境）
+
+仓库已内置 [.github/workflows/android.yml](../.github/workflows/android.yml)，推送代码至 `main` 分支或在 GitHub 仓库 **Actions → Build Android APK** 页面点击 **Run workflow**，即可自动在 Ubuntu 环境中运行测试并打包生成 `.apk` 产物（在 Workflow 页面的 **Artifacts → execfund-android-apk** 下载）。
+
+### 方式二：本地 Linux / WSL 环境打包
+
 ```bash
 buildozer -v android debug      # 生成 apk
 buildozer android release       # 生成 aab（上架用）
 ```
 
-产物：`bin/execfund-1.0.0-arm64-v8a-debug.apk`
+产物：`bin/execfund-1.1.0-arm64-v8a-debug.apk`
 
 ## 关键取舍（务必阅读）
 

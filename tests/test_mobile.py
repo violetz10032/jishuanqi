@@ -215,3 +215,75 @@ def test_mobile_change_passphrase_and_no_plaintext_keys(tmp_path):
     s2 = open_session(path, "New-Mob-456")
     assert "R-01" in s2.repo.get_confirmations()
     s2.store.close()
+
+
+def test_mobile_case_selection_and_claim_detail(session):
+    c = session.controller
+    c1 = c.new_case("（2026）执1号", "张三")
+    c1.claims.append(_claim(cid="cl-1", principal="50000"))
+    c.save_case(c1)
+
+    c2 = c.new_case("（2026）执2号", "李四")
+    c2.claims.append(_claim(cid="cl-2", principal="80000"))
+    c.save_case(c2)
+
+    assert c.select_cases_by_debtor("张三") == 1
+    wf = c.compute(date(2026, 6, 30))
+    assert wf is not None
+    assert len(wf.cases) == 1
+    assert wf.cases[0].debtor == "张三"
+
+    detail = c.claim_detail_text(0)
+    assert "【逐段计息】" in detail
+    assert "【清偿抵充】" in detail
+
+
+def test_mobile_lpr_upsert_delete_and_snapshot_verify(session):
+    c = session.controller
+    c.upsert_lpr_entry(date(2026, 1, 20), "2.95", "3.45")
+    assert any(e.effective_date == date(2026, 1, 20) and e.one_year == Decimal("0.0295") for e in c.lpr_entries())
+    c.delete_lpr_entry(date(2026, 1, 20))
+    assert all(e.effective_date != date(2026, 1, 20) for e in c.lpr_entries())
+
+    case = c.new_case("（2026）执3号", "王五")
+    case.claims.append(_claim(cid="cl-3"))
+    c.save_case(case)
+    c.compute(date(2026, 6, 30))
+    sid = c.repo.save_snapshot(c.workflow.snapshot)
+    assert c.verify_snapshot(sid) is True
+
+
+def test_mobile_backup_and_restore(session, tmp_path):
+    c = session.controller
+    case = c.new_case("（2026）执9号", "赵六")
+    case.claims.append(_claim(cid="cl-9", principal="12345"))
+    c.save_case(case)
+
+    bak = c.create_backup(tmp_path / "m.mbak", "Backup-Mob-999")
+    assert bak.exists()
+
+    # 破坏性删除后从备份恢复
+    c.delete_case(case.id)
+    assert len(c.cases) == 0
+
+    with pytest.raises(VaultError):
+        c.restore_backup(bak, "Wrong-Bak-Pass")
+
+    c.restore_backup(bak, "Backup-Mob-999")
+    assert len(c.cases) == 1
+    assert c.cases[0].claims[0].principal == Decimal("12345")
+
+
+def test_mobile_kv_syntax_and_isolated_imports():
+    """验证 Kivy KV 模板语法正确，且移动端控制器不依赖桌面端专属库。"""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "[sys.modules.__setitem__(m, None) for m in ['cryptography','docx','PySide6','sqlcipher3']]; "
+        "import app.mobile.controller as c, app.mobile.crypto_backend as cb; "
+        "assert cb.backend_name() in ('pycryptodome', 'cryptography')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

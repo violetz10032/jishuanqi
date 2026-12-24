@@ -10,10 +10,14 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
+import os
+import shutil
 import sqlite3
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -28,8 +32,29 @@ NS_AUDIT = "audit"
 NS_CONFIRM = "confirm"
 
 VAULT_TAG = b"EXECFUND-VAULT-v1"
+MOBILE_BACKUP_MAGIC = b"EXECFUNDMB1"
+MOBILE_BACKUP_AAD = b"EXECFUND-MOBILE-BACKUP-v1"
 SCHEMA_VERSION = 2
 DEFAULT_CONFIRM_SCOPE = "__global__"
+
+
+def _atomic_write(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
 
 
 class VaultError(RuntimeError):
@@ -237,6 +262,55 @@ class EncryptedStore:
         self._key = key_new
         self.passphrase = new_passphrase
         self._format_version = SCHEMA_VERSION
+
+    def create_backup(self, dest: str | Path, backup_passphrase: str) -> Path:
+        """导出安卓端加密备份（打包 mobile.db 与 mobile.db.meta，经 PBKDF2 + AES-256-GCM 封装）。"""
+        if len(backup_passphrase or "") < 6:
+            raise VaultError("备份口令至少 6 位")
+        self.conn.commit()
+        meta_path = self.path.with_name(self.path.name + ".meta")
+        if not meta_path.exists() or not self.path.exists():
+            raise VaultError("存储文件不存在，无法创建备份")
+        payload = json.dumps(
+            {
+                "v": self._format_version,
+                "meta": meta_path.read_text(encoding="utf-8"),
+                "db_b64": base64.b64encode(self.path.read_bytes()).decode("ascii"),
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        salt = new_salt()
+        key = derive_key(backup_passphrase, salt)
+        blob = MOBILE_BACKUP_MAGIC + salt + seal(key, payload, MOBILE_BACKUP_AAD)
+        return _atomic_write(Path(dest), blob)
+
+    @classmethod
+    def restore_backup(cls, db_path: str | Path, src: str | Path, backup_passphrase: str) -> Path:
+        """原子恢复安卓端加密备份；调用前应先关闭当前 EncryptedStore 连接。"""
+        blob = Path(src).read_bytes()
+        min_len = len(MOBILE_BACKUP_MAGIC) + 16 + 12 + 16
+        if not blob.startswith(MOBILE_BACKUP_MAGIC) or len(blob) < min_len:
+            raise VaultError("备份文件格式不正确或已损坏")
+        body = blob[len(MOBILE_BACKUP_MAGIC) :]
+        salt, encrypted = body[:16], body[16:]
+        key = derive_key(backup_passphrase, salt)
+        try:
+            raw = unseal(key, encrypted, MOBILE_BACKUP_AAD)
+            bundle = json.loads(raw.decode("utf-8"))
+            db_bytes = base64.b64decode(bundle["db_b64"])
+            meta_text = str(bundle["meta"])
+        except Exception as exc:
+            raise VaultError("备份解密失败：口令错误或文件已被篡改") from exc
+
+        target = Path(db_path)
+        meta_target = target.with_name(target.name + ".meta")
+        if target.exists():
+            shutil.copy2(target, target.with_suffix(target.suffix + ".before-restore"))
+        if meta_target.exists():
+            shutil.copy2(meta_target, meta_target.with_suffix(meta_target.suffix + ".before-restore"))
+        _atomic_write(target, db_bytes)
+        _atomic_write(meta_target, meta_text.encode("utf-8"))
+        return target
 
 
 class MobileRepository:

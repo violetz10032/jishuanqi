@@ -10,13 +10,14 @@ source.include_patterns = app/rules/*.json
 source.exclude_dirs = tests,docs,tools,packaging,build,dist,.venv,.git,__pycache__
 source.exclude_patterns = *.pyc,*.spec
 
-version = 1.0.0
+version = 1.1.0
 
 # 说明：
 # - 不打包 python-docx（其依赖 lxml 需交叉编译，失败率高），
 #   Word 输出自动降级为 app/export/docx_lite.py（纯标准库实现）
 # - 不打包 sqlcipher3，安卓端改用「SQLite + 逐记录 AES-256-GCM」
-requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,reportlab
+# - 必须显式包含 sqlite3、pillow、et_xmlfile、pyjnius，避免 APK 启动或导出缺失原生/辅助库
+requirements = python3,kivy==2.3.1,pycryptodome,openpyxl,et_xmlfile,reportlab,pillow,sqlite3,pyjnius
 
 orientation = portrait
 fullscreen = 0

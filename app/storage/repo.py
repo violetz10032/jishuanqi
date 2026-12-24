@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -13,20 +12,11 @@ from typing import Any
 from ..core.interest import LprEntry, LprTable
 from ..core.models import Case
 from ..core.money import D
+from ..service import DEFAULT_CONFIRM_SCOPE, confirmation_scope_for_cases
 from .crypto import EncryptionError, atomic_write_bytes, open_bytes, seal_bytes, sha256_file
 from .db import Database
 
 BUNDLE_MAGIC = b"EXECFUNDDB1"
-DEFAULT_CONFIRM_SCOPE = "__global__"
-
-
-def confirmation_scope_for_cases(cases: list[Case]) -> str:
-    """根据本次参与核算/分配的案件集生成稳定的规则确认作用域，避免跨案继承旧确认。"""
-    ids = sorted({c.id for c in cases if getattr(c, "id", None)})
-    if not ids:
-        return DEFAULT_CONFIRM_SCOPE
-    digest = hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16]
-    return f"batch:{digest}"
 
 
 # ---------- 案件 ----------

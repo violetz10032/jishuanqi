@@ -19,11 +19,18 @@ from ..core.distribution import (
     DistributionRequest,
     DistributionResult,
 )
+from ..core.interest import LprEntry, LprTable
 from ..core.models import DEBTOR_NATURAL, Case, new_entity_id
 from ..core.money import D, fmt
+from ..export.snapshot import compute_payload_hash
 from ..rules.engine import RuleSet
-from ..service import params_from_settings, run_workflow, write_reports
-from ..storage.repo import DEFAULT_CONFIRM_SCOPE, confirmation_scope_for_cases
+from ..service import (
+    DEFAULT_CONFIRM_SCOPE,
+    confirmation_scope_for_cases,
+    params_from_settings,
+    run_workflow,
+    write_reports,
+)
 from .store import EncryptedStore, MobileRepository
 
 
@@ -68,6 +75,7 @@ class MobileController:
         self.repo = repo
         self.rules = rules or RuleSet.load()
         self.cases: list[Case] = []
+        self.selected_case_ids: set[str] = set()
         self.cutoff: date = date.today()
         self.workflow = None
         self._confirm_scope: str = DEFAULT_CONFIRM_SCOPE
@@ -76,7 +84,32 @@ class MobileController:
 
     # ---------- 基础 ----------
     def refresh(self) -> None:
+        old_ids = {c.id for c in self.cases}
         self.cases = self.repo.list_cases()
+        new_ids = {c.id for c in self.cases}
+        if not old_ids:
+            self.selected_case_ids = set(new_ids)
+        else:
+            # 保留已有勾选状态，新增加的案件默认勾选
+            self.selected_case_ids = (self.selected_case_ids & new_ids) | (new_ids - old_ids)
+
+    def set_case_selected(self, case_id: str, selected: bool) -> None:
+        if selected:
+            self.selected_case_ids.add(case_id)
+        else:
+            self.selected_case_ids.discard(case_id)
+
+    def select_all_cases(self) -> None:
+        self.selected_case_ids = {c.id for c in self.cases}
+
+    def select_cases_by_debtor(self, debtor: str) -> int:
+        target = (debtor or "").strip()
+        if not target:
+            return 0
+        matched = {c.id for c in self.cases if (c.debtor or "").strip() == target}
+        if matched:
+            self.selected_case_ids = matched
+        return len(matched)
 
     def case(self, case_id: str) -> Case | None:
         return next((c for c in self.cases if c.id == case_id), None)
@@ -89,6 +122,7 @@ class MobileController:
             debtor_type=debtor_type,
         )
         self.cases.append(case)
+        self.selected_case_ids.add(case.id)
         self.repo.save_case(case)
         return case
 
@@ -125,6 +159,8 @@ class MobileController:
         if case_ids is not None:
             selected = set(case_ids)
             cases = [c for c in all_cases if c.id in selected]
+        elif self.selected_case_ids:
+            cases = [c for c in all_cases if c.id in self.selected_case_ids]
         else:
             cases = all_cases
         if not cases or not any(c.claims for c in cases):
@@ -281,8 +317,62 @@ class MobileController:
             return []
         return [(i.level_label, i.title, i.detail) for i in self.workflow.review.items]
 
+    def claim_detail_text(self, index: int) -> str:
+        """生成单条债权的逐段计息与清偿抵充明细文本（供手机端弹窗查阅）。"""
+        if not self.workflow or index < 0 or index >= len(self.workflow.results):
+            return ""
+        r = self.workflow.results[index]
+        lines = [f"{r.case_no} / {r.creditor}", ""]
+        lines.append("【逐段计息】")
+        if not r.intervals:
+            lines.append("（无计息分段）")
+        for it in r.intervals:
+            lines.append(
+                f"{it.start}~{it.end}（{it.days}天） 基数 {fmt(it.principal_base)} "
+                f"年利率 {float(it.annual_rate) * 100:.4f}% → 一般 {fmt(it.general_interest)}，"
+                f"加倍 {fmt(it.double_interest)}"
+            )
+        lines.append("")
+        lines.append("【清偿抵充】")
+        if not r.applications:
+            lines.append("（无清偿记录）")
+        for a in r.applications:
+            lines.append(
+                f"{a.date} {fmt(a.amount)}元：费用 {fmt(a.to_cost)} / 一般息 {fmt(a.to_general_interest)} / "
+                f"本金 {fmt(a.to_principal)} / 加倍息 {fmt(a.to_double_interest)} / 未分配 {fmt(a.unapplied)}"
+            )
+        if r.warnings:
+            lines.append("")
+            lines.append("【核算提示】")
+            lines.extend(r.warnings)
+        return "\n".join(lines)
+
     def review_passed(self) -> bool:
         return bool(self.workflow and self.workflow.review.passed)
+
+    def verify_snapshot(self, snapshot_id: str) -> bool:
+        snap = self.repo.get_snapshot(snapshot_id)
+        if not snap:
+            return False
+        body = {k: v for k, v in snap.items() if k != "payload_hash"}
+        return compute_payload_hash(body) == snap.get("payload_hash")
+
+    # ---------- LPR 维护 ----------
+    def lpr_entries(self) -> list[LprEntry]:
+        return self.repo.load_lpr().entries
+
+    def upsert_lpr_entry(self, effective_date: date, one_year_percent: Decimal | str, five_year_percent: Decimal | str | None = None) -> None:
+        table = self.repo.load_lpr()
+        one = D(one_year_percent) / Decimal("100")
+        five = D(five_year_percent) / Decimal("100") if five_year_percent not in (None, "") else None
+        kept = [e for e in table.entries if e.effective_date != effective_date]
+        kept.append(LprEntry(effective_date=effective_date, one_year=one, five_year=five))
+        self.repo.save_lpr(LprTable(kept))
+
+    def delete_lpr_entry(self, effective_date: date) -> None:
+        table = self.repo.load_lpr()
+        kept = [e for e in table.entries if e.effective_date != effective_date]
+        self.repo.save_lpr(LprTable(kept))
 
     # ---------- 导出 ----------
     def export(self, out_dir: str | Path, debtor: str = "") -> dict[str, Path]:
@@ -291,6 +381,9 @@ class MobileController:
         if not self.workflow.review.passed:
             raise RuntimeError("复核存在错误项，禁止导出正式文书")
         snapshot = self.workflow.snapshot
+        if not debtor:
+            debtors = [c.debtor.strip() for c in self.workflow.cases if (c.debtor or "").strip()]
+            debtor = debtors[0] if debtors else ""
         paths = write_reports(snapshot, out_dir, debtor=debtor)
         self.repo.save_snapshot(snapshot)
         return paths
@@ -299,6 +392,25 @@ class MobileController:
     def change_passphrase(self, old_passphrase: str, new_passphrase: str) -> None:
         self.repo.store.change_passphrase(old_passphrase, new_passphrase)
         self.repo.log("修改存储口令")
+
+    def create_backup(self, dest: str | Path, backup_passphrase: str) -> Path:
+        path = self.repo.store.create_backup(dest, backup_passphrase)
+        self.repo.log("创建安卓加密备份", path.name)
+        return path
+
+    def restore_backup(self, src: str | Path, backup_passphrase: str) -> None:
+        store = self.repo.store
+        db_path = store.path
+        current_pass = store.passphrase
+        store.close()
+        try:
+            EncryptedStore.restore_backup(db_path, src, backup_passphrase)
+        finally:
+            store.passphrase = current_pass
+            store.open()
+        self.refresh()
+        self.workflow = None
+        self.repo.log("从备份恢复存储", Path(src).name)
 
     # ---------- 设置 ----------
     def settings(self) -> dict[str, str]:

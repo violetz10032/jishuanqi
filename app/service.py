@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -18,6 +19,17 @@ from .export.excel_export import export_excel
 from .export.pdf_export import export_pdf
 from .export.snapshot import build_snapshot
 from .rules.engine import RuleSet, build_facts
+
+DEFAULT_CONFIRM_SCOPE = "__global__"
+
+
+def confirmation_scope_for_cases(cases: list) -> str:
+    """根据本次参与核算/分配的案件集生成稳定的规则确认作用域，避免跨案继承旧确认。"""
+    ids = sorted({c.id for c in cases if getattr(c, "id", None)})
+    if not ids:
+        return DEFAULT_CONFIRM_SCOPE
+    digest = hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16]
+    return f"batch:{digest}"
 
 BUCKET_LABELS = {
     "cost": "实现债权费用",

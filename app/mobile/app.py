@@ -152,6 +152,18 @@ KV = """
                 size_hint_x: None
                 width: dp(90)
                 on_release: app.goto_work()
+        BoxLayout:
+            size_hint_y: None
+            height: dp(38)
+            spacing: dp(6)
+            Button:
+                text: "全选核算"
+                font_name: app.font_name
+                on_release: app.select_all_cases()
+            Button:
+                text: "仅选同被执行人"
+                font_name: app.font_name
+                on_release: app.select_same_debtor()
         ScrollView:
             GridLayout:
                 id: case_list
@@ -532,6 +544,30 @@ KV = """
                             size_hint_x: None
                             width: dp(80)
                             on_release: app.do_compute()
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(36)
+                        spacing: dp(6)
+                        CheckBox:
+                            id: chk_bankruptcy
+                            size_hint_x: None
+                            width: dp(34)
+                        Label:
+                            text: "已受理破产"
+                            font_name: app.font_name
+                            font_size: dp(12)
+                            halign: "left"
+                            text_size: self.size
+                        CheckBox:
+                            id: chk_criminal
+                            size_hint_x: None
+                            width: dp(34)
+                        Label:
+                            text: "涉刑事执行"
+                            font_name: app.font_name
+                            font_size: dp(12)
+                            halign: "left"
+                            text_size: self.size
                     Label:
                         id: calc_msg
                         text: ""
@@ -595,6 +631,25 @@ KV = """
                             font_name: app.font_name
                             text: "按尚未清偿本金"
                             values: ("按尚未清偿本金", "按剩余债权总额")
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(42)
+                        spacing: dp(6)
+                        TextInput:
+                            id: fee_case_no
+                            font_name: app.font_name
+                            multiline: False
+                            hint_text: "费用所属案号（可选）"
+                        CheckBox:
+                            id: fee_offsets_claim
+                            size_hint_x: None
+                            width: dp(36)
+                        Label:
+                            text: "冲抵费用"
+                            font_name: app.font_name
+                            font_size: dp(12)
+                            size_hint_x: None
+                            width: dp(64)
                     BoxLayout:
                         size_hint_y: None
                         height: dp(44)
@@ -683,37 +738,84 @@ KV = """
             TabbedPanelItem:
                 text: "设置"
                 font_name: app.font_name
-                BoxLayout:
-                    orientation: "vertical"
-                    padding: dp(10)
-                    spacing: dp(10)
-                    CheckBox:
-                        id: lpr_verified
+                ScrollView:
+                    GridLayout:
+                        cols: 1
+                        padding: dp(10)
+                        spacing: dp(8)
                         size_hint_y: None
-                        height: dp(30)
-                    Label:
-                        text: "LPR 参数已与官方公布值核对"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(30)
-                    Button:
-                        text: "保存设置"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(48)
-                        on_release: app.save_settings()
-                    Button:
-                        text: "查看操作日志"
-                        font_name: app.font_name
-                        size_hint_y: None
-                        height: dp(48)
-                        on_release: app.show_audit()
-                    Label:
-                        id: settings_msg
-                        text: ""
-                        font_name: app.font_name
-                        text_size: self.width, None
-                        color: 0.35,0.35,0.4,1
+                        height: self.minimum_height
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(38)
+                            spacing: dp(6)
+                            CheckBox:
+                                id: lpr_verified
+                                size_hint_x: None
+                                width: dp(40)
+                            Label:
+                                text: "LPR 参数已与官方公布值核对"
+                                font_name: app.font_name
+                                halign: "left"
+                                text_size: self.size
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(42)
+                            spacing: dp(6)
+                            Spinner:
+                                id: day_basis
+                                font_name: app.font_name
+                                text: "365天制"
+                                values: ("365天制", "360天制")
+                            Spinner:
+                                id: double_start
+                                font_name: app.font_name
+                                text: "届满次日起算"
+                                values: ("届满次日起算", "届满当日起算")
+                        Button:
+                            text: "保存计算口径与设置"
+                            font_name: app.font_name
+                            size_hint_y: None
+                            height: dp(46)
+                            on_release: app.save_settings()
+                        Button:
+                            text: "维护 LPR 参数表"
+                            font_name: app.font_name
+                            size_hint_y: None
+                            height: dp(46)
+                            on_release: app.open_lpr_manager()
+                        Button:
+                            text: "修改存储口令"
+                            font_name: app.font_name
+                            size_hint_y: None
+                            height: dp(46)
+                            on_release: app.open_change_passphrase()
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            Button:
+                                text: "创建加密备份"
+                                font_name: app.font_name
+                                on_release: app.open_create_backup()
+                            Button:
+                                text: "从备份恢复"
+                                font_name: app.font_name
+                                on_release: app.open_restore_backup()
+                        Button:
+                            text: "查看操作日志"
+                            font_name: app.font_name
+                            size_hint_y: None
+                            height: dp(46)
+                            on_release: app.show_audit()
+                        Label:
+                            id: settings_msg
+                            text: ""
+                            font_name: app.font_name
+                            size_hint_y: None
+                            height: dp(64)
+                            text_size: self.width, None
+                            color: 0.35,0.35,0.4,1
 """
 
 
@@ -772,6 +874,7 @@ class ExecFundApp(App):
         self.current_case = None
         self.claim_index: int | None = None
         self._last_export_paths: dict[str, Path] = {}
+        self._last_export_uris: dict[str, object] = {}
 
     # ---------- 生命周期 ----------
     def build(self):
@@ -819,6 +922,7 @@ class ExecFundApp(App):
             return
         self.controller = self.session.controller
         msg.text = ""
+        self.sync_settings_ui()
         self.refresh_cases()
         self.sm.current = "cases"
 
@@ -834,15 +938,38 @@ class ExecFundApp(App):
             return
         for case in self.controller.cases:
             total = sum((c.principal for c in case.claims), Decimal("0"))
+            row = BoxLayout(size_hint_y=None, height=dp(64), spacing=dp(6))
+            cb = CheckBox(active=(case.id in self.controller.selected_case_ids), size_hint_x=None, width=dp(40))
+            cb.bind(active=lambda _w, val, cid=case.id: self.controller.set_case_selected(cid, val))
             btn = Button(
                 text=f"{case.case_no}\n{case.debtor or '（未填被执行人）'}　本金合计 {fmt(total)}",
                 font_name=self.font_name,
-                size_hint_y=None,
-                height=dp(64),
                 halign="left",
             )
             btn.bind(on_release=lambda _b, cid=case.id: self.open_case(cid))
-            grid.add_widget(btn)
+            row.add_widget(cb)
+            row.add_widget(btn)
+            grid.add_widget(row)
+
+    def select_all_cases(self) -> None:
+        if not self.controller:
+            return
+        self.controller.select_all_cases()
+        self.refresh_cases()
+        self.toast(f"已全选 {len(self.controller.selected_case_ids)} 个案件")
+
+    def select_same_debtor(self) -> None:
+        if not self.controller:
+            return
+        target = self.current_case.debtor if self.current_case else ""
+        if not target and self.controller.cases:
+            for c in self.controller.cases:
+                if c.id in self.controller.selected_case_ids and (c.debtor or "").strip():
+                    target = c.debtor
+                    break
+        count = self.controller.select_cases_by_debtor(target)
+        self.refresh_cases()
+        self.toast(f"已筛选同被执行人「{target}」共 {count} 个案件" if count else "请先打开或填写一个含被执行人的案件")
 
     def new_case(self) -> None:
         if not self.controller:
@@ -1053,27 +1180,56 @@ class ExecFundApp(App):
         except ValueError as exc:
             s.ids.calc_msg.text = str(exc)
             return
-        wf = self.controller.compute(cutoff)
+        facts_extra = {
+            "bankruptcy_accepted": s.ids.chk_bankruptcy.active,
+            "cross_criminal": s.ids.chk_criminal.active,
+        }
+        wf = self.controller.compute(cutoff, facts_extra=facts_extra)
         grid = s.ids.result_list
         grid.clear_widgets()
         if wf is None:
             s.ids.calc_msg.text = self.controller.last_error
             return
-        s.ids.calc_msg.text = f"截止 {cutoff}，共 {len(wf.results)} 条债权"
-        for row in self.controller.result_rows():
-            grid.add_widget(
-                Label(
-                    text=f"{row.case_no} / {row.creditor}\n本金 {row.principal}　一般利息 {row.general_interest}\n"
-                    f"加倍 {row.double_interest}　已清偿 {row.paid}　剩余 {row.outstanding}",
-                    font_name=self.font_name,
-                    size_hint_y=None,
-                    height=dp(76),
-                    halign="left",
-                    valign="middle",
-                    text_size=(dp(330), None),
-                )
+        s.ids.calc_msg.text = f"截止 {cutoff}，共 {len(wf.results)} 条债权（点击行看逐段明细）"
+        for idx, row in enumerate(self.controller.result_rows()):
+            btn = Button(
+                text=f"{row.case_no} / {row.creditor}\n本金 {row.principal}　一般利息 {row.general_interest}\n"
+                f"加倍 {row.double_interest}　已清偿 {row.paid}　剩余 {row.outstanding}",
+                font_name=self.font_name,
+                size_hint_y=None,
+                height=dp(78),
+                halign="left",
+                valign="middle",
+                text_size=(dp(310), None),
             )
+            btn.bind(on_release=lambda _b, i=idx: self.show_claim_detail(i))
+            grid.add_widget(btn)
         self.refresh_rules()
+
+    def show_claim_detail(self, index: int) -> None:
+        if not self.controller:
+            return
+        detail = self.controller.claim_detail_text(index)
+        if not detail:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
+        sv = ScrollView()
+        lbl = Label(
+            text=detail,
+            font_name=self.font_name,
+            text_size=(dp(300), None),
+            size_hint_y=None,
+            halign="left",
+            valign="top",
+        )
+        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(12)))
+        sv.add_widget(lbl)
+        box.add_widget(sv)
+        close = Button(text="关闭", font_name=self.font_name, size_hint_y=None, height=dp(44))
+        box.add_widget(close)
+        popup = Popup(title="逐段计息与清偿明细", content=box, size_hint=(0.94, 0.9))
+        close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
 
     def refresh_rules(self) -> None:
         grid = self.sm.get_screen("work").ids.rule_list
@@ -1135,6 +1291,8 @@ class ExecFundApp(App):
                 priority_first=s.ids.priority_first.active,
                 court_costs=s.ids.dist_costs.text or "0",
                 basis=basis,
+                fee_case_no=s.ids.fee_case_no.text.strip(),
+                fee_offsets_claim=s.ids.fee_offsets_claim.active,
             )
         except Exception as exc:
             s.ids.dist_msg.text = str(exc)
@@ -1190,17 +1348,27 @@ class ExecFundApp(App):
         if not self.controller:
             return
         for snap in self.controller.repo.list_snapshots()[:20]:
-            grid.add_widget(
-                Label(
-                    text=f"{snap['id']}　截止 {snap['cutoff']}\n剩余合计 {fmt(snap['total_outstanding'])}　"
-                    f"指纹 {snap['sha256'][:12]}",
-                    font_name=self.font_name,
-                    size_hint_y=None,
-                    height=dp(56),
-                    halign="left",
-                    text_size=(dp(330), None),
-                )
+            btn = Button(
+                text=f"{snap['id']}　截止 {snap['cutoff']}\n剩余合计 {fmt(snap['total_outstanding'])}　"
+                f"指纹 {snap['sha256'][:12]}（点击校验）",
+                font_name=self.font_name,
+                size_hint_y=None,
+                height=dp(58),
+                halign="left",
+                text_size=(dp(310), None),
             )
+            btn.bind(on_release=lambda _b, sid=snap["id"]: self.verify_snapshot_popup(sid))
+            grid.add_widget(btn)
+
+    def verify_snapshot_popup(self, snapshot_id: str) -> None:
+        if not self.controller:
+            return
+        ok = self.controller.verify_snapshot(snapshot_id)
+        self.sm.get_screen("work").ids.export_msg.text = (
+            f"快照 {snapshot_id} 校验通过：内容完整未篡改。"
+            if ok
+            else f"快照 {snapshot_id} 校验失败：内容与指纹不一致！"
+        )
 
     def do_export(self) -> None:
         s = self.sm.get_screen("work")
@@ -1214,30 +1382,69 @@ class ExecFundApp(App):
             s.ids.export_msg.text = str(exc)
             return
         self._last_export_paths = paths
+        self._last_export_uris = self._publish_to_android_downloads(paths)
         lines = ["已生成（同一快照）："]
         for key, p in paths.items():
             lines.append(f"{key.upper()}  {p.name}")
-        lines.append(f"目录：{out}")
+        if self._last_export_uris:
+            lines.append("已同步保存至手机「下载/ExecFund」目录")
+        else:
+            lines.append(f"目录：{out}")
         s.ids.export_msg.text = "\n".join(lines)
         self.refresh_snapshots()
 
+    def _publish_to_android_downloads(self, paths: dict[str, Path]) -> dict[str, object]:
+        """在 Android 10+ (API 29+) 通过 MediaStore.Downloads 写入公共下载目录，无需存储权限。"""
+        uris: dict[str, object] = {}
+        try:
+            from jnius import autoclass  # type: ignore
+
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            ContentValues = autoclass("android.content.ContentValues")
+            MediaStoreDownloads = autoclass("android.provider.MediaStore$Downloads")
+            MediaColumns = autoclass("android.provider.MediaStore$MediaColumns")
+            Environment = autoclass("android.os.Environment")
+
+            activity = PythonActivity.mActivity
+            resolver = activity.getContentResolver()
+            mime_map = {
+                "pdf": "application/pdf",
+                "excel": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "word": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "minutes": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            }
+            for key, file_path in paths.items():
+                values = ContentValues()
+                values.put(MediaColumns.DISPLAY_NAME, file_path.name)
+                values.put(MediaColumns.MIME_TYPE, mime_map.get(key, "application/octet-stream"))
+                values.put(MediaColumns.RELATIVE_PATH, f"{Environment.DIRECTORY_DOWNLOADS}/ExecFund")
+                uri = resolver.insert(MediaStoreDownloads.EXTERNAL_CONTENT_URI, values)
+                if uri is not None:
+                    out_stream = resolver.openOutputStream(uri)
+                    out_stream.write(file_path.read_bytes())
+                    out_stream.close()
+                    uris[key] = uri
+        except Exception:
+            return {}
+        return uris
+
     def share_last_export(self) -> None:
-        """在 Android 11+ 通过系统 Intent 分享导出文件，避免私有目录外部不可见。"""
+        """通过系统 Intent 分享已导出文件（优先使用 MediaStore content:// URI，无需 FileProvider 配置）。"""
         s = self.sm.get_screen("work")
         if not self._last_export_paths:
             s.ids.export_msg.text = "请先导出文书再分享"
             return
+        uri = self._last_export_uris.get("pdf") or next(iter(self._last_export_uris.values()), None)
         target = self._last_export_paths.get("pdf") or next(iter(self._last_export_paths.values()))
         try:
             from jnius import autoclass  # type: ignore
 
             PythonActivity = autoclass("org.kivy.android.PythonActivity")
             Intent = autoclass("android.content.Intent")
-            File = autoclass("java.io.File")
-            FileProvider = autoclass("androidx.core.content.FileProvider")
             activity = PythonActivity.mActivity
-            authority = f"{activity.getPackageName()}.fileprovider"
-            uri = FileProvider.getUriForFile(activity, authority, File(str(target)))
+            if uri is None:
+                s.ids.export_msg.text = f"未生成系统共享 URI，文件位于：{target}"
+                return
             intent = Intent(Intent.ACTION_SEND)
             intent.setType("*/*")
             intent.putExtra(Intent.EXTRA_STREAM, uri)
@@ -1261,20 +1468,202 @@ class ExecFundApp(App):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def sync_settings_ui(self) -> None:
+        if not self.controller:
+            return
+        s = self.sm.get_screen("work")
+        cfg = self.controller.settings()
+        s.ids.lpr_verified.active = cfg.get("lpr_verified") == "1"
+        s.ids.day_basis.text = "360天制" if cfg.get("day_basis") == "360" else "365天制"
+        s.ids.double_start.text = "届满当日起算" if cfg.get("double_start_rule") == "expiry_date" else "届满次日起算"
+
     def save_settings(self) -> None:
         s = self.sm.get_screen("work")
         if not self.controller:
             return
         self.controller.set_setting("lpr_verified", "1" if s.ids.lpr_verified.active else "0")
-        s.ids.settings_msg.text = "设置已保存。LPR 参数需在 PC 端维护后导入，或按需核对。"
+        self.controller.set_setting("day_basis", "360" if "360" in s.ids.day_basis.text else "365")
+        self.controller.set_setting(
+            "double_start_rule", "expiry_date" if "当日" in s.ids.double_start.text else "next_day"
+        )
+        s.ids.settings_msg.text = "计算口径与核对状态已保存，下次核算生效。"
+
+    def open_lpr_manager(self) -> None:
+        if not self.controller:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+        sv = ScrollView()
+        grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter("height"))
+        sv.add_widget(grid)
+
+        def _reload():
+            grid.clear_widgets()
+            for entry in reversed(self.controller.lpr_entries()):
+                row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(4))
+                five = f" / 5Y:{float(entry.five_year) * 100:.2f}%" if entry.five_year else ""
+                row.add_widget(
+                    Label(
+                        text=f"{entry.effective_date}  1Y:{float(entry.one_year) * 100:.2f}%{five}",
+                        font_name=self.font_name,
+                        halign="left",
+                    )
+                )
+                del_btn = Button(text="删", font_name=self.font_name, size_hint_x=None, width=dp(48))
+                del_btn.bind(on_release=lambda _b, d=entry.effective_date: (self.controller.delete_lpr_entry(d), _reload()))
+                row.add_widget(del_btn)
+                grid.add_widget(row)
+
+        _reload()
+        box.add_widget(sv)
+
+        ed_date = TextInput(hint_text="生效日 YYYY-MM-DD", multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(40))
+        add_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
+        ed_1y = TextInput(hint_text="1年期%", multiline=False, font_name=self.font_name)
+        ed_5y = TextInput(hint_text="5年期%(可空)", multiline=False, font_name=self.font_name)
+        add_row.add_widget(ed_1y)
+        add_row.add_widget(ed_5y)
+        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(26), color=(0.85, 0.2, 0.2, 1))
+        box.add_widget(ed_date)
+        box.add_widget(add_row)
+        box.add_widget(msg_lbl)
+
+        btn_row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_add = Button(text="新增/更新", font_name=self.font_name)
+        b_close = Button(text="关闭", font_name=self.font_name)
+        btn_row.add_widget(b_add)
+        btn_row.add_widget(b_close)
+        box.add_widget(btn_row)
+
+        def _on_add(*_):
+            try:
+                d = _parse_date(ed_date.text, "生效日")
+                if d is None:
+                    raise ValueError("请填写生效日")
+                self.controller.upsert_lpr_entry(d, ed_1y.text.strip(), ed_5y.text.strip() or None)
+                ed_date.text = ""
+                ed_1y.text = ""
+                ed_5y.text = ""
+                msg_lbl.text = ""
+                _reload()
+            except Exception as exc:
+                msg_lbl.text = str(exc)
+
+        popup = Popup(title="LPR 参数维护（单位：%）", content=box, size_hint=(0.94, 0.9))
+        b_add.bind(on_release=_on_add)
+        b_close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    def open_change_passphrase(self) -> None:
+        if not self.controller:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        old_pw = TextInput(hint_text="原口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
+        new_pw1 = TextInput(hint_text="新口令（至少 6 位）", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
+        new_pw2 = TextInput(hint_text="确认新口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
+        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(30), color=(0.85, 0.2, 0.2, 1))
+        box.add_widget(old_pw); box.add_widget(new_pw1); box.add_widget(new_pw2); box.add_widget(msg_lbl)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_ok = Button(text="确认修改", font_name=self.font_name)
+        b_cancel = Button(text="取消", font_name=self.font_name)
+        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(title="修改存储口令", content=box, size_hint=(0.9, 0.65))
+
+        def _submit(*_):
+            if new_pw1.text != new_pw2.text:
+                msg_lbl.text = "两次输入的新口令不一致"
+                return
+            try:
+                self.controller.change_passphrase(old_pw.text, new_pw1.text)
+            except Exception as exc:
+                msg_lbl.text = str(exc)
+                return
+            popup.dismiss()
+            self.sm.get_screen("work").ids.settings_msg.text = "存储口令已修改并完成全库重加密。"
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    def _backup_dir(self) -> Path:
+        p = self.db_path().parent / "backups"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def open_create_backup(self) -> None:
+        if not self.controller:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        pw = TextInput(hint_text="设置备份口令（至少 6 位）", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
+        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(36), text_size=(dp(280), None))
+        box.add_widget(pw); box.add_widget(msg_lbl)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_ok = Button(text="生成备份", font_name=self.font_name)
+        b_cancel = Button(text="取消", font_name=self.font_name)
+        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(title="创建加密备份", content=box, size_hint=(0.9, 0.5))
+
+        def _submit(*_):
+            try:
+                dest = self._backup_dir() / f"execfund-{date.today().strftime('%Y%m%d')}.mbak"
+                out = self.controller.create_backup(dest, pw.text)
+            except Exception as exc:
+                msg_lbl.text = str(exc)
+                return
+            popup.dismiss()
+            self.sm.get_screen("work").ids.settings_msg.text = f"备份已保存：{out.name}"
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    def open_restore_backup(self) -> None:
+        if not self.controller:
+            return
+        files = sorted(self._backup_dir().glob("*.mbak"), reverse=True)
+        if not files:
+            self.sm.get_screen("work").ids.settings_msg.text = f"未找到备份文件（目录：{self._backup_dir()}）"
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        sp = Spinner(text=files[0].name, values=[f.name for f in files], font_name=self.font_name, size_hint_y=None, height=dp(44))
+        pw = TextInput(hint_text="输入备份口令", password=True, multiline=False, font_name=self.font_name, size_hint_y=None, height=dp(44))
+        msg_lbl = Label(text="", font_name=self.font_name, size_hint_y=None, height=dp(36), text_size=(dp(280), None))
+        box.add_widget(sp); box.add_widget(pw); box.add_widget(msg_lbl)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_ok = Button(text="确认恢复", font_name=self.font_name)
+        b_cancel = Button(text="取消", font_name=self.font_name)
+        btns.add_widget(b_ok); btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(title="从加密备份恢复", content=box, size_hint=(0.9, 0.55))
+
+        def _submit(*_):
+            try:
+                self.controller.restore_backup(self._backup_dir() / sp.text, pw.text)
+            except Exception as exc:
+                msg_lbl.text = str(exc)
+                return
+            popup.dismiss()
+            self.refresh_cases()
+            self.sync_settings_ui()
+            self.sm.get_screen("work").ids.settings_msg.text = "已从备份恢复数据。"
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
 
     def show_audit(self) -> None:
         if not self.controller:
             return
         rows = self.controller.audit(100)
         text = "\n".join(f"{r['ts']} {r['action']} {r['target']}" for r in rows) or "（暂无日志）"
-        box = BoxLayout(orientation="vertical", padding=dp(8))
-        box.add_widget(Label(text=text, font_name=self.font_name, text_size=(dp(300), None), halign="left"))
+        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
+        sv = ScrollView()
+        lbl = Label(text=text, font_name=self.font_name, text_size=(dp(300), None), size_hint_y=None, halign="left", valign="top")
+        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(12)))
+        sv.add_widget(lbl)
+        box.add_widget(sv)
         close = Button(text="关闭", font_name=self.font_name, size_hint_y=None, height=dp(46))
         box.add_widget(close)
         popup = Popup(title="操作日志", content=box, size_hint=(0.94, 0.9))
