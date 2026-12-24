@@ -548,26 +548,18 @@ KV = """
                         size_hint_y: None
                         height: dp(36)
                         spacing: dp(6)
-                        CheckBox:
-                            id: chk_bankruptcy
-                            size_hint_x: None
-                            width: dp(34)
-                        Label:
-                            text: "已受理破产"
+                        Button:
+                            id: fact_bankruptcy
+                            text: "破产受理：未核实"
                             font_name: app.font_name
-                            font_size: dp(12)
-                            halign: "left"
-                            text_size: self.size
-                        CheckBox:
-                            id: chk_criminal
-                            size_hint_x: None
-                            width: dp(34)
-                        Label:
-                            text: "涉刑事执行"
+                            font_size: dp(11)
+                            on_release: app.cycle_fact("bankruptcy_accepted", "fact_bankruptcy")
+                        Button:
+                            id: fact_criminal
+                            text: "涉刑事：未核实"
                             font_name: app.font_name
-                            font_size: dp(12)
-                            halign: "left"
-                            text_size: self.size
+                            font_size: dp(11)
+                            on_release: app.cycle_fact("cross_criminal", "fact_criminal")
                     Label:
                         id: calc_msg
                         text: ""
@@ -1163,8 +1155,38 @@ class ExecFundApp(App):
         self.sm.current = "case_edit"
 
     # ---------- 工作台 ----------
+    FACT_BUTTON_LABELS = {
+        "bankruptcy_accepted": "破产受理",
+        "cross_criminal": "涉刑事",
+    }
+
+    def cycle_fact(self, key: str, widget_id: str) -> None:
+        """三态循环：未核实 → 已确认存在 → 已确认不存在 → 未核实。"""
+        from ..core.facts import STATE_CHOICES
+
+        current = self.controller.repo.get_setting(f"fact:{key}", "unknown") or "unknown"
+        index = STATE_CHOICES.index(current) if current in STATE_CHOICES else 0
+        self.controller.set_fact(key, STATE_CHOICES[(index + 1) % len(STATE_CHOICES)])
+        self.refresh_fact_buttons()
+
+    def refresh_fact_buttons(self) -> None:
+        from ..core.facts import STATE_LABELS
+
+        try:
+            screen = self.sm.get_screen("work")
+        except Exception:
+            return
+        for key, widget_id in (
+            ("bankruptcy_accepted", "fact_bankruptcy"),
+            ("cross_criminal", "fact_criminal"),
+        ):
+            state = self.controller.repo.get_setting(f"fact:{key}", "unknown") or "unknown"
+            if widget_id in screen.ids:
+                screen.ids[widget_id].text = f"{self.FACT_BUTTON_LABELS[key]}：{STATE_LABELS.get(state, state)}"
+
     def goto_work(self) -> None:
         self.sm.current = "work"
+        self.refresh_fact_buttons()
 
     def goto_cases(self) -> None:
         self.refresh_cases()
@@ -1180,11 +1202,7 @@ class ExecFundApp(App):
         except ValueError as exc:
             s.ids.calc_msg.text = str(exc)
             return
-        facts_extra = {
-            "bankruptcy_accepted": s.ids.chk_bankruptcy.active,
-            "cross_criminal": s.ids.chk_criminal.active,
-        }
-        wf = self.controller.compute(cutoff, facts_extra=facts_extra)
+        wf = self.controller.compute(cutoff)
         grid = s.ids.result_list
         grid.clear_widgets()
         if wf is None:

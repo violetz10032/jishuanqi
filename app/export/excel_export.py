@@ -92,8 +92,12 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     ws = wb.create_sheet("基本信息")
     ws["A1"] = "执行款核算与分配明细"
     ws["A1"].font = TITLE_FONT
+    if (snapshot.get("export_state") or "draft") != "formal":
+        ws["A2"] = "【草稿·待人工复核】本表仅供内部审查，不得作为正式分配方案对外出具"
+        ws["A2"].font = Font(name="微软雅黑", size=10, bold=True, color="C00000")
     info = [
         ("快照编号", snapshot.get("snapshot_id", "")),
+        ("导出状态", snapshot.get("export_state_label", "")),
         ("生成时间", snapshot.get("created_at", "")),
         ("核算截止日", snapshot.get("cutoff", "")),
         ("引擎版本", snapshot.get("engine_version", "")),

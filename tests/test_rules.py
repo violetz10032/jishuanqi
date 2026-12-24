@@ -45,13 +45,25 @@ def test_natural_person_participation():
             claims=[claim(cid="cl2", principal="200")],
         ),
     ]
-    facts = build_facts(cases)
+    facts = build_facts(cases, {"bankruptcy_accepted": "no"})
     rs = make_ruleset()
     evals = {e.rule.id: e for e in rs.evaluate(facts)}
     assert evals["R-01"].status == STATUS_APPLICABLE
     assert evals["R-02"].status == STATUS_NOT_APPLICABLE
     assert evals["R-03"].status == STATUS_APPLICABLE
     assert evals["R-01"].pending_confirmations
+
+
+def test_unverified_facts_never_trigger_rules():
+    """关键事实未核实时，不得判为适用，也不得判为已排除。"""
+    cases = [case(claims=[claim(cid="cl1", principal="100")])]
+    facts = build_facts(cases)
+    assert facts["bankruptcy_accepted"] is None
+    rs = make_ruleset()
+    evals = {e.rule.id: e for e in rs.evaluate(facts)}
+    assert evals["R-01"].status == "undetermined"
+    assert "未核实" in " ".join(evals["R-01"].reasons)
+    assert not evals["R-01"].is_ready
 
 
 def test_legal_person_sequence():
@@ -62,7 +74,7 @@ def test_legal_person_sequence():
             claims=[claim(cid="cl1", principal="100")],
         )
     ]
-    facts = build_facts(cases)
+    facts = build_facts(cases, {"bankruptcy_accepted": "no"})
     rs = make_ruleset()
     evals = {e.rule.id: e for e in rs.evaluate(facts)}
     assert evals["R-02"].status == STATUS_APPLICABLE
@@ -95,7 +107,7 @@ def test_bankruptcy_acceptance_excludes_participation():
 
 def test_confirmations_clear_pending():
     cases = [case(claims=[claim(cid="cl1", principal="100")])]
-    facts = build_facts(cases)
+    facts = build_facts(cases, {"bankruptcy_accepted": "no"})
     rs = make_ruleset()
     rule = rs.rule("R-01")
     evals = rs.evaluate(facts, {"R-01": list(rule.manual_confirm)})

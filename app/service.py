@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .core.distribution import DistributionRequest, DistributionResult, distribute
+from .core.facts import to_fact_values
 from .core.interest import LprTable
 from .core.review import ReviewReport, run_review
 from .core.settlement import EngineParams, compute_cases
@@ -66,6 +67,7 @@ class WorkflowResult:
     review: ReviewReport
     snapshot: dict[str, Any]
     facts: dict[str, Any] = field(default_factory=dict)
+    fact_records: list = field(default_factory=list)
 
 
 def run_workflow(
@@ -78,12 +80,16 @@ def run_workflow(
     params: EngineParams | None = None,
     request: DistributionRequest | None = None,
     facts_extra: dict[str, Any] | None = None,
+    fact_records: list | None = None,
+    export_state: str = "draft",
     meta: dict[str, Any] | None = None,
 ) -> WorkflowResult:
     confirmations = confirmations or {}
     params = params or EngineParams()
     facts_extra = dict(facts_extra or {})
     facts_extra.setdefault("lpr_verified", None)
+    if fact_records:
+        facts_extra.update(to_fact_values(fact_records))
 
     results = compute_cases(cases, cutoff, lpr, params)
     facts = build_facts(cases, facts_extra)
@@ -110,6 +116,7 @@ def run_workflow(
             "params": params.to_dict(),
             "debtors": debtors,
         },
+        fact_records=fact_records,
     )
 
     snapshot = build_snapshot(
@@ -123,6 +130,9 @@ def run_workflow(
         distribution=distribution,
         review=review,
         meta=meta,
+        facts=facts,
+        fact_records=fact_records,
+        export_state=export_state,
     )
 
     return WorkflowResult(
@@ -136,6 +146,7 @@ def run_workflow(
         review=review,
         snapshot=snapshot,
         facts=facts,
+        fact_records=list(fact_records or []),
     )
 
 
@@ -147,9 +158,18 @@ def write_reports(
     prefix: str = "",
     court: str = "",
 ) -> dict[str, Path]:
-    """按同一份快照生成 Word（方案+笔录）、Excel、PDF。"""
+    """按同一份快照生成 Word（方案+笔录）、Excel、PDF。
+
+    导出状态（草稿／正式）由快照自身携带，三份文件一律沿用同一状态，
+    不允许在此处临时提升——正式版必须是重新核算后生成的新快照。
+    """
     from .export.docx_lite import build_docx
+    from .export.snapshot import EXPORT_FORMAL
     from .export.word_export import DOCX_AVAILABLE, export_minutes, export_word
+
+    blocking = int(snapshot.get("review_blocking_count") or 0)
+    if snapshot.get("export_state") == EXPORT_FORMAL and blocking:
+        raise ValueError(f"快照存在 {blocking} 项阻断问题，不得导出正式方案；请重新核算并解决阻断项")
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

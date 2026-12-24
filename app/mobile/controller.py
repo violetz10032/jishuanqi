@@ -146,12 +146,48 @@ class MobileController:
         del case.claims[index]
         self.repo.save_case(case)
 
+    # ---------- 关键事实（三态） ----------
+    def fact_records(self):
+        from ..core.facts import FACT_KEYS, FactRecord
+
+        records = []
+        for key in FACT_KEYS:
+            state = self.repo.get_setting(f"fact:{key}", "unknown") or "unknown"
+            records.append(
+                FactRecord(
+                    key=key,
+                    state=state if state in ("unknown", "yes", "no") else "unknown",
+                    note=self.repo.get_setting(f"fact-note:{key}", "") or "",
+                    evidence=self.repo.get_setting(f"fact-evidence:{key}", "") or "",
+                    confirmed_by=self.repo.get_setting(f"fact-by:{key}", "") or "",
+                    confirmed_at=self.repo.get_setting(f"fact-at:{key}", "") or "",
+                )
+            )
+        return records
+
+    def set_fact(self, key: str, state: str, note: str = "") -> None:
+        from ..core.facts import FactRecord
+
+        record = FactRecord(key=key, state=state, note=note)
+        if state != "unknown":
+            record.confirm(state, by=self.repo.get_setting("operator", "") or "安卓端操作人", note=note)
+            self.repo.set_setting(f"fact-by:{key}", record.confirmed_by)
+            self.repo.set_setting(f"fact-at:{key}", record.confirmed_at)
+        else:
+            self.repo.set_setting(f"fact-by:{key}", "")
+            self.repo.set_setting(f"fact-at:{key}", "")
+        self.repo.set_setting(f"fact:{key}", state)
+        if note:
+            self.repo.set_setting(f"fact-note:{key}", note)
+        self.repo.log("确认关键事实", f"{key}={state}")
+
     # ---------- 核算 ----------
     def compute(
         self,
         cutoff: date,
         facts_extra: dict | None = None,
         case_ids: list[str] | None = None,
+        export_state: str = "draft",
     ):
         self.cutoff = cutoff
         all_cases = [c for c in self.repo.list_cases()]
@@ -182,6 +218,8 @@ class MobileController:
                 params=params,
                 request=None,
                 facts_extra=facts,
+                fact_records=self.fact_records(),
+                export_state=export_state,
                 meta={"platform": "android", "operator": self.repo.get_setting("operator", "")},
             )
         except Exception as exc:
@@ -227,11 +265,9 @@ class MobileController:
                 confirmations=self.repo.get_confirmations(scope=self._confirm_scope),
                 params=params_from_settings(self.repo.all_settings()),
                 request=request,
-                facts_extra={
-                    "bankruptcy_accepted": False,
-                    "cross_criminal": False,
-                    "lpr_verified": self.repo.get_setting("lpr_verified") == "1",
-                },
+                facts_extra={"lpr_verified": self.repo.get_setting("lpr_verified") == "1"},
+                fact_records=self.fact_records(),
+                export_state=self.workflow.snapshot.get("export_state", "draft"),
                 meta={"platform": "android", "operator": self.repo.get_setting("operator", "")},
             )
         except Exception as exc:
@@ -375,11 +411,15 @@ class MobileController:
         self.repo.save_lpr(LprTable(kept))
 
     # ---------- 导出 ----------
-    def export(self, out_dir: str | Path, debtor: str = "") -> dict[str, Path]:
+    def export(self, out_dir: str | Path, debtor: str = "", state: str = "draft") -> dict[str, Path]:
         if self.workflow is None:
             raise RuntimeError("请先执行核算")
-        if not self.workflow.review.passed:
-            raise RuntimeError("复核存在错误项，禁止导出正式文书")
+        if state == "formal" and not self.workflow.review.passed:
+            blocking = len(self.workflow.review.blocking)
+            raise RuntimeError(f"复核存在 {blocking} 项阻断问题，不得生成正式分配方案；可改为导出内部草稿")
+        if self.workflow.snapshot.get("export_state") != state:
+            if self.compute(self.cutoff, export_state=state) is None:
+                raise RuntimeError(self.last_error or "重新核算失败")
         snapshot = self.workflow.snapshot
         if not debtor:
             debtors = [c.debtor.strip() for c in self.workflow.cases if (c.debtor or "").strip()]

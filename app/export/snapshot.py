@@ -30,6 +30,15 @@ def _new_id(cutoff: str) -> str:
     return f"SNAP-{cutoff.replace('-', '')}-{stamp}"
 
 
+EXPORT_DRAFT = "draft"
+EXPORT_FORMAL = "formal"
+
+EXPORT_STATE_LABELS = {
+    EXPORT_DRAFT: "草稿·待人工复核",
+    EXPORT_FORMAL: "正式复核版",
+}
+
+
 def build_snapshot(
     *,
     cases: list,
@@ -42,7 +51,12 @@ def build_snapshot(
     distribution: Any | None,
     review: Any | None,
     meta: dict[str, Any] | None = None,
+    facts: dict[str, Any] | None = None,
+    fact_records: list | None = None,
+    export_state: str = EXPORT_DRAFT,
 ) -> dict[str, Any]:
+    if export_state not in (EXPORT_DRAFT, EXPORT_FORMAL):
+        raise ValueError(f"未知的导出状态：{export_state}")
     meta = meta or {}
     totals = {
         "principal": sum((r.principal_in for r in results), ZERO),
@@ -59,13 +73,19 @@ def build_snapshot(
         "cutoff": cutoff,
         "rules_version": rule_set.version,
         "rules_fingerprint": rule_set.fingerprint,
+        "export_state": export_state,
+        "export_state_label": EXPORT_STATE_LABELS[export_state],
         "params": params,
+        "facts": facts or {},
+        "fact_records": [r.to_dict() for r in (fact_records or [])],
         "cases": [c.to_dict() for c in cases],
         "results": [r.to_dict() for r in results],
         "rule_evaluations": [e.to_dict() for e in rule_evaluations],
         "confirmations": {k: sorted(v) for k, v in confirmations.items()},
         "distribution": distribution.to_dict() if distribution is not None else None,
         "review": review.to_dict() if review is not None else None,
+        "review_passed": bool(getattr(review, "passed", False)),
+        "review_blocking_count": len(list(getattr(review, "blocking", []) or [])),
         "totals": {k: str(v) for k, v in totals.items()},
         "distributable": str(distribution.distributable) if distribution is not None else "",
         "total_outstanding": str(totals["total_outstanding"]),
@@ -84,6 +104,15 @@ def build_snapshot(
         "basis_total": str(distribution.basis_total) if distribution is not None else "",
         "meta": meta,
     }
+    if export_state == EXPORT_FORMAL:
+        blocking = list(getattr(review, "blocking", []) or [])
+        if blocking:
+            titles = "；".join(f"{i.code} {i.title}" for i in blocking[:5])
+            raise ValueError(
+                f"存在 {len(blocking)} 项阻断问题，不得生成正式方案：{titles}"
+                "（可改为导出内部草稿）"
+            )
+
     body["payload_hash"] = compute_payload_hash(body)
     return body
 

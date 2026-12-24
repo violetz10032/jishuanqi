@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 from .distribution import MODE_PROPORTIONAL, DistributionResult
+from .facts import FACT_BY_KEY
 from .money import ZERO, q2
 from .settlement import ClaimResult
 
@@ -23,9 +24,13 @@ LEVEL_ERROR = "error"
 LEVEL_WARNING = "warning"
 LEVEL_INFO = "info"
 
+# 三级复核含义：
+# 错误 = 阻断项，未解决不得生成正式方案（仅可出内部草稿）；
+# 警告 = 须披露项，允许继续，但必须在方案中写明；
+# 提示 = 保留审查记录，不影响导出。
 LEVEL_LABELS = {
-    LEVEL_ERROR: "错误",
-    LEVEL_WARNING: "警告",
+    LEVEL_ERROR: "阻断",
+    LEVEL_WARNING: "须披露",
     LEVEL_INFO: "提示",
 }
 
@@ -76,14 +81,26 @@ class ReviewReport:
     def passed(self) -> bool:
         return not self.errors
 
+    @property
+    def blocking(self) -> list[CheckItem]:
+        """阻断项：存在即不得生成正式方案。"""
+        return self.errors
+
+    @property
+    def disclosable(self) -> list[CheckItem]:
+        """须披露项：正式方案中必须写明。"""
+        return self.warnings
+
     def summary(self) -> str:
-        return f"错误 {len(self.errors)} 项，警告 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
+        return f"阻断 {len(self.errors)} 项，须披露 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "items": [i.to_dict() for i in self.items],
             "summary": self.summary(),
             "passed": self.passed,
+            "blocking_count": len(self.blocking),
+            "disclosable_count": len(self.disclosable),
         }
 
 
@@ -92,6 +109,7 @@ def run_review(
     distribution: DistributionResult | None = None,
     rule_evaluations: list | None = None,
     params: dict[str, Any] | None = None,
+    fact_records: list | None = None,
 ) -> ReviewReport:
     report = ReviewReport()
     params = params or {}
@@ -243,22 +261,33 @@ def run_review(
         for w in distribution.warnings:
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
 
-    # ---- 5. 未核实事项 ----
+    # ---- 5. 未核实事项（阻断） ----
+    for record in fact_records or []:
+        if getattr(record, "is_unknown", False):
+            question = FACT_BY_KEY.get(record.key)
+            report.add(
+                "FACT_UNVERIFIED",
+                LEVEL_ERROR,
+                f"关键事实未核实：{record.label}",
+                f"{question.question if question else ''}"
+                "该事实未核实前，规则审查结论不成立，不得生成正式分配方案。",
+                record.key,
+            )
     if rule_evaluations:
         for ev in rule_evaluations:
             if ev.status == "applicable" and ev.pending_confirmations:
                 report.add(
                     "RULE_UNCONFIRMED",
-                    LEVEL_WARNING,
+                    LEVEL_ERROR,
                     f"规则 {ev.rule.id} 尚未人工确认",
                     f"待确认 {len(ev.pending_confirmations)} 项：{ev.rule.title}",
                 )
             if ev.status == "undetermined":
                 report.add(
                     "RULE_UNDETERMINED",
-                    LEVEL_WARNING,
+                    LEVEL_ERROR,
                     f"规则 {ev.rule.id} 无法判断",
-                    f"{ev.rule.title}：缺少判断所需事实",
+                    f"{ev.rule.title}：{'；'.join(ev.reasons) or '缺少判断所需事实'}",
                 )
     if not results:
         report.add("NO_CLAIMS", LEVEL_ERROR, "没有可分配的债权", "请先录入案件与债权信息")
@@ -271,7 +300,7 @@ def run_review(
             f"检测到被执行人：{'、'.join(debtors)}。请确认系共同/连带被执行人，避免将无关案件混入同一分配方案。",
         )
     if params.get("lpr_verified") is False:
-        report.add("LPR_UNVERIFIED", LEVEL_WARNING, "LPR 参数未核对", "使用前请与官方公布值逐条核对")
+        report.add("LPR_UNVERIFIED", LEVEL_ERROR, "LPR 参数未核对", "使用前请与官方公布值逐条核对")
 
     if not report.items:
         report.add("ALL_PASS", LEVEL_INFO, "全部复核项通过", "未发现异常")

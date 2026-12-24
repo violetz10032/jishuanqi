@@ -17,6 +17,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from ..core.facts import FACT_KEYS, normalize_extra
+
 STATUS_APPLICABLE = "applicable"
 STATUS_NOT_APPLICABLE = "not_applicable"
 STATUS_UNDETERMINED = "undetermined"
@@ -231,6 +233,10 @@ class RuleSet:
             if excluded is True:
                 status = STATUS_EXCLUDED
                 reasons.append("命中排除条件")
+            elif excluded is None:
+                # 排除条件所需事实未核实：既不能说适用，也不能说已排除。
+                status = STATUS_UNDETERMINED
+                reasons.append("排除条件所需事实未核实，不得认定规则不适用")
             elif applies is True:
                 status = STATUS_APPLICABLE
                 reasons.append("命中适用条件")
@@ -326,10 +332,11 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
         "has_home_buyer": has_home_buyer,
         "has_tax": has_tax,
         "has_payment": has_payment,
-        "bankruptcy_accepted": False,
-        "cross_criminal": False,
-        "distribution_started": True,
-        "double_interest_enabled": True,
     }
-    facts.update(extra)
+    # 关键法律事实一律从三态记录取值；未提供即为 None（未核实），
+    # 不得预设为 False——那等于把"尚未调查"当成"已经确认不存在"。
+    for key in FACT_KEYS:
+        facts[key] = None
+    facts.update(normalize_extra(extra))
+    facts["double_interest_enabled"] = True
     return facts

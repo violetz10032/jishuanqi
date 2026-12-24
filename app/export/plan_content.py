@@ -277,6 +277,18 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
     return blocks
 
 
+def _state_blocks(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """草稿标识：未通过正式复核的材料必须一眼可辨。"""
+    if (snapshot.get("export_state") or "draft") == "formal":
+        return []
+    return [
+        {
+            "kind": "small_head",
+            "text": "【草稿·待人工复核】本材料仅供内部审查，存在未解决事项，不得作为正式分配方案对外出具。",
+        }
+    ]
+
+
 def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str = "") -> list[dict[str, Any]]:
     """《执行财产分配方案》全文内容块。"""
     ctx = _snapshot_parts(snapshot, court, debtor)
@@ -285,6 +297,7 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
         {"kind": "court", "text": ctx["court"] or "人民法院"},
         {"kind": "title", "text": "执行财产分配方案"},
     ]
+    blocks.extend(_state_blocks(snapshot))
     blocks.extend(_sections(snapshot, court, debtor))
 
     # 五、分配法律依据
@@ -339,16 +352,21 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
     day = _doc_date(snapshot, meta)
     blocks: list[dict[str, Any]] = [
         {"kind": "title", "text": "合议庭评议笔录"},
-        {"kind": "para", "text": f"评议时间：{day}{meta.get('panel_time', '')}"},
-        {"kind": "para", "text": f"评议地点：{meta.get('panel_place', '') or '本院执行局合议室'}"},
-        {"kind": "para", "text": f"参加人：{members}"},
-        {"kind": "para", "text": f"承办人：{handler}    记录人：{clerk}"},
-        {"kind": "para", "text": "评议记录如下："},
-        {
-            "kind": "para",
-            "text": f"{handler}：现在合议庭对涉及被执行人{name}的执行款分配事项进行合议，先由案件承办人汇报案件情况。",
-        },
     ]
+    blocks.extend(_state_blocks(snapshot))
+    blocks.extend(
+        [
+            {"kind": "para", "text": f"评议时间：{day}{meta.get('panel_time', '')}"},
+            {"kind": "para", "text": f"评议地点：{meta.get('panel_place', '') or '本院执行局合议室'}"},
+            {"kind": "para", "text": f"参加人：{members}"},
+            {"kind": "para", "text": f"承办人：{handler}    记录人：{clerk}"},
+            {"kind": "para", "text": "评议记录如下："},
+            {
+                "kind": "para",
+                "text": f"{handler}：现在合议庭对涉及被执行人{name}的执行款分配事项进行合议，先由案件承办人汇报案件情况。",
+            },
+        ]
+    )
     for block in _sections(snapshot, court, debtor):
         if block["kind"] == "para":
             blocks.append({"kind": "para", "text": f"{handler}：{block['text']}"})

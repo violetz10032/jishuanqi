@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.core.facts import FACT_KEYS
 from app.core.interest import LprTable
 from app.core.models import Claim, Payment, Priority, RateSegment
 from app.mobile.controller import MobileController, open_session
@@ -105,7 +106,42 @@ def test_controller_compute_and_distribute(session):
     assert dist is not None
     assert dist.distributable == Decimal("59500.00")
     assert dist.allocated_total == Decimal("59500.00")
-    assert c.review_passed()
+    # 关键事实全部未核实、规则未确认时，复核不得判为通过
+    assert not c.review_passed()
+
+
+def test_facts_unknown_blocks_formal_export(session, tmp_path):
+    """未核实的关键事实必须阻断正式导出，但允许出内部草稿。"""
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+    with pytest.raises(RuntimeError):
+        c.export(tmp_path / "formal", state="formal")
+    paths = c.export(tmp_path / "draft", state="draft")
+    assert paths["word"].exists()
+
+
+def test_all_facts_verified_allows_formal_export(session, tmp_path):
+    c = session.controller
+    case = c.new_case("（2024）执101号", "李四")
+    case.claims.append(_claim())
+    c.save_case(case)
+    for key in FACT_KEYS:
+        c.set_fact(key, "yes" if key == "distribution_started" else "no")
+    c.repo.set_setting("lpr_verified", "1")
+    wf = c.compute(date(2024, 12, 31))
+    assert wf is not None, c.last_error
+    for ev in wf.evaluations:
+        for text in ev.rule.manual_confirm:
+            c.confirm(ev.rule.id, text, True)
+    c.compute(date(2024, 12, 31))
+    c.distribute("60000", "500")
+    assert c.review_passed(), [i.to_dict() for i in c.workflow.review.items]
+    paths = c.export(tmp_path / "out", state="formal")
+    assert paths["word"].exists()
 
 
 def test_controller_export_three_formats(session, tmp_path):
@@ -132,7 +168,7 @@ def test_export_blocked_when_review_fails(session, tmp_path):
     c.workflow.review.add("MOCK", "error", "模拟错误", "用于验证导出拦截")
     assert not c.review_passed()
     with pytest.raises(RuntimeError):
-        c.export(tmp_path / "out2")
+        c.export(tmp_path / "out2", state="formal")
 
 
 def test_confirmations_persist(session):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -36,6 +38,15 @@ from PySide6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
     QWidget,
+)
+
+from ..core.facts import (
+    FACT_DEFINITIONS,
+    FACT_KEYS,
+    STATE_CHOICES,
+    STATE_LABELS,
+    FactRecord,
+    to_fact_values,
 )
 
 from ..core.distribution import (
@@ -432,6 +443,56 @@ class MainWindow(QMainWindow):
         repo.save_case(self.db, self._current_case)
         self._refresh_claims_table()
 
+    def _build_fact_panel(self) -> QGroupBox:
+        """关键法律事实：三态选择，未核实即阻断正式导出。"""
+        box = QGroupBox("关键法律事实（未核实前不得生成正式方案）")
+        grid = QGridLayout(box)
+        self.fact_combos: dict[str, QComboBox] = {}
+        for row, definition in enumerate(FACT_DEFINITIONS):
+            label = QLabel(definition.label)
+            label.setToolTip(definition.question)
+            combo = QComboBox()
+            for state in STATE_CHOICES:
+                combo.addItem(STATE_LABELS[state], state)
+            saved = self.db.get_setting(f"fact:{definition.key}", "unknown") or "unknown"
+            index = combo.findData(saved)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.currentIndexChanged.connect(lambda _i, k=definition.key: self._on_fact_changed(k))
+            self.fact_combos[definition.key] = combo
+            grid.addWidget(label, row // 2, (row % 2) * 2)
+            grid.addWidget(combo, row // 2, (row % 2) * 2 + 1)
+        return box
+
+    def _on_fact_changed(self, key: str) -> None:
+        combo = self.fact_combos[key]
+        state = combo.currentData()
+        self.db.set_setting(f"fact:{key}", state)
+        if state == "unknown":
+            self.db.set_setting(f"fact-by:{key}", "")
+            self.db.set_setting(f"fact-at:{key}", "")
+        else:
+            self.db.set_setting(f"fact-by:{key}", self.db.get_setting("operator", "") or "本机操作人")
+            self.db.set_setting(f"fact-at:{key}", datetime.now().isoformat(timespec="seconds"))
+        self.db.log("设置关键事实", f"{key}={state}")
+        if self.workflow:
+            self._refresh_review()
+
+    def _fact_records(self) -> list:
+        records = []
+        for key in FACT_KEYS:
+            combo = self.fact_combos.get(key)
+            state = combo.currentData() if combo else "unknown"
+            records.append(
+                FactRecord(
+                    key=key,
+                    state=state,
+                    note=self.db.get_setting(f"fact-note:{key}", "") or "",
+                    confirmed_by=self.db.get_setting(f"fact-by:{key}", "") or "",
+                    confirmed_at=self.db.get_setting(f"fact-at:{key}", "") or "",
+                )
+            )
+        return records
+
     # ================= ② 核算 =================
     def _build_calc_tab(self) -> QWidget:
         w = QWidget()
@@ -440,15 +501,13 @@ class MainWindow(QMainWindow):
         bar.addWidget(QLabel("核算截止日："))
         self.de_cutoff = _date_edit(date.today())
         bar.addWidget(self.de_cutoff)
-        self.chk_bankruptcy = QCheckBox("被执行人已被受理破产")
-        self.chk_criminal = QCheckBox("存在刑事涉财产执行")
-        bar.addWidget(self.chk_bankruptcy)
-        bar.addWidget(self.chk_criminal)
         bar.addStretch(1)
         b = QPushButton("开始核算")
         b.clicked.connect(lambda: self._run(None))
         bar.addWidget(b)
         layout.addLayout(bar)
+
+        layout.addWidget(self._build_fact_panel())
 
         self.lbl_params = QLabel("")
         self.lbl_params.setWordWrap(True)
@@ -487,8 +546,6 @@ class MainWindow(QMainWindow):
         params = params_from_settings(self.db.all_settings())
         lpr = repo.load_lpr(self.db)
         facts_extra = {
-            "bankruptcy_accepted": self.chk_bankruptcy.isChecked(),
-            "cross_criminal": self.chk_criminal.isChecked(),
             "lpr_verified": self.db.get_setting("lpr_verified") == "1",
         }
         try:
@@ -501,6 +558,8 @@ class MainWindow(QMainWindow):
                 params=params,
                 request=request,
                 facts_extra=facts_extra,
+                fact_records=self._fact_records(),
+                export_state=self._export_state(),
                 meta={"operator": self.db.get_setting("operator", "")},
             )
         except Exception as exc:  # 输入错误要明确告知，不能静默
@@ -647,14 +706,7 @@ class MainWindow(QMainWindow):
         repo.set_confirmation(self.db, rule_id, item.text(), ok, scope=self._confirm_scope)
         self.confirmations = repo.get_confirmations(self.db, scope=self._confirm_scope)
         if self.workflow:
-            facts = build_facts(
-                self.workflow.cases,
-                {
-                    "bankruptcy_accepted": self.chk_bankruptcy.isChecked(),
-                    "cross_criminal": self.chk_criminal.isChecked(),
-                    "lpr_verified": self.db.get_setting("lpr_verified") == "1",
-                },
-            )
+            facts = build_facts(self.workflow.cases, to_fact_values(self._fact_records()))
             self.workflow.evaluations = self.rule_set.evaluate(facts, self.confirmations)
             self._refresh_rule_list()
             self._refresh_review()
@@ -864,6 +916,15 @@ class MainWindow(QMainWindow):
         form.addRow("文件名前缀：", self.ed_prefix)
         layout.addLayout(form)
 
+        state_box = QGroupBox("导出状态")
+        state_row = QHBoxLayout(state_box)
+        self.rb_draft = QRadioButton("内部草稿（可带阻断项，全篇标注“草稿·待人工复核”）")
+        self.rb_formal = QRadioButton("正式复核版（阻断项全部解决后方可生成）")
+        self.rb_draft.setChecked(True)
+        state_row.addWidget(self.rb_draft)
+        state_row.addWidget(self.rb_formal)
+        layout.addWidget(state_box)
+
         bar = QHBoxLayout()
         b_all = QPushButton("一键生成 方案 / 笔录 / Excel / PDF")
         b_all.clicked.connect(self._export_all)
@@ -892,17 +953,29 @@ class MainWindow(QMainWindow):
         if path:
             self.ed_outdir.setText(path)
 
+    def _export_state(self) -> str:
+        return "formal" if getattr(self, "rb_formal", None) is not None and self.rb_formal.isChecked() else "draft"
+
     def _ensure_snapshot(self) -> bool:
         if self.workflow is None:
             QMessageBox.warning(self, "提示", "请先执行核算")
             return False
-        if not self.workflow.review.passed:
+        state = self._export_state()
+        if state == "formal" and not self.workflow.review.passed:
+            blocking = self.workflow.review.blocking
+            detail = "\n".join(f"· {i.code} {i.title}" for i in blocking[:8])
             QMessageBox.critical(
                 self,
-                "复核未通过",
-                "复核存在错误项，按开发纪律不得据此出具正式文书。\n请先处理复核问题。",
+                "存在阻断项",
+                f"复核存在 {len(blocking)} 项阻断问题，按开发纪律不得据此出具正式方案：\n\n{detail}\n\n"
+                "可改为导出内部草稿（全篇会标注“草稿·待人工复核”）。",
             )
             return False
+        if self.workflow.snapshot.get("export_state") != state:
+            # 状态变化必须重新核算生成新快照，不得把旧草稿"升级"为正式版
+            self._run(self._last_request)
+            if self.workflow is None or self.workflow.snapshot.get("export_state") != state:
+                return False
         return True
 
     def _export_all(self) -> None:
