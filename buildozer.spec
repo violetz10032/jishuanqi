@@ -24,7 +24,7 @@ requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjn
 # 使用 2026 版 p4a：NDK 28 默认按 16 KB 页对齐原生库；
 # 旧版 p4a/NDK 25 产出的 so 为 4 KB 对齐，在 16 KB 页大小的新机型
 # （Android 15+ / 澎湃 OS 4）上无法加载，表现为启动即闪退。
-p4a.branch = v2026.05.09
+p4a.branch = v2024.01.21
 
 orientation = portrait
 fullscreen = 0
