@@ -315,6 +315,53 @@ def test_mobile_compare_snapshots_reports_changes(session):
     assert "快照" in c.last_error
 
 
+def test_mobile_batch_import_parse_and_apply(session):
+    """批量粘贴导入：表头跳过、坏行标错、同案多债权合并、重复导入不新建案件。"""
+    from app.mobile.importer import SAMPLE_TEXT, apply_rows, parse_rows
+
+    text = "案号,被执行人,债权人,本金,起算日,年利率\n" + SAMPLE_TEXT + "\n缺列的行\n（2024）执103号,王五,丁银行,abc,2024-01-01,6"
+    result = parse_rows(text)
+    assert len(result.rows) == 3 + 2  # 三行正常数据 + 两行坏数据
+    assert len(result.ok_rows) == 3
+    assert len(result.bad_rows) == 2
+    assert "至少要有 4 列" in result.bad_rows[0].error
+    assert "不是数字" in result.bad_rows[1].error
+    first = result.ok_rows[0]
+    assert first.case_no == "（2024）执101号" and first.debtor == "张三"
+    assert first.principal == Decimal("100000")
+    assert first.annual_rate == Decimal("0.06")
+    assert result.ok_rows[2].lpr_multiple == Decimal("1.5")
+    assert "可导入 3 行" in result.preview_text()
+
+    new_cases, new_claims = apply_rows(session.controller, result.ok_rows)
+    assert (new_cases, new_claims) == (2, 3)
+    cases = {c.case_no: c for c in session.controller.cases}
+    assert len(cases["（2024）执101号"].claims) == 2  # 同一案件下两条债权
+    assert cases["（2024）执101号"].claims[0].rate_segments[0].annual_rate == Decimal("0.06")
+
+    # 再导入一次：案件已存在则只追加债权，不重复建案
+    again = parse_rows("（2024）执101号,张三,戊银行,3000,2024-06-01,5")
+    more_cases, more_claims = apply_rows(session.controller, again.ok_rows)
+    assert (more_cases, more_claims) == (0, 1)
+    assert session.controller.case(cases["（2024）执101号"].id).claims[-1].creditor == "戊银行"
+
+
+def test_mobile_import_rate_and_date_variants():
+    from app.mobile.importer import parse_rows
+
+    result = parse_rows(
+        "（2025）执1号,甲,乙,1000,2025/1/5,6%\n"
+        "（2025）执2号,甲,乙,1000,2025.1.5,0.06\n"
+        "（2025）执3号,甲,乙,1000,2025-01-05,LPR5Y1.5\n"
+        "（2025）执4号,甲,乙,1000,2025-06-01,6,2025-01-01\n"
+    )
+    assert result.rows[0].interest_start == date(2025, 1, 5)
+    assert result.rows[0].annual_rate == Decimal("0.06")
+    assert result.rows[1].annual_rate == Decimal("0.06")
+    assert result.rows[2].lpr_multiple == Decimal("1.5") and result.rows[2].lpr_term == "5y"
+    assert not result.rows[3].ok and "止算日不能早于起算日" in result.rows[3].error
+
+
 def test_mobile_kv_syntax_and_isolated_imports():
     """验证 Kivy KV 模板语法正确，且移动端控制器不依赖桌面端专属库。"""
     import subprocess

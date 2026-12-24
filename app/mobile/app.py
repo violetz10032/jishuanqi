@@ -301,6 +301,30 @@ KV = """
             rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(11))
             width: 1.2
 
+<FormTextArea>:
+    font_name: app.font_name
+    font_size: dp(12.5)
+    multiline: True
+    background_normal: ""
+    background_active: ""
+    background_color: 0, 0, 0, 0
+    foreground_color: app.c_text
+    hint_text_color: app.c_disabled
+    cursor_color: app.a_main
+    padding: dp(10), dp(8)
+    canvas.before:
+        Color:
+            rgba: app.c_soft
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(11)]
+        Color:
+            rgba: app.a_main if self.focus else app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(11))
+            width: 1.2
+
 <FormSpinner>:
     font_name: app.font_name
     font_size: dp(13)
@@ -547,6 +571,9 @@ KV = """
         PrimaryButton:
             text: "＋ 新增案件"
             on_release: app.new_case()
+        GhostButton:
+            text: "批量粘贴导入（从 Excel 复制）"
+            on_release: app.open_batch_import()
         GhostButton:
             text: "进入工作台 →"
             on_release: app.goto_work()
@@ -1297,6 +1324,10 @@ class FormSpinner(Spinner):
     """统一样式的下拉选择。"""
 
 
+class FormTextArea(TextInput):
+    """统一样式的多行文本框（粘贴批量导入、备注用）。"""
+
+
 class RoundedButton(Button):
     """圆角扁平按钮基类：颜色来自主题，避免默认灰色方块。"""
 
@@ -1727,6 +1758,82 @@ class ExecFundApp(App):
             return
         case = self.controller.new_case("新案件")
         self.open_case(case.id)
+
+    def open_batch_import(self) -> None:
+        """批量粘贴导入：从 Excel/WPS 复制多行，预览无误后一次写入。"""
+        if not self.controller:
+            return
+        from .importer import SAMPLE_TEXT, apply_rows, parse_rows
+
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        hint = Label(
+            text="每行一条债权：案号,被执行人,债权人,本金,起算日,年利率[,止算日]\n"
+            "年利率可写 6 或 LPR1.5；表头行会自动跳过。",
+            font_name=self.font_name,
+            font_size=dp(11.5),
+            color=self.c_muted,
+            size_hint_y=None,
+            height=dp(44),
+            halign="left",
+            valign="middle",
+            text_size=(dp(290), dp(44)),
+        )
+        area = FormTextArea(hint_text=SAMPLE_TEXT, size_hint_y=None, height=dp(140))
+        preview = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=dp(11.5),
+            color=self.c_text,
+            size_hint_y=None,
+            height=dp(40),
+            halign="left",
+            valign="top",
+            text_size=(dp(290), None),
+        )
+        preview.bind(texture_size=lambda _w, _v: setattr(preview, "height", preview.texture_size[1] + dp(6)))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(preview)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_check = GhostButton(text="解析预览", height=dp(44))
+        b_ok = PrimaryButton(text="确认导入", height=dp(44))
+        b_close = GhostButton(text="关闭", height=dp(44))
+        for b in (b_check, b_ok, b_close):
+            btns.add_widget(b)
+        box.add_widget(hint)
+        box.add_widget(area)
+        box.add_widget(scroll)
+        box.add_widget(btns)
+        popup = Popup(title="批量粘贴导入", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        state: dict[str, object] = {"rows": []}
+
+        def _preview(*_args) -> None:
+            result = parse_rows(area.text)
+            state["rows"] = result.rows
+            preview.text = result.preview_text()
+            if not result.ok_rows:
+                preview.color = self.c_danger
+            else:
+                preview.color = self.c_text
+
+        def _apply(*_args) -> None:
+            rows = state["rows"] or parse_rows(area.text).rows
+            ok_rows = [r for r in rows if r.ok]
+            if not ok_rows:
+                preview.text = "没有可导入的行，请先点「解析预览」检查格式。"
+                preview.color = self.c_danger
+                return
+            new_cases, new_claims = apply_rows(self.controller, ok_rows)
+            self.current_case = None
+            self.refresh_cases()
+            popup.dismiss()
+            s = self.sm.get_screen("cases")
+            s.ids.status.text = f"导入完成：新增 {new_cases} 个案件、{new_claims} 条债权"
+            self.toast("批量导入完成")
+
+        b_check.bind(on_release=_preview)
+        b_ok.bind(on_release=_apply)
+        b_close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
 
     def open_case(self, case_id: str) -> None:
         case = self.controller.case(case_id) if self.controller else None
