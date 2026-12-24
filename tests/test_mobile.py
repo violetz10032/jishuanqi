@@ -325,6 +325,20 @@ def test_mobile_kv_syntax_and_isolated_imports():
     assert proc.returncode == 0, proc.stderr
 
 
+def test_core_imports_without_reportlab():
+    """安卓包不含 reportlab，启动阶段的导入链不得依赖它（否则一开就闪退）。"""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.modules['reportlab'] = None; "
+        "import app.service, app.export.plan_content, app.export.snapshot; "
+        "import app.mobile.controller; print('ok')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
 def _asset_case(controller, case_no: str = "（2024）执201号"):
     case = controller.new_case(case_no, "李四")
     case.assets.append(

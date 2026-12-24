@@ -20,13 +20,10 @@ version = 1.1.0
 # 不打包 reportlab：其 python-for-android 配方从 hg.reportlab.com 下载，该源对 CI 返回 403，
 # 因此安卓端不产出 PDF（Word/Excel 正常），PDF 由桌面端按同一快照导出
 requirements = python3,kivy,pycryptodome,openpyxl,et_xmlfile,pillow,sqlite3,pyjnius
-# 本地配方：charset-normalizer（纯 Python 安装，规避 p4a 平台 wheel 安装失败）
-p4a.local_recipes = ./p4a-recipes
 
-# 使用 2026 版 p4a：NDK 28 默认按 16 KB 页对齐原生库；
-# 旧版 p4a/NDK 25 产出的 so 为 4 KB 对齐，在 16 KB 页大小的新机型
-# （Android 15+ / 澎湃 OS 4）上无法加载，表现为启动即闪退。
-p4a.branch = v2026.05.09
+# 使用经过验证的 p4a 2024 链路（NDK 25b）。2026 版 p4a 改用 pip 构建 wheel，
+# 对没有 Android wheel 的依赖（charset-normalizer 等）在安装阶段直接失败。
+p4a.branch = v2024.01.21
 
 orientation = portrait
 fullscreen = 0
@@ -36,9 +33,9 @@ android.archs = arm64-v8a
 # 不申请任何网络权限
 android.permissions =
 android.accept_sdk_license = True
-android.api = 35
+android.api = 34
 android.minapi = 24
-android.ndk = 28c
+android.ndk = 25b
 
 [buildozer]
 log_level = 2
