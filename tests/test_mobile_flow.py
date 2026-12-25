@@ -396,3 +396,89 @@ def test_write_reports_falls_back_to_pdf_lite(session, tmp_path, monkeypatch):
     assert "pdf" in paths
     assert paths["pdf"].read_bytes().startswith(b"%PDF")
     assert paths["pdf"].stat().st_size > 5000
+
+
+# ---------------------------------------------------------------- 数据安全与大数据量
+
+
+def test_restore_with_wrong_password_keeps_original_data(session, tmp_path):
+    c = session.controller
+    c.save_case(c.new_case("（2025）执安全号", "保全"))
+    backup = c.create_backup(tmp_path / "safe.mbak", "Backup-Pass-123")
+    assert backup.exists()
+    with pytest.raises(Exception):
+        c.restore_backup(backup, "错误口令000")
+    # 恢复失败后原库必须仍可读，且数据没少
+    assert c.repo.get_case(c.cases[0].id) is not None or any(
+        x.case_no == "（2025）执安全号" for x in c.repo.list_cases()
+    )
+
+
+def test_restore_corrupted_backup_keeps_original_data(session, tmp_path):
+    c = session.controller
+    case = c.new_case("（2025）执完整号", "完整")
+    c.save_case(case)
+    backup = c.create_backup(tmp_path / "broken.mbak", "Backup-Pass-123")
+    data = bytearray(backup.read_bytes())
+    data[-40:] = b"\x00" * 40
+    backup.write_bytes(bytes(data))
+    with pytest.raises(Exception):
+        c.restore_backup(backup, "Backup-Pass-123")
+    assert any(x.case_no == "（2025）执完整号" for x in c.repo.list_cases())
+
+
+def test_bulk_import_200_cases_under_control(session, monkeypatch):
+    c = session.controller
+    c.new_task(name="批量任务", debtor="批量被执行人")
+    lines = [f"（2025）执{i}号,批量被执行人,债权人{i},{1000 + i},2025-01-01,6" for i in range(1, 201)]
+    rows = parse_rows("\n".join(lines)).ok_rows
+    assert len(rows) == 200
+    new_cases, new_claims = c.import_rows_atomic(rows)
+    assert (new_cases, new_claims) == (200, 200)
+    assert len(c.task_cases()) == 200
+
+
+def test_multi_priority_order_in_mobile_controller(session):
+    c = session.controller
+    c.new_task(name="优先顺位", debtor="王五")
+    ordinary = c.new_case("（2025）执普通号", "王五")
+    ordinary.claims.append(
+        Claim(id="cl-o", creditor="普通债权人", principal=Decimal("50000"), priority=Priority(type="none"))
+    )
+    secured = c.new_case("（2025）执抵押号", "王五")
+    secured.claims.append(
+        Claim(
+            id="cl-m",
+            creditor="抵押银行",
+            principal=Decimal("50000"),
+            priority=Priority(type="mortgage", secured_amount=Decimal("40000")),
+        )
+    )
+    c.save_case(ordinary)
+    c.save_case(secured)
+    c.attach_cases([ordinary.id, secured.id])
+    assert c.compute(
+        date(2026, 1, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False}
+    ) is not None
+    dist = c.distribute("40000", "0")
+    assert dist is not None
+    lines = {line.creditor: line for line in dist.lines}
+    assert lines["抵押银行"].priority_amount == Decimal("40000.00")
+    assert lines["普通债权人"].total == Decimal("0.00")
+
+
+def test_ui_parse_validation():
+    from app.mobile.ui_util import parse_date, parse_money
+
+    assert parse_date("2026/01/31") == date(2026, 1, 31)
+    assert parse_date("2026.1.31") == date(2026, 1, 31)
+    assert parse_date("") is None
+    for bad in ("2026-13-01", "2026-02-30", "20260131"):
+        with pytest.raises(ValueError):
+            parse_date(bad)
+    assert parse_money("1,000.50") == Decimal("1000.50")
+    assert parse_money("") == Decimal("0")
+    with pytest.raises(ValueError):
+        parse_money("abc")
+    with pytest.raises(ValueError):
+        parse_money("-1")
