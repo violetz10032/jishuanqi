@@ -30,6 +30,7 @@ NS_SNAPSHOT = "snapshot"
 NS_SETTING = "setting"
 NS_AUDIT = "audit"
 NS_CONFIRM = "confirm"
+NS_TASK = "task"
 
 VAULT_TAG = b"EXECFUND-VAULT-v1"
 MOBILE_BACKUP_MAGIC = b"EXECFUNDMB1"
@@ -341,6 +342,35 @@ class MobileRepository:
         case = self.get_case(case_id)
         self.store.delete(NS_CASE, case_id)
         self.log("删除案件", case.case_no if case else case_id)
+
+    # ---- 核算任务 ----
+    def save_task(self, task, *, log: bool = False) -> None:
+        """保存一条核算任务（含界面进度与输入草稿），用于断点续做。
+
+        默认不写审计日志：界面自动保存很频繁，只有状态变化等关键动作才留痕。
+        """
+        task.touch()
+        self.store.put(NS_TASK, task.id, task.to_dict())
+        if log:
+            self.log("保存核算任务", task.display_name, f"状态 {task.status}")
+
+    def list_tasks(self) -> list:
+        from .tasks import MobileTask
+
+        items = [MobileTask.from_dict(v) for _, v in self.store.list(NS_TASK)]
+        items.sort(key=lambda t: t.updated_at, reverse=True)
+        return items
+
+    def get_task(self, task_id: str):
+        from .tasks import MobileTask
+
+        data = self.store.get(NS_TASK, task_id)
+        return MobileTask.from_dict(data) if data else None
+
+    def delete_task(self, task_id: str) -> None:
+        task = self.get_task(task_id)
+        self.store.delete(NS_TASK, task_id)
+        self.log("删除核算任务", task.display_name if task else task_id)
 
     # ---- 快照 ----
     def save_snapshot(self, snapshot: dict) -> str:

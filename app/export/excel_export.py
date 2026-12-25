@@ -108,6 +108,8 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         ("债权余额合计", _num(snapshot.get("total_outstanding", "0"))),
         ("快照指纹", snapshot.get("payload_hash", "")),
     ]
+    if snapshot.get("draft"):
+        info.insert(1, ("材料状态", "草稿／待复核：关键法律事实未核实，不得作为正式分配方案送达"))
     for i, (k, v) in enumerate(info, start=3):
         ws.cell(row=i, column=1, value=k).font = Font(name="微软雅黑", size=10, bold=True)
         cell = _write_cell(ws, i, 2, v)

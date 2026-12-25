@@ -13,7 +13,7 @@ from typing import Any
 
 from .core.distribution import DistributionRequest, DistributionResult, distribute
 from .core.interest import LprTable
-from .core.review import ReviewReport, run_review
+from .core.review import KEY_FACTS, ReviewReport, run_review
 from .core.settlement import EngineParams, compute_cases
 from .export.excel_export import export_excel
 from .export.snapshot import build_snapshot
@@ -100,6 +100,7 @@ def run_workflow(
         if name and name not in debtors:
             debtors.append(name)
 
+    key_facts = {item["field"]: facts.get(item["field"]) for item in KEY_FACTS}
     review = run_review(
         results,
         distribution,
@@ -109,6 +110,7 @@ def run_workflow(
             "params": params.to_dict(),
             "debtors": debtors,
         },
+        key_facts=key_facts,
     )
 
     snapshot = build_snapshot(
@@ -122,6 +124,7 @@ def run_workflow(
         distribution=distribution,
         review=review,
         meta=meta,
+        key_facts=key_facts,
     )
 
     return WorkflowResult(

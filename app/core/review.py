@@ -19,15 +19,34 @@ from .distribution import MODE_PROPORTIONAL, DistributionResult
 from .money import ZERO, q2
 from .settlement import ClaimResult
 
+LEVEL_BLOCKER = "blocker"
 LEVEL_ERROR = "error"
 LEVEL_WARNING = "warning"
 LEVEL_INFO = "info"
 
 LEVEL_LABELS = {
+    LEVEL_BLOCKER: "须核实",
     LEVEL_ERROR: "错误",
     LEVEL_WARNING: "警告",
     LEVEL_INFO: "提示",
 }
+
+# 关键法律事实：三态（是 / 否 / 未核实）。未核实不等于不存在，必须阻断正式文书。
+FACT_UNKNOWN = "unknown"
+KEY_FACTS: tuple[dict[str, str], ...] = (
+    {
+        "field": "bankruptcy_accepted",
+        "label": "被执行人是否已被裁定受理破产",
+        "why": "破产受理后普通债权应通过破产程序受偿，执行中的分配顺序与比例都会改变。",
+        "how": "向承办人核实是否已收到破产受理裁定；确认前请保持「未核实」。",
+    },
+    {
+        "field": "cross_criminal",
+        "label": "是否涉及刑事裁判涉财产执行",
+        "why": "刑民交叉时涉案财物的处置顺序不同，不能直接按普通民事债权分配。",
+        "how": "核对是否存在刑事判决涉财产部分，或公安、检察机关的涉案财物函件。",
+    },
+)
 
 
 @dataclass
@@ -37,6 +56,7 @@ class CheckItem:
     title: str
     detail: str = ""
     subject: str = ""
+    action: str = ""
 
     @property
     def level_label(self) -> str:
@@ -50,6 +70,7 @@ class CheckItem:
             "title": self.title,
             "detail": self.detail,
             "subject": self.subject,
+            "action": self.action,
         }
 
 
@@ -57,8 +78,12 @@ class CheckItem:
 class ReviewReport:
     items: list[CheckItem] = field(default_factory=list)
 
-    def add(self, code: str, level: str, title: str, detail: str = "", subject: str = "") -> None:
-        self.items.append(CheckItem(code, level, title, detail, subject))
+    def add(self, code: str, level: str, title: str, detail: str = "", subject: str = "", action: str = "") -> None:
+        self.items.append(CheckItem(code, level, title, detail, subject, action))
+
+    @property
+    def blockers(self) -> list[CheckItem]:
+        return [i for i in self.items if i.level == LEVEL_BLOCKER]
 
     @property
     def errors(self) -> list[CheckItem]:
@@ -76,14 +101,23 @@ class ReviewReport:
     def passed(self) -> bool:
         return not self.errors
 
+    @property
+    def formal_ready(self) -> bool:
+        """正式文书条件：无计算错误，且关键法律事实均已核实。"""
+        return self.passed and not self.blockers
+
     def summary(self) -> str:
-        return f"错误 {len(self.errors)} 项，警告 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
+        text = f"错误 {len(self.errors)} 项，警告 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
+        if self.blockers:
+            text += f"，须核实 {len(self.blockers)} 项"
+        return text
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "items": [i.to_dict() for i in self.items],
             "summary": self.summary(),
             "passed": self.passed,
+            "formal_ready": self.formal_ready,
         }
 
 
@@ -92,6 +126,7 @@ def run_review(
     distribution: DistributionResult | None = None,
     rule_evaluations: list | None = None,
     params: dict[str, Any] | None = None,
+    key_facts: dict[str, bool | None] | None = None,
 ) -> ReviewReport:
     report = ReviewReport()
     params = params or {}
@@ -243,7 +278,21 @@ def run_review(
         for w in distribution.warnings:
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
 
-    # ---- 5. 未核实事项 ----
+    # ---- 5. 关键法律事实三态核实 ----
+    if key_facts is not None:
+        for meta in KEY_FACTS:
+            value = key_facts.get(meta["field"])
+            if value is None:
+                report.add(
+                    "KEY_FACT_UNKNOWN",
+                    LEVEL_BLOCKER,
+                    f"「{meta['label']}」尚未核实",
+                    meta["why"],
+                    meta["label"],
+                    meta["how"],
+                )
+
+    # ---- 6. 未核实事项 ----
     if rule_evaluations:
         for ev in rule_evaluations:
             if ev.status == "applicable" and ev.pending_confirmations:
@@ -252,6 +301,8 @@ def run_review(
                     LEVEL_WARNING,
                     f"规则 {ev.rule.id} 尚未人工确认",
                     f"待确认 {len(ev.pending_confirmations)} 项：{ev.rule.title}",
+                    "",
+                    "打开「法律事实确认」，逐项勾选已核实的事项后再生成正式文书。",
                 )
             if ev.status == "undetermined":
                 report.add(

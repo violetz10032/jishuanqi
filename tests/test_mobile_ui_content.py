@@ -119,7 +119,7 @@ def test_sample_case_runs_through_mobile_controller(tmp_path):
         c.repo.save_case(guide.build_sample_case())
         c.refresh()
         assert len(c.cases) == 1
-        wf = c.compute(date(2025, 12, 31))
+        wf = c.compute(date(2025, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
         assert wf is not None, c.last_error
         assert len(wf.results) == 2
         assert all(Decimal(r.total_outstanding) >= 0 for r in wf.results)

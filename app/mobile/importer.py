@@ -14,8 +14,9 @@ from decimal import Decimal, InvalidOperation
 
 from ..core.models import Case, Claim, RateSegment, new_entity_id
 
-# 复制自表格时列之间可能是制表符、英文逗号或中文逗号
-SPLIT_PATTERN = re.compile(r"[\t,，;；|]+")
+# 复制自表格时列之间可能是制表符、英文逗号或中文逗号；
+# 必须逐字符切分，不能合并连续分隔符，否则空单元格会被吞掉导致整列左移。
+SPLIT_PATTERN = re.compile(r"[\t,，;；|]")
 
 SAMPLE_TEXT = (
     "（2024）执101号,张三,甲银行,100000,2024-01-01,6\n"
@@ -142,14 +143,21 @@ def parse_rows(text: str) -> ImportResult:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        parts = [p.strip() for p in SPLIT_PATTERN.split(line) if p.strip()]
+        # 保留空字段的位置：从表格复制时空单元格不能直接丢弃，否则后面的列会整体左移
+        parts = [p.strip() for p in SPLIT_PATTERN.split(line)]
+        while parts and parts[-1] == "":
+            parts.pop()
         if "案号" in line and ("被执行人" in line or "本金" in line):
             # 表头（如「案号,被执行人,债权人,本金,起算日,年利率」）直接跳过
             continue
         row = ImportRow(line_no=line_no, raw=line)
         try:
             if len(parts) < 4:
-                raise ValueError("至少要有 4 列：案号,被执行人,债权人,本金")
+                raise ValueError("至少要有 4 列：案号,被执行人,债权人,本金（空列也要保留逗号）")
+            if not parts[0]:
+                raise ValueError("案号为空：请保留该列位置，或在表格中补填案号")
+            if not parts[2]:
+                raise ValueError("债权人为空：请保留该列位置，或在表格中补填债权人")
             row.case_no = parts[0]
             row.debtor = parts[1]
             row.creditor = parts[2]
