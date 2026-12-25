@@ -1,0 +1,735 @@
+"""六步核算流程的交互逻辑：新建 → 案件 → 执行款 → 核算 → 复核 → 导出。
+
+所有金额计算都调用 MobileController（与桌面端共用同一套引擎），
+界面层只负责收集输入、展示结果与提示，不自行计算任何金额。
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from kivy.clock import Clock
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+
+from .tasks import FACT_NO, FACT_OPTIONS, FACT_UNKNOWN, FACT_YES
+from .ui_base import DangerButton, FormSpinner, FormTextArea, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_util import format_money, parse_date, parse_money
+
+STEP_SCREENS = ("task_new", "task_cases", "task_fund", "task_compute", "task_review", "task_export")
+FACT_LABELS = {value: label for value, label in FACT_OPTIONS}
+FACT_VALUES = {label: value for value, label in FACT_OPTIONS}
+
+
+class TaskMixin:
+    """六步流程相关方法（由 ExecFundApp 组装）。"""
+
+    # ---------- 步骤导航 ----------
+    def _goto_step(self, step: int) -> None:
+        if self.sm is None:
+            return
+        step = min(max(int(step), 1), len(STEP_SCREENS))
+        if self.controller is not None and self.controller.task is not None:
+            self.controller.save_task(step=step)
+        self.sm.current = STEP_SCREENS[step - 1]
+
+    def goto_task_new(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        self._editing_new = True
+        draft = self.controller.repo.get_draft("__new_task__") or {}
+        self._new_task_draft = {k: str(v) for k, v in draft.items() if isinstance(v, (str, int, float))}
+        screen = self.sm.get_screen("task_new")
+        screen.ids.name.text = self._new_task_draft.get("name", "")
+        screen.ids.debtor.text = self._new_task_draft.get("debtor", "")
+        screen.ids.amount.text = self._new_task_draft.get("amount", "")
+        screen.ids.cutoff.text = self._new_task_draft.get("cutoff", date.today().isoformat())
+        screen.ids.note.text = self._new_task_draft.get("note", "")
+        self.sm.current = "task_new"
+
+    def goto_task_cases(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        self.refresh_task_cases()
+        self.sm.current = "task_cases"
+
+    def goto_task_fund(self) -> None:
+        if not self.require_login() or self.sm is None or self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        self.sync_fund_form()
+        self.sm.current = "task_fund"
+
+    def goto_task_compute(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.workflow is not None:
+            self.refresh_results()
+        self.sm.current = "task_compute"
+
+    def goto_task_review(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.workflow is None:
+            self.toast("请先完成核算")
+            self._goto_step(4)
+            return
+        self.refresh_review()
+        self._goto_step(5)
+
+    def goto_task_export(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.workflow is None:
+            self.toast("请先完成核算")
+            self._goto_step(4)
+            return
+        self.refresh_export()
+        self._goto_step(6)
+
+    def back_to_task_cases(self) -> None:
+        self.refresh_task_cases()
+        if self.sm is not None:
+            self.sm.current = "task_cases"
+
+    # ---------- 第 1 步：任务信息 ----------
+    def on_task_field(self, field: str, text: str) -> None:
+        """输入即保存：新建阶段存草稿，已有任务直接写入任务记录。"""
+        if self.controller is None:
+            return
+        if getattr(self, "_editing_new", False):
+            self._new_task_draft[field] = text
+            Clock.unschedule(self._persist_new_task_draft)
+            Clock.schedule_once(self._persist_new_task_draft, 0.5)
+            return
+        if self.controller.task is None:
+            return
+        allowed = {"name", "debtor", "amount", "execution_fee", "other_fees", "cutoff", "note", "fee_case_no"}
+        if field not in allowed:
+            return
+        try:
+            self.controller.save_task(**{field: text})
+        except Exception:
+            return
+        Clock.unschedule(self._refresh_home_later)
+        Clock.schedule_once(self._refresh_home_later, 1.0)
+
+    def _persist_new_task_draft(self, *_args) -> None:
+        if self.controller is None:
+            return
+        try:
+            self.controller.repo.save_draft("__new_task__", dict(self._new_task_draft))
+        except Exception:
+            pass
+
+    def _refresh_home_later(self, *_args) -> None:
+        if self.sm is not None and self.sm.current == "home":
+            self.refresh_home()
+
+    def sync_task_form(self) -> None:
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            return
+        task = self.controller.task
+        screen = self.sm.get_screen("task_new")
+        screen.ids.name.text = task.name
+        screen.ids.debtor.text = task.debtor
+        screen.ids.amount.text = task.amount
+        screen.ids.cutoff.text = task.cutoff
+        screen.ids.note.text = task.note
+
+    def submit_task_new(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        screen = self.sm.get_screen("task_new")
+        name = screen.ids.name.text.strip()
+        debtor = screen.ids.debtor.text.strip()
+        amount_text = screen.ids.amount.text.strip()
+        cutoff_text = screen.ids.cutoff.text.strip()
+        try:
+            if not name:
+                raise ValueError("请填写本次核算名称")
+            if not debtor:
+                raise ValueError("请填写被执行人")
+            amount = parse_money(amount_text or "0", "到位执行款")
+            if amount <= 0:
+                raise ValueError("到位执行款必须大于 0")
+            cutoff = parse_date(cutoff_text, "核算截止日") or date.today()
+        except ValueError as exc:
+            self.toast(str(exc))
+            screen.ids.status.text = str(exc)
+            return
+        task = self.controller.new_task(
+            name=name, debtor=debtor, cutoff=cutoff, amount=amount_text, note=screen.ids.note.text
+        )
+        self.controller.save_task(step=2, amount=str(amount), cutoff=cutoff.isoformat())
+        self.controller.repo.clear_draft("__new_task__")
+        self._editing_new = False
+        self._new_task_draft = {}
+        self.refresh_task_cases()
+        self.sm.current = "task_cases"
+        self.toast("已创建核算任务，接着添加案件")
+
+    # ---------- 第 2 步：案件与债权 ----------
+    def refresh_task_cases(self) -> None:
+        if self.sm is None or self.controller is None:
+            return
+        screen = self.sm.get_screen("task_cases")
+        task = self.controller.task
+        cases = self.controller.task_cases()
+        total_claims = sum(len(c.claims) for c in cases)
+        screen.ids.case_summary.text = (
+            f"任务：{task.display_name if task else '—'}　被执行人 {task.debtor if task else '—'}\n"
+            f"已录入 {len(cases)} 个案件、{total_claims} 条债权"
+        )
+        grid = screen.ids.case_list
+        grid.clear_widgets()
+        if not cases:
+            grid.add_widget(
+                InfoRow(
+                    text="还没有案件。可用「手动添加」「批量粘贴」或「从历史复制」三种方式录入；"
+                    "同一被执行人已有案件会自动带入。"
+                )
+            )
+            return
+        for case in cases:
+            card = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+            card.bind(minimum_height=card.setter("height"))
+            head = RowButton(text=f"{case.case_no}\n{case.debtor or '（未填被执行人）'} · {len(case.claims)} 条债权")
+            head.bind(on_release=lambda _b, cid=case.id: self.open_case(cid))
+            card.add_widget(head)
+            for index, claim in enumerate(case.claims):
+                text = f"　{claim.creditor}　本金 {format_money(claim.principal)}"
+                if claim.interest_start:
+                    text += f"　起算 {claim.interest_start.isoformat()}"
+                row = GhostButton(text=text + "　▶", height=dp(40))
+                row.bind(on_release=lambda _b, cid=case.id, i=index: self.edit_claim_of(cid, i))
+                card.add_widget(row)
+            ops = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(6))
+            add_claim = GhostButton(text="＋ 加一条债权", height=dp(38))
+            add_claim.bind(on_release=lambda _b, cid=case.id: self.add_claim_to(cid))
+            remove = DangerButton(text="移出本次", height=dp(38), size_hint_x=None, width=dp(88))
+            remove.bind(on_release=lambda _b, cid=case.id: self.remove_case_from_task(cid))
+            ops.add_widget(add_claim)
+            ops.add_widget(remove)
+            card.add_widget(ops)
+            grid.add_widget(card)
+
+    def manual_add_case(self) -> None:
+        if not self.require_login():
+            return
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        case = self.controller.new_case("新案件", self.controller.task.debtor)
+        self.controller.attach_cases([case.id])
+        self.open_case(case.id)
+        self.toast("已新建案件，请填写案号与债权")
+
+    def remove_case_from_task(self, case_id: str) -> None:
+        case = self.controller.case(case_id)
+        if case is None:
+            return
+
+        def _do() -> None:
+            self.controller.detach_case(case_id)
+            self.refresh_task_cases()
+            self.toast("已移出本次核算（案件仍保留，可在历史中重新加入）")
+
+        self.confirm("移出本次核算", f"把「{case.case_no}」移出本次核算？\n案件本身不会被删除。", _do)
+
+    def submit_task_cases(self) -> None:
+        if not self.require_login():
+            return
+        cases = self.controller.task_cases()
+        if not cases:
+            self.toast("请至少添加一个案件")
+            return
+        if not any(c.claims for c in cases):
+            self.toast("案件还没有债权，请点「＋ 加一条债权」")
+            return
+        self.controller.save_task(step=3)
+        self.goto_task_fund()
+
+    # ---------- 批量粘贴导入 ----------
+    def open_batch_import(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        from .importer import SAMPLE_TEXT, parse_rows
+
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        hint = Label(
+            text="每行一条债权：案号,被执行人,债权人,本金,起算日,年利率[,止算日]\n"
+            "空列要保留逗号；表头行会自动跳过；年利率可写 6 或 LPR1.5。",
+            font_name=self.font_name,
+            font_size=dp(11),
+            color=self.c_muted,
+            size_hint_y=None,
+            height=dp(46),
+            halign="left",
+            valign="middle",
+            text_size=(dp(290), dp(46)),
+        )
+        area = FormTextArea(hint_text=SAMPLE_TEXT, size_hint_y=None, height=dp(120))
+        preview = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(3))
+        preview.bind(minimum_height=preview.setter("height"))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(preview)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        b_check = GhostButton(text="解析预览", height=dp(44))
+        b_ok = PrimaryButton(text="确认导入", height=dp(44))
+        b_close = GhostButton(text="关闭", height=dp(44))
+        for b in (b_check, b_ok, b_close):
+            btns.add_widget(b)
+        box.add_widget(hint)
+        box.add_widget(area)
+        box.add_widget(scroll)
+        box.add_widget(btns)
+        popup = Popup(title="批量粘贴导入", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        state: dict[str, object] = {"rows": []}
+
+        def _render(*_args) -> None:
+            result = parse_rows(area.text)
+            state["rows"] = result.rows
+            preview.clear_widgets()
+            head = Label(
+                text=f"可导入 {len(result.ok_rows)} 行，有问题 {len(result.bad_rows)} 行"
+                if result.rows
+                else "没有可解析的内容：请每行填一条债权。",
+                font_name=self.font_name,
+                font_size=dp(11.5),
+                color=self.c_danger if result.bad_rows else self.c_text,
+                size_hint_y=None,
+                height=dp(22),
+                halign="left",
+                valign="middle",
+                text_size=(dp(290), dp(22)),
+            )
+            preview.add_widget(head)
+            for row in result.rows[:40]:
+                lbl = Label(
+                    text=("✔ " if row.ok else "✘ ") + row.summary(),
+                    font_name=self.font_name,
+                    font_size=dp(11),
+                    color=self.c_text if row.ok else self.c_danger,
+                    size_hint_y=None,
+                    halign="left",
+                    valign="top",
+                )
+                lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(2)))
+                preview.add_widget(lbl)
+            if len(result.rows) > 40:
+                preview.add_widget(InfoRow(text=f"还有 {len(result.rows) - 40} 行未显示"))
+
+        def _apply(*_args) -> None:
+            rows = state["rows"] or parse_rows(area.text).rows
+            ok_rows = [r for r in rows if r.ok]
+            if not ok_rows:
+                _render()
+                return
+            try:
+                new_cases, new_claims = self.controller.import_rows_atomic(ok_rows)
+            except Exception as exc:
+                self.toast(f"导入失败已回滚：{exc}")
+                popup.dismiss()
+                self.refresh_task_cases()
+                return
+            popup.dismiss()
+            self.refresh_task_cases()
+            self.toast(f"导入完成：新增 {new_cases} 个案件、{new_claims} 条债权")
+
+        b_check.bind(on_release=_render)
+        b_ok.bind(on_release=_apply)
+        b_close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    def open_copy_from_history(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        current_id = self.controller.task.id
+        tasks = [t for t in self.controller.tasks() if t.id != current_id]
+        if not tasks:
+            self.toast("还没有其他历史任务可复制")
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        scroll = ScrollView(do_scroll_x=False)
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        grid.bind(minimum_height=grid.setter("height"))
+        scroll.add_widget(grid)
+        box.add_widget(scroll)
+        close = GhostButton(text="关闭", height=dp(44))
+        box.add_widget(close)
+        popup = Popup(title="从历史任务复制", content=box, size_hint=(0.95, 0.86), title_size=dp(15))
+        for task in tasks[:30]:
+            btn = RowButton(
+                text=f"{task.display_name}　{task.status_label}\n"
+                f"被执行人 {task.debtor or '未填'} · 截止 {task.cutoff}"
+            )
+
+            def _pick(_b, tid=task.id) -> None:
+                popup.dismiss()
+                self.choose_copy_options(tid)
+
+            btn.bind(on_release=_pick)
+            grid.add_widget(btn)
+        close.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
+    # ---------- 第 3 步：执行款 ----------
+    def sync_fund_form(self) -> None:
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            return
+        task = self.controller.task
+        screen = self.sm.get_screen("task_fund")
+        screen.ids.fund_amount.text = task.amount
+        screen.ids.fund_fee.text = task.execution_fee
+        screen.ids.fund_other.text = task.other_fees
+        screen.ids.fund_mode.text = "按执行措施先后顺序受偿" if task.mode == "sequential" else "按债权比例分配"
+        screen.ids.fund_basis.text = "按剩余债权总额" if task.basis == "total" else "按尚未清偿本金"
+        screen.ids.priority_first.active = task.priority_first
+        screen.ids.fee_offsets.active = task.fee_offsets
+        screen.ids.fee_case_no.text = task.fee_case_no
+
+    def on_mode_change(self, label: str) -> None:
+        if self.controller is None or self.controller.task is None:
+            return
+        mode = "sequential" if "顺序" in (label or "") else "proportional"
+        if self.controller.task.mode == mode:
+            return
+        self.controller.save_task(mode=mode)
+
+    def _fund_values(self) -> dict:
+        screen = self.sm.get_screen("task_fund")
+        amount = parse_money(screen.ids.fund_amount.text, "到位执行款")
+        if amount <= 0:
+            raise ValueError("到位执行款必须大于 0")
+        fee = parse_money(screen.ids.fund_fee.text, "执行费用")
+        other = parse_money(screen.ids.fund_other.text, "其他扣除费用")
+        if fee + other > amount:
+            raise ValueError("执行费用与其他扣除合计不能超过到位款项")
+        return {
+            "amount": amount,
+            "execution_fee": fee,
+            "court_costs": other,
+            "mode": "sequential" if "顺序" in screen.ids.fund_mode.text else "proportional",
+            "basis": "total" if "总额" in screen.ids.fund_basis.text else "principal",
+            "priority_first": screen.ids.priority_first.active,
+            "fee_offsets": screen.ids.fee_offsets.active,
+            "fee_case_no": screen.ids.fee_case_no.text.strip(),
+        }
+
+    # ---------- 第 4 步：自动核算 ----------
+    def run_compute(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        try:
+            values = self._fund_values()
+        except ValueError as exc:
+            self.sm.get_screen("task_fund").ids.fund_msg.text = str(exc)
+            return
+        self._fund_cache = values
+        self.controller.save_task(
+            amount=str(values["amount"]),
+            execution_fee=str(values["execution_fee"]),
+            other_fees=str(values["court_costs"]),
+            mode=values["mode"],
+            basis=values["basis"],
+            priority_first=values["priority_first"],
+            fee_offsets=values["fee_offsets"],
+            fee_case_no=values["fee_case_no"],
+            step=4,
+        )
+        self.sm.current = "task_compute"
+        screen = self.sm.get_screen("task_compute")
+        screen.ids.result_list.clear_widgets()
+        screen.ids.progress.text = "正在读取案件与债权信息…"
+        screen.ids.total_text.text = "正在核算…"
+        Clock.schedule_once(lambda _dt: self._compute_progress(1), 0.12)
+
+    def _compute_progress(self, stage: int) -> None:
+        if self.sm is None:
+            return
+        screen = self.sm.get_screen("task_compute")
+        texts = {
+            1: "正在计算一般债务利息与利率分段…",
+            2: "正在计算加倍部分债务利息与清偿抵充…",
+            3: "正在按规则分配并复核金额平衡…",
+        }
+        if stage in texts:
+            screen.ids.progress.text = texts[stage]
+            Clock.schedule_once(lambda _dt: self._compute_progress(stage + 1), 0.12)
+            return
+        self._do_compute()
+
+    def _do_compute(self) -> None:
+        screen = self.sm.get_screen("task_compute")
+        try:
+            cutoff = parse_date(self.controller.task.cutoff, "核算截止日") or date.today()
+        except ValueError as exc:
+            screen.ids.progress.text = str(exc)
+            return
+        wf = self.controller.compute(cutoff)
+        if wf is None:
+            screen.ids.progress.text = self.controller.last_error
+            screen.ids.total_text.text = "核算失败"
+            return
+        values = getattr(self, "_fund_cache", None) or self._fund_values()
+        dist = self.controller.distribute(
+            values["amount"],
+            values["execution_fee"],
+            mode=values["mode"],
+            priority_first=values["priority_first"],
+            court_costs=values["court_costs"],
+            basis=values["basis"],
+            fee_case_no=values["fee_case_no"],
+            fee_offsets_claim=values["fee_offsets"],
+        )
+        if dist is None:
+            screen.ids.progress.text = f"分配未完成：{self.controller.last_error}"
+        self.refresh_results()
+        self.controller.save_task(step=4)
+        self.toast("核算完成，请核对金额后进入复核")
+
+    def refresh_results(self) -> None:
+        if self.sm is None or self.controller is None:
+            return
+        screen = self.sm.get_screen("task_compute")
+        wf = self.controller.workflow
+        grid = screen.ids.result_list
+        grid.clear_widgets()
+        if wf is None:
+            screen.ids.total_text.text = "尚未核算"
+            screen.ids.progress.text = "点下面「开始核算」，本金、利息、清偿抵充与分配一次算完。"
+            return
+        dist = wf.distribution
+        rows = self.controller.result_rows()
+        total_outstanding = wf.snapshot.get("total_outstanding", "0")
+        screen.ids.total_text.text = f"剩余债权合计 {format_money(total_outstanding)} 元"
+        if dist is None:
+            screen.ids.progress.text = f"共 {len(rows)} 条债权，尚未分配。"
+        else:
+            closed = dist.allocated_total + dist.unallocated == dist.distributable
+            screen.ids.progress.text = (
+                f"共 {len(rows)} 条债权；可分配 {format_money(dist.distributable)} 元，"
+                f"已分 {format_money(dist.allocated_total)} 元，未分 {format_money(dist.unallocated)} 元；"
+                f"金额闭合校验{'通过' if closed else '不通过'}。"
+            )
+        for idx, row in enumerate(rows):
+            text = (
+                f"{row.case_no} / {row.creditor}\n"
+                f"本金 {row.principal}　一般利息 {row.general_interest}\n"
+                f"加倍利息 {row.double_interest}　已清偿 {row.paid}\n"
+                f"剩余债权 {row.outstanding}　{row.priority}"
+            )
+            if dist is not None and idx < len(self.controller.distribution_rows()):
+                d = self.controller.distribution_rows()[idx]
+                text += f"\n本次分配 {d.total}　分配后剩余 {d.remaining_after}"
+            btn = RowButton(text=text + "\n点一下看逐段计息与清偿明细")
+            btn.bind(on_release=lambda _b, i=idx: self.show_claim_detail(i))
+            grid.add_widget(btn)
+
+    def show_claim_detail(self, index: int) -> None:
+        detail = self.controller.claim_detail_text(index)
+        if detail:
+            self._text_popup("逐段计息与清偿明细", detail)
+
+    # ---------- 第 5 步：人工复核 ----------
+    def _review_group(self, key: str) -> dict:
+        groups = {g["key"]: g for g in self.controller.review_sections()}
+        return groups.get(key, {"items": []})
+
+    def refresh_review(self) -> None:
+        if self.sm is None or self.controller is None:
+            return
+        screen = self.sm.get_screen("task_review")
+        wf = self.controller.workflow
+        if wf is None:
+            return
+        review = wf.review
+        screen.ids.review_summary.text = (
+            f"复核结果：{review.summary()}\n"
+            + ("可以生成正式文书。" if review.formal_ready else "尚未满足正式文书条件，只能生成草稿／待复核材料。")
+        )
+        facts_grid = screen.ids.fact_list
+        facts_grid.clear_widgets()
+        for item in self.controller.facts_rows():
+            row = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
+            row.bind(minimum_height=row.setter("height"))
+            label = Label(
+                text=item["label"],
+                font_name=self.font_name,
+                font_size=dp(12.5),
+                bold=True,
+                color=self.c_text,
+                size_hint_y=None,
+                height=dp(22),
+                halign="left",
+                valign="middle",
+                text_size=(dp(290), dp(22)),
+            )
+            why = Label(
+                text=f"为什么：{item['why']}\n怎么办：{item['how']}",
+                font_name=self.font_name,
+                font_size=dp(10.5),
+                color=self.c_muted,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+                text_size=(dp(290), None),
+            )
+            why.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(2)))
+            spinner = FormSpinner(text=FACT_LABELS.get(item["value"], "未核实"), values=[label for _, label in FACT_OPTIONS])
+            spinner.bind(on_text=lambda _w, value, field=item["field"]: self.on_fact_change(field, value))
+            row.add_widget(label)
+            row.add_widget(why)
+            row.add_widget(spinner)
+            facts_grid.add_widget(row)
+
+        for key, list_id, head_id in (
+            ("must", "must_list", "must_head"),
+            ("facts", "facts_list", "facts_head"),
+            ("money", "money_list", "money_head"),
+            ("warn", "warn_list", "warn_head"),
+            ("passed", "passed_list", "passed_head"),
+        ):
+            group = self._review_group(key)
+            screen.ids[head_id].text = f"{group.get('title', '')}（{len(group.get('items', []))}）"
+            grid = screen.ids[list_id]
+            grid.clear_widgets()
+            items = group.get("items", [])
+            if not items:
+                grid.add_widget(InfoRow(text="没有需要处理的事项。" if key != "passed" else "暂无已通过的检查项。"))
+                continue
+            for item in items:
+                subject = f"涉及：{item['subject']}\n" if item.get("subject") else ""
+                grid.add_widget(
+                    InfoRow(
+                        text=f"[{item['level_label']}] {item['title']}\n"
+                        f"{subject}哪里有问题：{item['why']}\n应该做什么：{item['how']}"
+                    )
+                )
+        if not screen.ids.review_actor.text:
+            screen.ids.review_actor.text = self.controller.repo.get_setting("operator", "")
+
+    def on_fact_change(self, field: str, label: str) -> None:
+        if self.controller is None or self.controller.task is None:
+            return
+        value = FACT_VALUES.get((label or "").strip(), FACT_UNKNOWN)
+        if self.controller.task.fact_value(field) == value:
+            return
+        self.controller.set_key_fact(field, value)
+        self.refresh_review()
+
+    def confirm_review_now(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        screen = self.sm.get_screen("task_review")
+        try:
+            snapshot_id = self.controller.confirm_review(
+                screen.ids.review_actor.text.strip(), screen.ids.review_note.text
+            )
+        except Exception as exc:
+            screen.ids.review_msg.text = str(exc)
+            self.toast("复核未通过，请看提示")
+            return
+        screen.ids.review_msg.text = f"复核通过，已保存不可变快照：{snapshot_id}"
+        self.controller.save_task(step=6)
+        self.toast("复核通过，可以导出材料了")
+        self.goto_task_export()
+
+    def draft_export_now(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        self._generate_materials(draft=True)
+        self.goto_task_export()
+
+    # ---------- 第 6 步：导出 ----------
+    def refresh_export(self) -> None:
+        if self.sm is None or self.controller is None:
+            return
+        screen = self.sm.get_screen("task_export")
+        preview = self.controller.export_preview()
+        if not preview:
+            screen.ids.export_total.text = "尚未核算"
+            return
+        screen.ids.export_total.text = f"可分配 {preview['可分配']} 元 / 已分 {preview['已分配']} 元"
+        ready = self.controller.formal_ready()
+        screen.ids.export_status.text = (
+            f"债权 {preview['债权条数']} 条 · 剩余合计 {preview['未清偿合计']} 元 · 快照 {preview['快照']}\n"
+            + (
+                "复核已通过：点击按钮生成正式 Word / Excel / PDF。"
+                if ready
+                else "关键法律事实未核实：只能生成带「草稿／待复核」标记的材料。"
+            )
+        )
+        screen.ids.export_btn.text = "生成分配材料" if ready else "生成草稿材料（待复核）"
+        grid = screen.ids.file_list
+        grid.clear_widgets()
+        paths = getattr(self, "_last_export_paths", {})
+        if not paths:
+            grid.add_widget(InfoRow(text="生成后会在这里列出文件名与保存位置。"))
+            return
+        for key, path in paths.items():
+            grid.add_widget(InfoRow(text=f"{self._export_key_label(key)}：{path.name}\n保存位置：{path.parent}"))
+
+    @staticmethod
+    def _export_key_label(key: str) -> str:
+        return {
+            "word": "Word 分配方案",
+            "minutes": "Word 评议笔录",
+            "excel": "Excel 计算明细",
+            "pdf": "PDF 分配材料",
+        }.get(key, key)
+
+    def generate_materials(self) -> None:
+        if not self.require_login():
+            return
+        self._generate_materials(draft=not self.controller.formal_ready())
+
+    def _generate_materials(self, *, draft: bool) -> None:
+        if self.controller is None or self.controller.workflow is None:
+            self.toast("请先完成核算与复核")
+            return
+        out = self.export_dir()
+        try:
+            paths = self.controller.export(out, draft=draft)
+        except Exception as exc:
+            if self.sm is not None:
+                self.sm.get_screen("task_export").ids.export_status.text = f"导出失败：{exc}"
+            self.toast("导出失败，已有核算数据不受影响")
+            return
+        self._last_export_paths = paths
+        self._last_export_uris = self._publish_to_android_downloads(paths)
+        self.refresh_export()
+        if self.sm is not None:
+            screen = self.sm.get_screen("task_export")
+            names = "、".join(p.name for p in paths.values())
+            screen.ids.export_status.text = (
+                f"已生成 {len(paths)} 个文件（同一快照）：{names}\n"
+                + (
+                    "已同步保存到手机「下载 / ExecFund」，可直接用 WPS 打开。"
+                    if self._last_export_uris
+                    else f"保存目录：{out}"
+                )
+            )
+        self.toast("草稿材料已生成" if draft else "材料已生成")
+
+    def finish_task(self) -> None:
+        if self.controller is not None and self.controller.task is not None:
+            self.controller.save_task(step=6)
+        self.goto_home()
+        self.toast("已返回首页，进度已自动保存")

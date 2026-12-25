@@ -31,6 +31,7 @@ NS_SETTING = "setting"
 NS_AUDIT = "audit"
 NS_CONFIRM = "confirm"
 NS_TASK = "task"
+NS_DRAFT = "draft"
 
 VAULT_TAG = b"EXECFUND-VAULT-v1"
 MOBILE_BACKUP_MAGIC = b"EXECFUNDMB1"
@@ -371,6 +372,17 @@ class MobileRepository:
         task = self.get_task(task_id)
         self.store.delete(NS_TASK, task_id)
         self.log("删除核算任务", task.display_name if task else task_id)
+
+    # ---- 编辑草稿（防止误退出丢数据） ----
+    def save_draft(self, key: str, data: dict) -> None:
+        self.store.put(NS_DRAFT, key, dict(data))
+
+    def get_draft(self, key: str) -> dict | None:
+        value = self.store.get(NS_DRAFT, key)
+        return value if isinstance(value, dict) else None
+
+    def clear_draft(self, key: str) -> None:
+        self.store.delete(NS_DRAFT, key)
 
     # ---- 快照 ----
     def save_snapshot(self, snapshot: dict) -> str:

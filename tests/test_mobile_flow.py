@@ -334,3 +334,65 @@ def test_export_three_files_share_same_snapshot_amounts(session, tmp_path):
     # 三份文件都来自同一快照：快照里只有一份分配结果
     saved = c.repo.get_snapshot(snapshot["snapshot_id"])
     assert saved["distribution"]["lines"][0]["total"] == line["total"]
+
+
+# ---------------------------------------------------------------- PDF（无 reportlab 的安卓链路）
+
+
+def test_pdf_lite_exports_same_snapshot(tmp_path):
+    """纯 Python PDF：不依赖 reportlab，字体嵌入后文件可打开、含同一快照的金额。"""
+    pytest.importorskip("fpdf")
+    from app.export.pdf_lite import _candidate_fonts, export_pdf_lite
+
+    if not _candidate_fonts():
+        pytest.skip("本机没有可嵌入的中文字体")
+
+    from app.core.distribution import DistributionRequest
+    from app.core.interest import LprTable
+    from app.core.models import Case, Claim, Priority, RateSegment
+    from app.rules.engine import RuleSet
+    from app.service import run_workflow
+
+    case = Case(id="c1", case_no="（2025）执1号", debtor="李四", court="示例法院")
+    case.claims.append(
+        Claim(
+            id="cl1",
+            creditor="甲银行",
+            principal=Decimal("100000"),
+            rate_segments=[RateSegment(start=date(2024, 1, 1), annual_rate=Decimal("0.06"))],
+            interest_start=date(2024, 1, 1),
+            priority=Priority(),
+        )
+    )
+    wf = run_workflow(
+        cases=[case],
+        cutoff=date(2026, 1, 31),
+        lpr=LprTable([]),
+        rule_set=RuleSet.load(),
+        request=DistributionRequest(amount=Decimal("60000"), execution_fee=Decimal("500")),
+    )
+    out = export_pdf_lite(wf.snapshot, tmp_path / "plan.pdf", debtor="李四")
+    assert out.exists() and out.stat().st_size > 5000
+    assert out.read_bytes().startswith(b"%PDF")
+    assert wf.snapshot["distribution"]["lines"][0]["total"] == "59500.00"
+
+
+def test_write_reports_falls_back_to_pdf_lite(session, tmp_path, monkeypatch):
+    """模拟安卓包没有 reportlab：仍要产出 PDF，且内容来自同一快照。"""
+    import sys
+
+    pytest.importorskip("fpdf")
+    from app.export.pdf_lite import _candidate_fonts
+
+    if not _candidate_fonts():
+        pytest.skip("本机没有可嵌入的中文字体")
+
+    monkeypatch.setitem(sys.modules, "app.export.pdf_export", None)
+    c = session.controller
+    _prepare_task(c, facts={"bankruptcy_accepted": FACT_NO, "cross_criminal": FACT_NO})
+    assert c.compute(date(2026, 1, 31)) is not None
+    assert c.distribute("60000", "500") is not None
+    paths = c.export(tmp_path / "fallback")
+    assert "pdf" in paths
+    assert paths["pdf"].read_bytes().startswith(b"%PDF")
+    assert paths["pdf"].stat().st_size > 5000

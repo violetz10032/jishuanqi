@@ -409,7 +409,12 @@ class MobileController:
         return new_cases, new_claims, warnings
 
     def pending_review_total(self) -> int:
-        """首页「待人工复核事项」：有当前核算就实时统计，否则用任务里保存的数量。"""
+        """首页「待人工复核事项」：有当前核算就实时统计，否则用任务里保存的数量。
+
+        已完成复核（或已导出）的任务不再计入待复核数量，避免首页一直显示红点。
+        """
+        if self.task is not None and self.task.status in (STATUS_REVIEWED, STATUS_EXPORTED):
+            return 0
         if self.workflow is not None:
             review = self.workflow.review
             return len(review.blockers) + len(review.errors) + len(review.warnings)
