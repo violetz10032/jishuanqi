@@ -12,6 +12,8 @@ from app.core.models import Claim, Payment, Priority, RateSegment
 from app.mobile.controller import MobileController, open_session
 from app.mobile.store import EncryptedStore, MobileRepository, VaultError
 
+from helpers import complete_formal_review
+
 
 @pytest.fixture()
 def session(tmp_path):
@@ -29,7 +31,7 @@ def _claim(cid="cl1", principal="100000"):
         rate_segments=[RateSegment(start=date(2023, 1, 1), annual_rate=Decimal("0.06"))],
         interest_start=date(2023, 1, 1),
         payments=[Payment(date=date(2024, 3, 1), amount=Decimal("20000"), kind="seizure")],
-        priority=Priority(type="mortgage", secured_amount=Decimal("50000")),
+        priority=Priority(type="none"),
     )
 
 
@@ -115,6 +117,7 @@ def test_controller_export_three_formats(session, tmp_path):
     c.save_case(case)
     c.compute(date(2024, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
+    complete_formal_review(c)
     paths = c.export(tmp_path / "out", debtor="李四")
     for key in ("word", "excel", "pdf"):
         assert paths[key].exists()
@@ -137,9 +140,11 @@ def test_export_blocked_when_review_fails(session, tmp_path):
 
 def test_confirmations_persist(session):
     c = session.controller
-    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", True)
+    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", True, actor="张三", note="已核对财产查询反馈")
     assert "R-01" in c.repo.get_confirmations()
-    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", False)
+    record = next(r for r in c.confirmation_records() if r["rule_id"] == "R-01")
+    assert record["actor"] == "张三" and record["confirmed_at"] and record["note"] == "已核对财产查询反馈"
+    c.confirm("R-01", "确认被执行人确无其他财产足以清偿全部债权", False, actor="张三")
     assert "R-01" not in c.repo.get_confirmations()
 
 
@@ -196,6 +201,7 @@ def test_mobile_new_case_ids_unique_after_delete_and_export_minutes(session, tmp
     c.save_case(c4)
     c.compute(date(2025, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
+    complete_formal_review(c)
     paths = c.export(tmp_path / "out_minutes", debtor="张三")
     assert paths["minutes"].exists()
 
@@ -203,7 +209,7 @@ def test_mobile_new_case_ids_unique_after_delete_and_export_minutes(session, tmp
 def test_mobile_change_passphrase_and_no_plaintext_keys(tmp_path):
     path = tmp_path / "m_rekey.db"
     s = open_session(path, "Old-Mob-123")
-    s.repo.set_confirmation("R-01", "确认敏感事实文本", True)
+    s.repo.set_confirmation("R-01", "确认敏感事实文本", True, actor="测试人")
     s.controller.change_passphrase("Old-Mob-123", "New-Mob-456")
     s.store.close()
 

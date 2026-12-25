@@ -132,6 +132,7 @@ class AllocationLine:
     costs_before: Decimal = ZERO          # 尚未清偿费用（诉讼费等）
     fee_offset: Decimal = ZERO            # 已由优先扣除费用冲抵的金额
     basis_weight: Decimal = ZERO          # 参与比例分配的基数
+    priority_asset_id: str = ""           # 优先权对应的执行标的物（asset 模式）
 
     @property
     def total(self) -> Decimal:
@@ -148,6 +149,7 @@ class AllocationLine:
             "case_no": self.case_no,
             "priority_type": self.priority_type,
             "priority_rank": self.priority_rank,
+            "priority_asset_id": self.priority_asset_id,
             "remaining_before": str(self.remaining_before),
             "principal_before": str(self.principal_before),
             "costs_before": str(self.costs_before),
@@ -181,6 +183,126 @@ class TierResult:
 
 
 @dataclass
+class PriorityPayment:
+    """某一项优先权在特定标的物上的受偿记录。"""
+
+    claim_id: str
+    creditor: str
+    case_no: str
+    asset_id: str
+    asset_name: str
+    priority_type: str
+    priority_rank: int
+    cap: Decimal          # 该权利在该标的物上的优先受偿限额（已与剩余债权取小）
+    paid: Decimal
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "claim_id": self.claim_id,
+            "creditor": self.creditor,
+            "case_no": self.case_no,
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
+            "priority_type": self.priority_type,
+            "priority_rank": self.priority_rank,
+            "cap": str(self.cap),
+            "paid": str(self.paid),
+        }
+
+
+@dataclass
+class AssetAllocation:
+    """单个执行标的物的分配计算结果（处置款、费用、优先受偿、剩余款项各算各的）。"""
+
+    asset_id: str
+    asset_name: str
+    asset_type: str
+    debtor: str
+    gross_received: Decimal
+    expense_total: Decimal
+    net_proceeds: Decimal
+    priority_paid_total: Decimal
+    remainder: Decimal
+    remainder_to_common: bool | None
+    remainder_destination: str   # common_pool / held_unconfirmed / held_declined / none
+    priorities: list[PriorityPayment] = field(default_factory=list)
+    expense_items: list[dict[str, str]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    trace: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
+            "asset_type": self.asset_type,
+            "debtor": self.debtor,
+            "gross_received": str(self.gross_received),
+            "expense_total": str(self.expense_total),
+            "net_proceeds": str(self.net_proceeds),
+            "priority_paid_total": str(self.priority_paid_total),
+            "remainder": str(self.remainder),
+            "remainder_to_common": self.remainder_to_common,
+            "remainder_destination": self.remainder_destination,
+            "priorities": [p.to_dict() for p in self.priorities],
+            "expense_items": list(self.expense_items),
+            "warnings": list(self.warnings),
+            "trace": list(self.trace),
+        }
+
+
+@dataclass
+class PoolItem:
+    """进入（或被排除出）分配资金池的一笔资金来源。"""
+
+    source_id: str
+    source_type: str
+    source_type_label: str
+    asset_id: str
+    debtor: str
+    amount: Decimal
+    included: bool
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "source_type": self.source_type,
+            "source_type_label": self.source_type_label,
+            "asset_id": self.asset_id,
+            "debtor": self.debtor,
+            "amount": str(self.amount),
+            "included": self.included,
+            "reason": self.reason,
+        }
+
+
+@dataclass
+class GroupAllocation:
+    """一个可共同分配的资金组（单一被执行人，或经确认的共同/连带责任组）。"""
+
+    group_id: str
+    debtors: list[str]
+    pooled_in: Decimal
+    fee_share: Decimal
+    distributable: Decimal
+    allocated: Decimal
+    unallocated: Decimal
+    claim_ids: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "group_id": self.group_id,
+            "debtors": list(self.debtors),
+            "pooled_in": str(self.pooled_in),
+            "fee_share": str(self.fee_share),
+            "distributable": str(self.distributable),
+            "allocated": str(self.allocated),
+            "unallocated": str(self.unallocated),
+            "claim_ids": list(self.claim_ids),
+        }
+
+
+@dataclass
 class DistributionResult:
     request: DistributionRequest
     distributable: Decimal
@@ -194,6 +316,16 @@ class DistributionResult:
     ordinary_pool: Decimal = ZERO         # 进入普通债权分配的款项
     ordinary_basis_total: Decimal = ZERO  # 普通债权实际参与比例分配的基数合计
     ordinary_allocated: Decimal = ZERO    # 普通债权实际分配合计
+    # ---- 多标的物 / 多被执行人模式（asset_mode=True 时填充）----
+    asset_mode: bool = False
+    asset_results: list[AssetAllocation] = field(default_factory=list)
+    pool_items: list[PoolItem] = field(default_factory=list)
+    groups: list[GroupAllocation] = field(default_factory=list)
+    unknown_source_amount: Decimal = ZERO   # 来源/归属不明、未参与分配的款项
+    held_remainder: Decimal = ZERO          # 标的物剩余款项未获确认/按确认不并入而暂不分配的金额
+    unattributed_total: Decimal = ZERO      # 因责任关系未确认/主体不明而整体滞留的资金
+    blocked_reasons: list[str] = field(default_factory=list)
+    reconciliation: dict[str, str] = field(default_factory=dict)
 
     @property
     def execution_fee_overflow(self) -> bool:
@@ -231,6 +363,15 @@ class DistributionResult:
             "tiers": [t.to_dict() for t in self.tiers],
             "warnings": list(self.warnings),
             "trace": list(self.trace),
+            "asset_mode": self.asset_mode,
+            "asset_results": [a.to_dict() for a in self.asset_results],
+            "pool_items": [p.to_dict() for p in self.pool_items],
+            "groups": [g.to_dict() for g in self.groups],
+            "unknown_source_amount": str(self.unknown_source_amount),
+            "held_remainder": str(self.held_remainder),
+            "unattributed_total": str(self.unattributed_total),
+            "blocked_reasons": list(self.blocked_reasons),
+            "reconciliation": dict(self.reconciliation),
         }
 
 
@@ -338,6 +479,35 @@ def _apply_tie_break(
 
 
 def distribute(
+    results: list[ClaimResult],
+    request: DistributionRequest,
+    rank_of: Callable[[str], int] | None = None,
+    *,
+    assets: list | None = None,
+    relations: list | None = None,
+    pool_sources: list | None = None,
+):
+    """分配入口。
+
+    - 未提供执行标的物、责任关系与资金来源时：沿用单池分配（既有桌面/手机行为不变）；
+    - 提供任一上述数据时：进入「按标的物独立计算 + 分池 + 多被执行人分组」模式，
+      不同标的物上的优先权分别计算，不再合并为全局优先队列。
+    """
+    if assets or relations or pool_sources:
+        from .asset_distribution import distribute_with_assets
+
+        return distribute_with_assets(
+            results,
+            request,
+            rank_of=rank_of,
+            assets=list(assets or []),
+            relations=list(relations or []),
+            pool_sources=list(pool_sources or []),
+        )
+    return _distribute_legacy(results, request, rank_of=rank_of)
+
+
+def _distribute_legacy(
     results: list[ClaimResult],
     request: DistributionRequest,
     rank_of: Callable[[str], int] | None = None,

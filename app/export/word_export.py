@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.money import fmt
-from .plan_content import build_minutes_blocks, build_plan_blocks
+from .plan_content import DRAFT_FULL, build_minutes_blocks, build_plan_blocks
+from .snapshot import validate_consistency
 
 # python-docx 依赖 lxml；安卓打包时可能不可用，因此改为可选导入，
 # 由调用方决定是否降级到 app/export/docx_lite.py。
@@ -18,14 +19,14 @@ try:
     from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
-    from docx.shared import Cm, Pt
+    from docx.shared import Cm, Pt, RGBColor
 
     DOCX_AVAILABLE = True
 except ImportError:  # pragma: no cover
     Document = None  # type: ignore
     WD_TABLE_ALIGNMENT = WD_ALIGN_PARAGRAPH = None  # type: ignore
     qn = None  # type: ignore
-    Cm = Pt = None  # type: ignore
+    Cm = Pt = RGBColor = None  # type: ignore
     DOCX_AVAILABLE = False
 
 BODY_FONT = "仿宋"
@@ -119,13 +120,27 @@ def _render_blocks(doc, blocks: list[dict[str, Any]]) -> None:
             _para(doc, str(block.get("text", "")))
 
 
-def _new_document():
+def _new_document(snapshot: dict[str, Any] | None = None):
     doc = Document()
     normal = doc.styles["Normal"]
     normal.font.name = BODY_FONT
     normal.font.size = Pt(12)
     normal.element.rPr.rFonts.set(qn("w:eastAsia"), BODY_FONT)
+    _apply_header(doc, snapshot or {})
     return doc
+
+
+def _apply_header(doc, snapshot: dict[str, Any]) -> None:
+    """页眉：草稿材料必须在每一页显著位置标明「草稿／待复核」。"""
+    section = doc.sections[0]
+    paragraph = section.header.paragraphs[0]
+    paragraph.text = ""
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    is_draft = bool(snapshot.get("draft"))
+    run = paragraph.add_run(DRAFT_FULL if is_draft else "执行款核算与分配材料（正式）")
+    _set_font(run, HEAD_FONT if is_draft else BODY_FONT, 10.5 if is_draft else 9, is_draft)
+    if is_draft:
+        run.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
 
 
 def _check_available() -> None:
@@ -133,10 +148,17 @@ def _check_available() -> None:
         raise ImportError("当前环境缺少 python-docx，无法生成 Word；请改用 docx_lite")
 
 
+def _ensure_consistent(snapshot: dict[str, Any]) -> None:
+    problems = validate_consistency(snapshot)
+    if problems:
+        raise ValueError("快照一致性校验未通过，禁止导出：" + "；".join(problems))
+
+
 def export_word(snapshot: dict[str, Any], path: str | Path, court: str = "", debtor: str = "") -> Path:
     """生成《执行财产分配方案》。"""
     _check_available()
-    doc = _new_document()
+    _ensure_consistent(snapshot)
+    doc = _new_document(snapshot)
     _render_blocks(doc, build_plan_blocks(snapshot, court=court, debtor=debtor))
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -147,7 +169,8 @@ def export_word(snapshot: dict[str, Any], path: str | Path, court: str = "", deb
 def export_minutes(snapshot: dict[str, Any], path: str | Path, court: str = "", debtor: str = "") -> Path:
     """生成《合议庭评议笔录》。"""
     _check_available()
-    doc = _new_document()
+    _ensure_consistent(snapshot)
+    doc = _new_document(snapshot)
     _render_blocks(doc, build_minutes_blocks(snapshot, court=court, debtor=debtor))
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)

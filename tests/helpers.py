@@ -16,6 +16,29 @@ from app.core.models import (
 from app.core.settlement import ClaimResult
 
 
+def confirm_all_rules(controller, actor: str = "测试复核人", note: str = "已逐项核对") -> int:
+    """把当前所有适用规则的必要确认事项逐项确认（带确认人/说明，走正式留痕接口）。"""
+    done = 0
+    for _ in range(4):
+        rows = [r for r in controller.rule_tasks() if r.get("status") == "applicable"]
+        if not rows:
+            break
+        for row in rows:
+            for item in row["items"]:
+                if not item["confirmed"]:
+                    controller.confirm(row["rule_id"], item["item"], True, actor=actor, note=note)
+                    done += 1
+    return done
+
+
+def complete_formal_review(controller, *, actor: str = "测试复核人", note: str = "已核对判决主文与清偿依据") -> str:
+    """完成正式导出前的全部人工复核动作：核实关键事实 → 确认适用规则 → 复核签署。"""
+    controller.set_key_fact("bankruptcy_accepted", "no")
+    controller.set_key_fact("cross_criminal", "no")
+    confirm_all_rules(controller, actor)
+    return controller.confirm_review(actor, note)
+
+
 def seg(start: str, end: str | None = None, rate: str | None = None, lpr_mult: str | None = None):
     return RateSegment(
         start=date.fromisoformat(start),

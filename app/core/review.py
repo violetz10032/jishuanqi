@@ -1,12 +1,23 @@
-"""结果复核。
+"""结果复核（四级：阻断 / 错误 / 警告 / 提示）。
 
-复核项与任务书模块 5 对应：
-1. 分配金额是否超过可分配金额
-2. 各案件债权金额是否正确（内部勾稽）
-3. 是否存在重复计算
-4. 是否遗漏优先权
-5. 是否存在未核实事项（规则未确认、参数缺省）
-6. 分配金额合计是否一致
+分级口径（本阶段 P0 重构）：
+- BLOCKER（阻断）：存在未核实的关键事实、未确认的必要法律规则、未核对的优先权/标的物/
+  责任关系/款项来源等。只要存在一项阻断，就不得导出正式文书，只能导出带
+  「草稿／待复核」显著标记的材料。
+- ERROR：计算或数据错误，任何导出都不允许。
+- WARNING：需要人工注意，但不阻断正式导出。
+- INFO：一般提示。
+
+复核项与任务书对应：
+1. 债权金额内部勾稽、重复计算；
+2. 优先权是否存在、是否关联具体标的物、顺位/登记/限额是否完整并经人工核对；
+3. 执行标的物处置金额、实际到账、处置费用、剩余款项归属是否确认；
+4. 多被执行人责任关系是否经确认、是否被错误合并；
+5. 资金来源是否明确（来源不明的款项不参与分配）；
+6. 破产受理、刑事涉财产执行等关键法律事实；
+7. 适用法律规则的必要人工确认项（未确认、无法判断均阻断）；
+8. LPR 与计息参数核对；
+9. 分配金额平衡与闭合校验。
 """
 
 from __future__ import annotations
@@ -16,7 +27,15 @@ from decimal import Decimal
 from typing import Any
 
 from .distribution import MODE_PROPORTIONAL, DistributionResult
-from .money import ZERO, q2
+from .models import (
+    ASSET_STATUS_FAILED,
+    LIABILITY_GUARANTEE,
+    LIABILITY_JOINT,
+    LIABILITY_JOINT_SEVERAL,
+    LIABILITY_SOLE,
+    LIABILITY_UNKNOWN,
+)
+from .money import ZERO, D, q2
 from .settlement import ClaimResult
 
 LEVEL_BLOCKER = "blocker"
@@ -25,7 +44,7 @@ LEVEL_WARNING = "warning"
 LEVEL_INFO = "info"
 
 LEVEL_LABELS = {
-    LEVEL_BLOCKER: "须核实",
+    LEVEL_BLOCKER: "阻断·须核实",
     LEVEL_ERROR: "错误",
     LEVEL_WARNING: "警告",
     LEVEL_INFO: "提示",
@@ -81,6 +100,15 @@ class ReviewReport:
     def add(self, code: str, level: str, title: str, detail: str = "", subject: str = "", action: str = "") -> None:
         self.items.append(CheckItem(code, level, title, detail, subject, action))
 
+    def add_once(self, code: str, level: str, title: str, detail: str = "", subject: str = "", action: str = "") -> None:
+        """相同代码的复核项只保留一条（合并说明），避免引擎与复核重复刷屏。"""
+        for item in self.items:
+            if item.code == code:
+                if detail and detail not in item.detail:
+                    item.detail = f"{item.detail}；{detail}" if item.detail else detail
+                return
+        self.add(code, level, title, detail, subject, action)
+
     @property
     def blockers(self) -> list[CheckItem]:
         return [i for i in self.items if i.level == LEVEL_BLOCKER]
@@ -99,18 +127,23 @@ class ReviewReport:
 
     @property
     def passed(self) -> bool:
+        """不存在计算/数据错误。"""
         return not self.errors
 
     @property
     def formal_ready(self) -> bool:
-        """正式文书条件：无计算错误，且关键法律事实均已核实。"""
+        """正式文书条件：无计算错误，且没有任何阻断项。"""
         return self.passed and not self.blockers
 
+    @property
+    def codes(self) -> set[str]:
+        return {i.code for i in self.items}
+
     def summary(self) -> str:
-        text = f"错误 {len(self.errors)} 项，警告 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
-        if self.blockers:
-            text += f"，须核实 {len(self.blockers)} 项"
-        return text
+        return (
+            f"阻断 {len(self.blockers)} 项，错误 {len(self.errors)} 项，"
+            f"警告 {len(self.warnings)} 项，提示 {len(self.infos)} 项"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,7 +151,69 @@ class ReviewReport:
             "summary": self.summary(),
             "passed": self.passed,
             "formal_ready": self.formal_ready,
+            "blocking_codes": sorted({i.code for i in self.blockers}),
         }
+
+
+PRIORITY_LABEL_OF = {
+    "mortgage": "抵押权",
+    "pledge": "质权",
+    "lien": "留置权",
+    "construction": "建设工程价款优先受偿权",
+    "home_buyer": "商品房消费者权利",
+    "tax": "税收优先权",
+    "labor": "职工工资等劳动债权",
+    "other": "优先权",
+}
+
+_BLOCKER_TITLES = {
+    "MIXED_DEBTORS": "多个被执行人之间未确认责任关系",
+    "LIABILITY_UNVERIFIED": "责任关系未经人工核对",
+    "LIABILITY_TYPE_UNKNOWN": "责任关系类型不明",
+    "LIABILITY_UNCOVERED": "被执行人未被经确认的责任关系覆盖",
+    "LIABILITY_INCOMPLETE": "责任关系主体与案件对不上",
+    "LIABILITY_GUARANTEE_INCOMPLETE": "保证关系信息不完整",
+    "LIABILITY_GUARANTEE_MIXED": "保证人自身债务与保证责任混同",
+    "LIABILITY_GUARANTEE_MULTIPLE": "保证人存在多项保证责任",
+    "LIABILITY_ASSET_SCOPE": "标的物不在责任财产范围内",
+    "PRIORITY_ASSET_MISSING": "优先权未关联执行标的物",
+    "PRIORITY_ASSET_NOT_FOUND": "优先权关联的标的物不存在",
+    "PRIORITY_NO_CAP": "优先受偿限额未填写",
+    "PRIORITY_RANK_MISSING": "同一标的物上的优先权顺位未填写",
+    "ASSET_REMAINDER_UNCONFIRMED": "标的物剩余款项归属未确认",
+    "ASSET_AMOUNT_UNKNOWN": "标的物实际到账金额未填写",
+    "ASSET_UNVERIFIED": "标的物信息未经人工核对",
+    "ASSET_EXPENSE_OVER": "标的物处置费用高于实际到账金额",
+    "FUND_SOURCE_UNKNOWN": "执行款来源或归属尚未明确",
+    "FUND_DEBTOR_UNKNOWN": "款项归属主体不明",
+    "FEE_OVER_POOL": "执行费、诉讼费高于可分配资金池",
+}
+
+
+def _unapplied(result: ClaimResult) -> Decimal:
+    return q2(sum((a.unapplied for a in result.applications), ZERO))
+
+
+def _split_subject(detail: str) -> tuple[str, str]:
+    """从「对象 的/在… 描述」中尽量拆出主体，便于界面展示「涉及」。"""
+    for sep in (" 的", " 在", "："):
+        if sep in detail:
+            head, _, _tail = detail.partition(sep)
+            if 0 < len(head) <= 40:
+                return head, detail
+    return "", detail
+
+
+def _add_blocked_reasons(report: ReviewReport, distribution: DistributionResult | None) -> None:
+    """把分配引擎记录的阻断原因并入复核（同代码合并，不重复）。"""
+    if distribution is None:
+        return
+    for raw in distribution.blocked_reasons:
+        code, _, detail = str(raw).partition(":")
+        code = code.strip() or "DISTRIBUTION_BLOCKED"
+        detail = detail.strip() or str(raw)
+        subject, detail2 = _split_subject(detail)
+        report.add_once(code, LEVEL_BLOCKER, _BLOCKER_TITLES.get(code, "分配被阻断"), detail2, subject, "")
 
 
 def run_review(
@@ -127,9 +222,15 @@ def run_review(
     rule_evaluations: list | None = None,
     params: dict[str, Any] | None = None,
     key_facts: dict[str, bool | None] | None = None,
+    *,
+    cases: list | None = None,
+    assets: list | None = None,
+    liabilities: list | None = None,
+    funds: list | None = None,
 ) -> ReviewReport:
     report = ReviewReport()
     params = params or {}
+    _ = cases, funds
 
     # ---- 1. 债权金额内部勾稽 ----
     for r in results:
@@ -185,9 +286,17 @@ def run_review(
                     f"{r.case_no} / {r.creditor}",
                 )
 
-    # ---- 3. 优先权遗漏 ----
+    # ---- 3. 优先权审查 ----
+    asset_list = list(assets or [])
+    asset_mode = bool((distribution is not None and distribution.asset_mode) or asset_list or liabilities or funds)
+    asset_ids = {a.asset_id for a in asset_list}
     has_priority = any(r.is_priority for r in results)
-    if has_priority and distribution is not None and not distribution.request.settle_priority_first:
+    if (
+        has_priority
+        and distribution is not None
+        and not distribution.asset_mode
+        and not distribution.request.settle_priority_first
+    ):
         report.add(
             "PRIORITY_NOT_SETTLED",
             LEVEL_ERROR,
@@ -195,26 +304,161 @@ def run_review(
             "已录入优先权债权，但本次分配未启用“优先债权先行”",
         )
     for r in results:
-        if r.is_priority and r.secured_amount is None:
-            report.add(
-                "PRIORITY_NO_CAP",
-                LEVEL_WARNING,
-                "优先受偿限额未填写",
-                f"优先权类型 {r.priority_type}，未填写优先受偿限额，已按全部剩余债权处理",
-                f"{r.case_no} / {r.creditor}",
+        if not r.is_priority:
+            continue
+        subject = f"{r.case_no} / {r.creditor}"
+        aid = r.priority_asset_id
+        plabel = PRIORITY_LABEL_OF.get(r.priority_type, r.priority_type)
+        if not aid:
+            report.add_once(
+                "PRIORITY_ASSET_MISSING",
+                LEVEL_BLOCKER,
+                "优先权未关联执行标的物",
+                f"{r.creditor} 的{plabel}未指定对应标的物，不能仅凭文字描述或全局顺位优先受偿。"
+                "请编辑该债权并关联具体执行标的物后重新核算。",
+                subject,
             )
-        if r.is_priority and r.secured_amount is not None and r.secured_amount > r.total_outstanding:
+        elif asset_mode and asset_list and aid not in asset_ids:
+            report.add_once(
+                "PRIORITY_ASSET_NOT_FOUND",
+                LEVEL_BLOCKER,
+                "优先权关联的标的物不在本次任务中",
+                f"{r.creditor} 的优先权指向标的物 {aid}，但本次任务未录入该标的物。",
+                subject,
+            )
+        if r.secured_amount is None:
+            report.add_once(
+                "PRIORITY_NO_CAP",
+                LEVEL_BLOCKER,
+                "优先受偿限额未填写",
+                f"{r.creditor} 的优先权未填写优先受偿限额（以担保合同、登记簿或判决主文为准），不得按全部剩余债权优先受偿。",
+                subject,
+            )
+        elif r.secured_amount > r.total_outstanding:
             report.add(
                 "PRIORITY_CAP_OVER",
                 LEVEL_INFO,
                 "优先受偿限额高于剩余债权",
                 f"限额 {r.secured_amount}，剩余债权 {r.total_outstanding}，按剩余债权处理",
-                f"{r.case_no} / {r.creditor}",
+                subject,
+            )
+        if asset_mode and aid and aid in asset_ids and r.priority_rank is None:
+            report.add_once(
+                "PRIORITY_RANK_MISSING",
+                LEVEL_BLOCKER,
+                "优先权顺位未填写",
+                f"{r.creditor} 在标的物 {aid} 上的优先顺位未填写，无法确定与其他权利的先后顺序。",
+                subject,
+            )
+        if not r.priority_verified:
+            report.add_once(
+                "PRIORITY_UNVERIFIED",
+                LEVEL_BLOCKER,
+                "优先权未经人工核对",
+                f"{r.creditor} 的优先权（类型、标的物、顺位、登记、限额）尚未经承办人核对确认。",
+                subject,
+            )
+        if r.priority_type in ("mortgage", "pledge"):
+            if r.priority_registered is None:
+                report.add_once(
+                    "PRIORITY_REGISTRATION_UNKNOWN",
+                    LEVEL_BLOCKER,
+                    "优先权登记情况未核实",
+                    f"{r.creditor} 的{plabel}是否办理登记未填写，影响顺位与对抗效力。",
+                    subject,
+                )
+            elif r.priority_registered and r.priority_registration_date is None:
+                report.add(
+                    "PRIORITY_REGISTRATION_DATE_MISSING",
+                    LEVEL_WARNING,
+                    "优先权登记日期未填写",
+                    f"{r.creditor} 的优先权已登记但未填登记日期，建议核对登记簿。",
+                    subject,
+                )
+            elif r.priority_registered is False:
+                report.add(
+                    "PRIORITY_UNREGISTERED",
+                    LEVEL_WARNING,
+                    "优先权未办理登记",
+                    f"{r.creditor} 的优先权标记为未登记，请核实其对抗效力与顺位。",
+                    subject,
+                )
+        if not r.priority_scope:
+            report.add(
+                "PRIORITY_SCOPE_MISSING",
+                LEVEL_INFO,
+                "优先权权利范围未填写",
+                f"{r.creditor} 的优先权未填写权利范围（担保范围/工程款范围），建议补充。",
+                subject,
             )
 
-    # ---- 4. 分配金额校验 ----
+    # ---- 4. 执行标的物审查 ----
+    for a in asset_list:
+        subject = f"{a.asset_name}（{a.asset_id}）"
+        if not a.verified:
+            report.add_once(
+                "ASSET_UNVERIFIED",
+                LEVEL_BLOCKER,
+                "标的物信息未经人工核对",
+                f"标的物「{a.asset_name}」的权属、处置金额与实际到账金额尚未经承办人核对确认。",
+                subject,
+            )
+        if not (a.debtor or "").strip():
+            report.add_once(
+                "ASSET_DEBTOR_MISSING",
+                LEVEL_BLOCKER,
+                "标的物未填写财产归属被执行人",
+                f"标的物「{a.asset_name}」未填写归属被执行人，无法确定其处置款用于清偿谁的债务。",
+                subject,
+            )
+        if a.actual_received_amount is None and a.status != ASSET_STATUS_FAILED:
+            report.add_once(
+                "ASSET_AMOUNT_UNKNOWN",
+                LEVEL_BLOCKER,
+                "标的物实际到账金额未填写",
+                f"标的物「{a.asset_name}」未填写实际到账金额，无法计算其可分配处置款。",
+                subject,
+            )
+        if a.actual_received_amount is not None and a.expense_total > a.actual_received_amount:
+            report.add_once(
+                "ASSET_EXPENSE_OVER",
+                LEVEL_ERROR,
+                "标的物处置费用高于实际到账金额",
+                f"「{a.asset_name}」费用 {a.expense_total} 元 > 实际到账 {a.actual_received_amount} 元。",
+                subject,
+            )
+        if (
+            a.actual_received_amount is not None
+            and a.disposal_amount is not None
+            and a.actual_received_amount > a.disposal_amount
+        ):
+            report.add(
+                "ASSET_RECEIVED_OVER_DISPOSAL",
+                LEVEL_WARNING,
+                "标的物实际到账高于成交金额",
+                f"「{a.asset_name}」成交 {a.disposal_amount} 元，实际到账 {a.actual_received_amount} 元，请核实是否含其他款项。",
+                subject,
+            )
+        if a.remainder_to_common is None and asset_mode:
+            remaining = None
+            if distribution is not None and distribution.asset_mode:
+                hit = next((x for x in distribution.asset_results if x.asset_id == a.asset_id), None)
+                if hit is not None:
+                    remaining = hit.remainder
+            if remaining is None:
+                remaining = a.net_proceeds
+            if remaining is not None and remaining > ZERO:
+                report.add_once(
+                    "ASSET_REMAINDER_UNCONFIRMED",
+                    LEVEL_BLOCKER,
+                    "标的物剩余款项归属未确认",
+                    f"标的物「{a.asset_name}」剩余款项 {remaining} 元是否并入普通债权分配资金池，须经人工确认。",
+                    subject,
+                )
+
+    # ---- 5. 分配结果校验 ----
     if distribution is not None:
-        if distribution.execution_fee_overflow:
+        if distribution.execution_fee_overflow and not distribution.asset_mode:
             report.add(
                 "FEE_OVER_AMOUNT",
                 LEVEL_ERROR,
@@ -248,6 +492,39 @@ def run_review(
                 "存在未分配余额" if distribution.unallocated > ZERO else "分配出现负余额",
                 f"未分配 {distribution.unallocated} 元",
             )
+        if distribution.asset_mode:
+            delta = D(distribution.reconciliation.get("delta", "0") or "0")
+            if delta != ZERO:
+                report.add(
+                    "RECONCILIATION_MISMATCH",
+                    LEVEL_ERROR,
+                    "资金闭合校验不一致",
+                    f"资金合计与各去向差额 {delta} 元，请立即核查。",
+                )
+            if distribution.unattributed_total > ZERO:
+                report.add_once(
+                    "UNATTRIBUTED_FUNDS",
+                    LEVEL_BLOCKER,
+                    "存在归属未定的滞留资金",
+                    f"有 {distribution.unattributed_total} 元因责任关系未确认或归属主体不明未参与分配。",
+                )
+            if distribution.unknown_source_amount > ZERO:
+                report.add_once(
+                    "FUND_SOURCE_UNKNOWN",
+                    LEVEL_BLOCKER,
+                    "执行款来源或归属尚未明确",
+                    f"有 {distribution.unknown_source_amount} 元来源/归属不明，未参与分配，须人工核实后重新核算。",
+                )
+            if distribution.held_remainder > ZERO:
+                unconfirmed = [a for a in distribution.asset_results if a.remainder_destination == "held_unconfirmed"]
+                if unconfirmed:
+                    report.add_once(
+                        "ASSET_REMAINDER_UNCONFIRMED",
+                        LEVEL_BLOCKER,
+                        "标的物剩余款项归属未确认",
+                        "、".join(f"「{a.asset_name}」{a.remainder} 元" for a in unconfirmed)
+                        + " 暂不分配，须确认是否并入普通分配资金池。",
+                    )
         allocated_ids = {l.claim_id for l in distribution.lines}
         for r in results:
             if r.total_outstanding > ZERO and r.claim_id not in allocated_ids:
@@ -277,8 +554,66 @@ def run_review(
                 )
         for w in distribution.warnings:
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
+        _add_blocked_reasons(report, distribution)
 
-    # ---- 5. 关键法律事实三态核实 ----
+    # ---- 6. 多被执行人与责任关系 ----
+    debtors = [d for d in (params.get("debtors") or []) if d]
+    if len(debtors) > 1:
+        relation_list = list(liabilities or [])
+        if not relation_list:
+            report.add_once(
+                "MIXED_DEBTORS",
+                LEVEL_BLOCKER,
+                "参与批次包含多个不同的被执行人",
+                f"检测到被执行人：{'、'.join(debtors)}。未录入经确认的责任关系，不得将不同被执行人的债务与财产合并分配；"
+                "请分别核算，或录入并经人工核对共同/连带/保证/单独责任关系。",
+            )
+        else:
+            covered: set[str] = set()
+            for rel in relation_list:
+                subject = f"责任关系（{'、'.join(rel.debtors) or '未填主体'}）"
+                if rel.liability_type == LIABILITY_UNKNOWN:
+                    report.add_once(
+                        "LIABILITY_TYPE_UNKNOWN",
+                        LEVEL_BLOCKER,
+                        "责任关系类型不明",
+                        f"{subject} 的责任类型为「待核实」，不能作为合并或分开分配的依据。",
+                        subject,
+                    )
+                    continue
+                if not rel.verified:
+                    report.add_once(
+                        "LIABILITY_UNVERIFIED",
+                        LEVEL_BLOCKER,
+                        "责任关系未经人工核对",
+                        f"{subject} 标注为「{rel.type_label}」，尚未经承办人根据执行依据核对确认。",
+                        subject,
+                    )
+                    continue
+                if rel.liability_type == LIABILITY_GUARANTEE:
+                    if rel.limit_amount is None or not rel.principal_debtor:
+                        report.add_once(
+                            "LIABILITY_GUARANTEE_INCOMPLETE",
+                            LEVEL_BLOCKER,
+                            "保证关系信息不完整",
+                            f"{subject} 须填写主债务人与保证责任限额，否则无法确定保证人责任范围。",
+                            subject,
+                        )
+                        continue
+                    covered.update(rel.debtors)
+                    covered.add(rel.principal_debtor)
+                elif rel.liability_type in (LIABILITY_JOINT, LIABILITY_JOINT_SEVERAL, LIABILITY_SOLE):
+                    covered.update(rel.debtors)
+            uncovered = [d for d in debtors if d not in covered]
+            if uncovered:
+                report.add_once(
+                    "LIABILITY_UNCOVERED",
+                    LEVEL_BLOCKER,
+                    "被执行人未被经确认的责任关系覆盖",
+                    f"被执行人 {'、'.join(uncovered)} 没有经人工核对的责任关系说明其与其他人之间的责任，不得合并分配。",
+                )
+
+    # ---- 7. 关键法律事实三态核实 ----
     if key_facts is not None:
         for meta in KEY_FACTS:
             value = key_facts.get(meta["field"])
@@ -292,42 +627,47 @@ def run_review(
                     meta["how"],
                 )
 
-    # ---- 6. 未核实事项 ----
+    # ---- 8. 法律规则适用与必要人工确认 ----
     if rule_evaluations:
         for ev in rule_evaluations:
             if ev.status == "applicable" and ev.pending_confirmations:
                 report.add(
                     "RULE_UNCONFIRMED",
-                    LEVEL_WARNING,
-                    f"规则 {ev.rule.id} 尚未人工确认",
-                    f"待确认 {len(ev.pending_confirmations)} 项：{ev.rule.title}",
-                    "",
-                    "打开「法律事实确认」，逐项勾选已核实的事项后再生成正式文书。",
+                    LEVEL_BLOCKER,
+                    f"规则 {ev.rule.id}「{ev.rule.title}」存在未确认的必要事项",
+                    f"尚有 {len(ev.pending_confirmations)} 项待确认：{'；'.join(ev.pending_confirmations)}",
+                    f"{ev.rule.id} {ev.rule.title}",
+                    "打开「人工复核 → 适用规则」，逐项核对并勾选确认后再生成正式文书。",
                 )
             if ev.status == "undetermined":
                 report.add(
                     "RULE_UNDETERMINED",
-                    LEVEL_WARNING,
-                    f"规则 {ev.rule.id} 无法判断",
-                    f"{ev.rule.title}：缺少判断所需事实",
+                    LEVEL_BLOCKER,
+                    f"规则 {ev.rule.id}「{ev.rule.title}」无法判断",
+                    "缺少判断所需事实，规则无法确定是否适用；请补充事实或由承办人确认处理方式。",
+                    f"{ev.rule.id} {ev.rule.title}",
+                    "核对主体类型、优先权、清偿记录等事实；必要时在适用规则中人工确认该规则不适用。",
                 )
+
+    # ---- 9. 其他 ----
     if not results:
         report.add("NO_CLAIMS", LEVEL_ERROR, "没有可分配的债权", "请先录入案件与债权信息")
-    debtors = [d for d in (params.get("debtors") or []) if d]
-    if len(debtors) > 1:
-        report.add(
-            "MIXED_DEBTORS",
-            LEVEL_WARNING,
-            "参与批次包含多个不同的被执行人名称",
-            f"检测到被执行人：{'、'.join(debtors)}。请确认系共同/连带被执行人，避免将无关案件混入同一分配方案。",
-        )
     if params.get("lpr_verified") is False:
-        report.add("LPR_UNVERIFIED", LEVEL_WARNING, "LPR 参数未核对", "使用前请与官方公布值逐条核对")
+        report.add(
+            "LPR_UNVERIFIED",
+            LEVEL_WARNING,
+            "LPR 参数未核对",
+            "使用前请与全国银行间同业拆借中心公布的 LPR 逐条核对。",
+        )
+        if params.get("lpr_used"):
+            report.add_once(
+                "LPR_REQUIRED_UNVERIFIED",
+                LEVEL_BLOCKER,
+                "按 LPR 计息的债权尚未核对 LPR 参数",
+                "存在按 LPR 倍数/加点计息的利率分段，但 LPR 参数尚未核对，计息金额不能作为正式分配依据。",
+                action="在「设置 → LPR 参数」核对官方公布值并勾选确认。",
+            )
 
     if not report.items:
         report.add("ALL_PASS", LEVEL_INFO, "全部复核项通过", "未发现异常")
     return report
-
-
-def _unapplied(result: ClaimResult) -> Decimal:
-    return q2(sum((a.unapplied for a in result.applications), ZERO))

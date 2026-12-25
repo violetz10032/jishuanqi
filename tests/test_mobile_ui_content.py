@@ -134,6 +134,10 @@ def test_sample_case_runs_through_mobile_controller(tmp_path):
         assert dist.distributable == Decimal("57200.00")
         assert c.review_passed()
 
+        # 第二阶段起：正式导出还须确认适用规则、核实关键事实并记录复核人/时间/说明
+        from helpers import complete_formal_review
+
+        complete_formal_review(c, actor="导引示例复核人")
         paths = c.export(tmp_path / "out")
         assert set(paths) >= {"word", "excel", "pdf", "minutes"}
         for path in paths.values():

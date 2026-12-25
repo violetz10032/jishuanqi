@@ -87,6 +87,10 @@ class MobileTask:
     snapshot_id: str = ""
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
+    # ---- 第二阶段新增 ----
+    asset_ids: list[str] = field(default_factory=list)          # 本次任务关联的执行标的物
+    liabilities: list[dict[str, Any]] = field(default_factory=list)  # 多被执行人责任关系（LiabilityRelation.to_dict）
+    unknown_fund_amount: str = "0"                              # 来源/归属尚未明确的到位款
 
     # ---------- 展示 ----------
     @property
@@ -152,6 +156,9 @@ class MobileTask:
             "snapshot_id": self.snapshot_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "asset_ids": list(self.asset_ids),
+            "liabilities": [dict(x) for x in (self.liabilities or [])],
+            "unknown_fund_amount": str(self.unknown_fund_amount or "0"),
         }
 
     @classmethod
@@ -182,4 +189,7 @@ class MobileTask:
             snapshot_id=data.get("snapshot_id", ""),
             created_at=data.get("created_at", _now()),
             updated_at=data.get("updated_at", _now()),
+            asset_ids=list(data.get("asset_ids") or []),
+            liabilities=[dict(x) for x in (data.get("liabilities") or []) if isinstance(x, dict)],
+            unknown_fund_amount=str(data.get("unknown_fund_amount", "0") or "0"),
         )

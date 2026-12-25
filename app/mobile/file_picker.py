@@ -13,11 +13,20 @@ from __future__ import annotations
 
 import os
 import shutil
+import uuid
 from pathlib import Path
 from typing import Callable
 
+try:  # 与存储层保持同一套上限与文件头约定
+    from .store import MAX_BACKUP_BYTES as MAX_IMPORT_BYTES
+    from .store import MOBILE_BACKUP_MAGIC
+except Exception:  # pragma: no cover - 极端情况下退回默认值
+    MAX_IMPORT_BYTES = 64 * 1024 * 1024
+    MOBILE_BACKUP_MAGIC = b"EXECFUNDMB1"
+
 REQUEST_OPEN = 0xE01
 REQUEST_SAVE = 0xE02
+COPY_CHUNK = 256 * 1024
 
 
 def is_android() -> bool:
@@ -26,10 +35,41 @@ def is_android() -> bool:
 
 
 def _temp_copy_name(name: str) -> Path:
+    """为 SAF 导入生成唯一临时文件名（不沿用用户文件名，避免路径穿越与同名覆盖）。"""
     from tempfile import gettempdir
 
-    safe = Path(name or "backup.mbak").name.replace("/", "_").replace("\\", "_")
-    return Path(gettempdir()) / f"execfund-import-{safe}"
+    safe = Path(name or "backup.mbak").name.replace("\\", "_").replace("/", "_")
+    suffix = Path(safe).suffix.lower()
+    if not (suffix.startswith(".") and 1 < len(suffix) <= 10 and suffix[1:].isalnum()):
+        suffix = ".mbak"
+    return Path(gettempdir()) / f"execfund-import-{uuid.uuid4().hex}{suffix}"
+
+
+def cleanup_temp(path: str | Path | None) -> None:
+    """清理导入过程中产生的临时文件（取消、失败、成功后都调用；只清理本应用前缀的文件）。"""
+    if not path:
+        return
+    p = Path(path)
+    if not p.name.startswith("execfund-import-"):
+        return
+    try:
+        p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def check_backup_header(path: str | Path, *, max_bytes: int = MAX_IMPORT_BYTES) -> None:
+    """导入前的轻量校验：存在、非超限、非空、文件头魔数正确。不整体读取文件。"""
+    p = Path(path)
+    if not p.is_file():
+        raise OSError("备份文件不存在")
+    size = p.stat().st_size
+    if size > max_bytes:
+        raise OSError(f"备份文件 {size} 字节超过大小上限（{max_bytes // 1048576} MB），已拒绝读取")
+    with p.open("rb") as fh:
+        head = fh.read(len(MOBILE_BACKUP_MAGIC))
+    if head != MOBILE_BACKUP_MAGIC:
+        raise OSError("文件头不符合备份格式，可能不是本应用导出的备份文件")
 
 
 def choose_open_file(
@@ -60,29 +100,40 @@ def choose_save_file(
 # ---------------------------------------------------------------- 安卓 SAF
 
 
-def _android_read_bytes(uri) -> bytes:
+def _android_stream_copy(uri, dest: Path, *, max_bytes: int = MAX_IMPORT_BYTES) -> int:
+    """把 SAF 内容 URI 分块复制到临时文件：边读边写、超限即停，不把大文件整体载入内存。"""
     from jnius import autoclass  # type: ignore
 
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
-    ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
     resolver = PythonActivity.mActivity.getContentResolver()
     stream = resolver.openInputStream(uri)
     if stream is None:
         raise OSError("系统没有返回可读文件流（可能是不支持的内容来源）")
-    out = ByteArrayOutputStream()
-    buffer = bytearray(64 * 1024)
+    buffer = bytearray(COPY_CHUNK)
+    total = 0
     try:
-        while True:
-            count = stream.read(buffer)
-            if count is None or count <= 0:
-                break
-            out.write(buffer, 0, count)
+        with dest.open("wb") as out:
+            while True:
+                count = stream.read(buffer)
+                if count is None or count <= 0:
+                    break
+                total += count
+                if total > max_bytes:
+                    raise OSError(f"备份文件超过大小上限（{max_bytes // 1048576} MB），已停止读取")
+                out.write(bytes(buffer[:count]))
+    except Exception:
+        cleanup_temp(dest)
+        raise
     finally:
-        stream.close()
-    return bytes(out.toByteArray())
+        try:
+            stream.close()
+        except Exception:
+            pass
+    return total
 
 
-def _android_write_bytes(uri, data: bytes) -> None:
+def _android_write_file(uri, source: Path) -> None:
+    """把本地文件分块写入 SAF 输出 URI，避免一次性读入内存。"""
     from jnius import autoclass  # type: ignore
 
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
@@ -91,7 +142,12 @@ def _android_write_bytes(uri, data: bytes) -> None:
     if stream is None:
         raise OSError("系统没有返回可写文件流")
     try:
-        stream.write(data)
+        with Path(source).open("rb") as fh:
+            while True:
+                chunk = fh.read(COPY_CHUNK)
+                if not chunk:
+                    break
+                stream.write(chunk)
         stream.flush()
     finally:
         stream.close()
@@ -119,6 +175,7 @@ def _android_open(on_ready, on_error, accept: str) -> None:
             activity.unbind(on_activity_result=_on_result)
         except Exception:
             pass
+        dest: Path | None = None
         try:
             if result_code != -1 or data is None:
                 on_error("已取消选择文件")
@@ -127,15 +184,18 @@ def _android_open(on_ready, on_error, accept: str) -> None:
             if uri is None:
                 on_error("没有取到文件")
                 return
-            content = _android_read_bytes(uri)
             name = str(uri.getLastPathSegment() or "backup.mbak")
-            dest = _temp_copy_name(name)
-            dest.write_bytes(content)
             if accept and not name.lower().endswith(accept):
                 on_error(f"请选择 {accept} 备份文件（当前：{name}）")
                 return
-            on_ready(dest)
+            dest = _temp_copy_name(name)
+            _android_stream_copy(uri, dest)
+            check_backup_header(dest)
+            ready_path = dest
+            dest = None  # 交给调用方（恢复流程结束后清理）
+            on_ready(ready_path)
         except Exception as exc:
+            cleanup_temp(dest)
             on_error(f"读取文件失败：{exc}")
 
     try:
@@ -175,7 +235,7 @@ def _android_save(default_name, source: Path, on_done, on_error) -> None:
             if uri is None:
                 on_error("没有取到保存位置")
                 return
-            _android_write_bytes(uri, Path(source).read_bytes())
+            _android_write_file(uri, Path(source))
             on_done(str(uri))
         except Exception as exc:
             on_error(f"写入文件失败：{exc}")

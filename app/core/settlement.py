@@ -161,6 +161,14 @@ class ClaimResult:
     intervals: list[AccrualInterval] = field(default_factory=list)
     applications: list[PaymentApplication] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # ---- 分配所需的案件与优先权上下文（随核算结果进入快照，便于复核与追溯）----
+    debtor: str = ""
+    priority_asset_id: str = ""
+    priority_verified: bool = False
+    priority_registered: bool | None = None
+    priority_registration_date: date | None = None
+    priority_scope: str = ""
+    priority_subject: str = ""
 
     @property
     def total_outstanding(self) -> Decimal:
@@ -200,6 +208,13 @@ class ClaimResult:
             "intervals": [i.to_dict() for i in self.intervals],
             "applications": [a.to_dict() for a in self.applications],
             "warnings": list(self.warnings),
+            "debtor": self.debtor,
+            "priority_asset_id": self.priority_asset_id,
+            "priority_verified": self.priority_verified,
+            "priority_registered": self.priority_registered,
+            "priority_registration_date": d2s(self.priority_registration_date),
+            "priority_scope": self.priority_scope,
+            "priority_subject": self.priority_subject,
         }
 
     @classmethod
@@ -225,6 +240,17 @@ class ClaimResult:
             secured_amount=D(data["secured_amount"]) if data.get("secured_amount") else None,
             measure_date=date.fromisoformat(data["measure_date"]) if data.get("measure_date") else None,
             warnings=list(data.get("warnings", [])),
+            debtor=data.get("debtor", ""),
+            priority_asset_id=data.get("priority_asset_id", ""),
+            priority_verified=bool(data.get("priority_verified", False)),
+            priority_registered=data.get("priority_registered"),
+            priority_registration_date=(
+                date.fromisoformat(data["priority_registration_date"])
+                if data.get("priority_registration_date")
+                else None
+            ),
+            priority_scope=data.get("priority_scope", ""),
+            priority_subject=data.get("priority_subject", ""),
         )
         r.intervals = [
             AccrualInterval(
@@ -470,6 +496,13 @@ def compute_claim(
         intervals=intervals,
         applications=applications,
         warnings=warnings,
+        debtor=case.debtor,
+        priority_asset_id=claim.priority.asset_id,
+        priority_verified=bool(claim.priority.verified),
+        priority_registered=claim.priority.registered,
+        priority_registration_date=claim.priority.registration_date,
+        priority_scope=claim.priority.scope,
+        priority_subject=claim.priority.subject,
     )
 
     # 内部一致性（仅作提示，不掩盖问题）

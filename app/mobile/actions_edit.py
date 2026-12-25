@@ -245,6 +245,30 @@ class EditMixin:
         screen.ids.secured.text = (
             str(claim.priority.secured_amount) if claim and claim.priority.secured_amount is not None else ""
         )
+        # ---- 优先权关联标的物 / 顺位 / 登记 / 权利范围（第二阶段）----
+        assets = self.controller.task_assets() if self.controller is not None else []
+        self._priority_asset_map = {"未关联标的物": ""}
+        for asset in assets:
+            self._priority_asset_map[f"{asset.asset_name}（{asset.asset_id[-6:]}）"] = asset.asset_id
+        self.priority_asset_display = list(self._priority_asset_map.keys())
+        current_asset = claim.priority.asset_id if claim else ""
+        asset_label = next((lab for lab, aid in self._priority_asset_map.items() if aid == current_asset), "未关联标的物")
+        screen.ids.priority_asset.text = asset_label
+        screen.ids.priority_rank.text = (
+            str(claim.priority.rank) if claim and claim.priority.rank is not None else ""
+        )
+        registered = claim.priority.registered if claim else None
+        screen.ids.priority_registered.text = "已登记" if registered is True else ("未登记" if registered is False else "未核实")
+        screen.ids.priority_reg_date.text = (
+            claim.priority.registration_date.isoformat() if claim and claim.priority.registration_date else ""
+        )
+        screen.ids.priority_scope.text = (claim.priority.scope if claim else "") or ""
+        screen.ids.priority_actor.text = self.controller.repo.get_setting("operator", "") if self.controller else ""
+        if claim is not None and claim.priority.verified:
+            who = (claim.priority.verification or {}).get("actor", "")
+            screen.ids.priority_state.text = f"优先权已核对（{who}）"
+        else:
+            screen.ids.priority_state.text = "优先权尚未核对：保存后点「确认优先权已核对」" if claim and not claim.priority.is_none else ""
         self._claim_draft = {}
         draft = self.controller.repo.get_draft(self._claim_draft_key())
         if draft:
@@ -524,6 +548,14 @@ class EditMixin:
                 )
             priority_label = screen.ids.priority_type.text
             ptype = next((k for k, v in PRIORITY_LABELS.items() if v == priority_label), "none")
+            asset_label = screen.ids.priority_asset.text
+            asset_id = getattr(self, "_priority_asset_map", {}).get(asset_label, "")
+            rank_text = screen.ids.priority_rank.text.strip()
+            rank = int(rank_text) if rank_text else None
+            reg_label = screen.ids.priority_registered.text
+            registered = True if reg_label == "已登记" else (False if reg_label == "未登记" else None)
+            reg_text = screen.ids.priority_reg_date.text.strip()
+            reg_date = parse_date(reg_text, "登记日期") if reg_text else None
             claim = Claim(
                 id=existing.id if existing is not None else new_entity_id("CL"),
                 creditor=screen.ids.creditor.text.strip() or "未命名债权人",
@@ -541,13 +573,20 @@ class EditMixin:
                     if screen.ids.secured.text.strip()
                     else None,
                     subject=existing.priority.subject if existing else "",
-                    registered=existing.priority.registered if existing else None,
-                    rank=existing.priority.rank if existing else None,
+                    registered=registered,
+                    rank=rank,
                     note=existing.priority.note if existing else "",
+                    asset_id=asset_id if ptype != "none" else "",
+                    registration_date=reg_date,
+                    scope=screen.ids.priority_scope.text.strip(),
                 ),
                 note=existing.note if existing else "",
                 interest_base_fixed=existing.interest_base_fixed if existing else False,
             )
+            if ptype != "none" and not claim.priority.asset_id:
+                self.sm.get_screen("claim_edit").ids.claim_msg.text = (
+                    "提示：优先权尚未关联执行标的物，未关联前不能优先受偿，也不能正式导出。"
+                )
         except ValueError as exc:
             screen.ids.claim_msg.text = str(exc)
             return
@@ -563,6 +602,29 @@ class EditMixin:
         self.refresh_claims()
         self.sm.current = "case_edit"
         self.toast("债权已保存")
+
+    def verify_current_priority(self) -> None:
+        """核对并确认当前债权的优先权（必须已保存且信息完整，不能绕过缺失项）。"""
+        if self.controller is None or self.sm is None or self.current_case is None:
+            return
+        screen = self.sm.get_screen("claim_edit")
+        if self.claim_index is None:
+            screen.ids.priority_state.text = "请先保存该债权，再点「确认优先权已核对」。"
+            self.toast("请先保存债权")
+            return
+        actor = screen.ids.priority_actor.text.strip() or self.controller.repo.get_setting("operator", "")
+        try:
+            priority = self.controller.verify_priority(
+                self.current_case.id, self.claim_index, actor, note=""
+            )
+        except Exception as exc:
+            screen.ids.priority_state.text = f"未完成核对：{exc}"
+            self.toast("优先权信息不完整，暂不能确认")
+            return
+        who = (priority.verification or {}).get("actor", "")
+        screen.ids.priority_state.text = f"优先权已核对（{who}）：请返回重新核算与复核"
+        screen.ids.claim_msg.text = "优先权已核对确认；数据已变动，需重新核算并完成人工复核。"
+        self.toast("优先权已核对确认")
 
     def delete_current_claim(self) -> None:
         if not self.controller or not self.current_case or self.claim_index is None:

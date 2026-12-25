@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from .money import D
+from .money import D, ZERO, q2
 
 
 def new_entity_id(prefix: str) -> str:
@@ -66,6 +66,60 @@ PAY_KIND_LABELS = {
     PAY_SEIZURE: "扣划/提取",
     PAY_AUCTION: "拍卖变卖/以物抵债",
 }
+
+# ---- 执行标的物类型 ----
+ASSET_REAL_ESTATE = "real_estate"
+ASSET_VEHICLE = "vehicle"
+ASSET_EQUITY = "equity"
+ASSET_RECEIVABLE = "receivable"
+ASSET_DEPOSIT = "deposit"
+ASSET_OTHER = "other"
+
+ASSET_TYPE_LABELS = {
+    ASSET_REAL_ESTATE: "不动产（房产等）",
+    ASSET_VEHICLE: "车辆、船舶、航空器",
+    ASSET_EQUITY: "股权、股票、合伙份额",
+    ASSET_RECEIVABLE: "应收账款、到期债权",
+    ASSET_DEPOSIT: "存款、理财产品",
+    ASSET_OTHER: "其他财产",
+}
+
+# ---- 执行标的物处置状态 ----
+ASSET_STATUS_PENDING = "pending"          # 待处置
+ASSET_STATUS_DISPOSING = "disposing"      # 处置中（评估、拍卖进行中）
+ASSET_STATUS_DISPOSED = "disposed"        # 已成交/变价，款项尚未到账
+ASSET_STATUS_RECEIVED = "received"        # 处置款已到账
+ASSET_STATUS_FAILED = "failed"            # 流拍/未成交，无处置款
+ASSET_STATUS_UNKNOWN = "unknown"          # 未核实
+
+ASSET_STATUS_LABELS = {
+    ASSET_STATUS_PENDING: "待处置",
+    ASSET_STATUS_DISPOSING: "处置中",
+    ASSET_STATUS_DISPOSED: "已成交待收款",
+    ASSET_STATUS_RECEIVED: "款项已到账",
+    ASSET_STATUS_FAILED: "流拍/未成交",
+    ASSET_STATUS_UNKNOWN: "未核实",
+}
+
+# ---- 多被执行人责任关系 ----
+LIABILITY_SOLE = "sole"                    # 单独承担责任（各自以自身财产承担，不合并分配）
+LIABILITY_JOINT = "joint"                  # 共同承担责任（共同共有财产 / 共同债务）
+LIABILITY_JOINT_SEVERAL = "joint_several"  # 连带责任
+LIABILITY_GUARANTEE = "guarantee"          # 保证责任（保证人在限额内承担责任）
+LIABILITY_UNKNOWN = "unknown"              # 责任关系不明 / 待核实
+
+LIABILITY_LABELS = {
+    LIABILITY_SOLE: "单独承担责任",
+    LIABILITY_JOINT: "共同承担责任",
+    LIABILITY_JOINT_SEVERAL: "连带责任",
+    LIABILITY_GUARANTEE: "保证责任",
+    LIABILITY_UNKNOWN: "责任关系不明（待核实）",
+}
+
+# 可合并分配资金池的责任类型：只有经人工核对确认的共同/连带关系才允许合并
+POOLED_LIABILITY_TYPES = (LIABILITY_JOINT, LIABILITY_JOINT_SEVERAL)
+# 各自独立、资金不得互相混同的责任类型
+SEPARATE_LIABILITY_TYPES = (LIABILITY_SOLE, LIABILITY_GUARANTEE)
 
 
 def _num(value: Any) -> Decimal:
@@ -179,24 +233,298 @@ class Payment:
         )
 
 
+# ---- 执行款来源类型 ----
+FUND_SOURCE_COMMON = "common"    # 权属明确、可直接进入普通分配资金池的款项（扣划、主动履行等）
+FUND_SOURCE_ASSET = "asset"      # 标的物处置款（由 asset_id 关联，金额取标的物实际到账额）
+FUND_SOURCE_UNKNOWN = "unknown"  # 来源或归属尚未明确，不得直接参与分配
+
+FUND_SOURCE_LABELS = {
+    FUND_SOURCE_COMMON: "权属明确的普通到账款项",
+    FUND_SOURCE_ASSET: "执行标的物处置款",
+    FUND_SOURCE_UNKNOWN: "来源/归属尚未明确的款项",
+}
+
+
+@dataclass
+class FundSource:
+    """本次到位执行款的来源明细。
+
+    来源不明的款项不进入任何分配池，只计入"待核实"，并由复核阻断正式导出。
+    """
+
+    source_id: str
+    source_type: str = FUND_SOURCE_COMMON
+    amount: Decimal = Decimal("0")
+    asset_id: str = ""
+    debtor: str = ""
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.source_type not in FUND_SOURCE_LABELS:
+            raise ValueError(f"未知的执行款来源类型：{self.source_type}")
+        self.amount = _num(self.amount)
+        if self.amount < 0:
+            raise ValueError("执行款来源金额不能为负数")
+        self.asset_id = (self.asset_id or "").strip()
+        self.debtor = (self.debtor or "").strip()
+
+    @property
+    def type_label(self) -> str:
+        return FUND_SOURCE_LABELS.get(self.source_type, self.source_type)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "source_type": self.source_type,
+            "source_type_label": self.type_label,
+            "amount": str(self.amount),
+            "asset_id": self.asset_id,
+            "debtor": self.debtor,
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FundSource":
+        return cls(
+            source_id=data["source_id"],
+            source_type=data.get("source_type", FUND_SOURCE_COMMON),
+            amount=_num(data.get("amount", "0")),
+            asset_id=data.get("asset_id", ""),
+            debtor=data.get("debtor", ""),
+            note=data.get("note", ""),
+        )
+
+
+@dataclass
+class AssetExpense:
+    """执行标的物处置过程中在标的物层面优先扣除的费用（评估费、拍卖辅助费、过户税费等）。"""
+
+    name: str
+    amount: Decimal = Decimal("0")
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        self.amount = _num(self.amount)
+        if self.amount < 0:
+            raise ValueError("标的物处置费用不能为负数")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "amount": str(self.amount), "note": self.note}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AssetExpense":
+        return cls(name=data.get("name", ""), amount=_num(data.get("amount", "0")), note=data.get("note", ""))
+
+
+@dataclass
+class EnforcementAsset:
+    """执行标的物（独立数据模型）。
+
+    一个分配任务可以存在多个标的物；一个标的物可以关联多个案件/债权；
+    每项抵押权、质权等优先权通过 ``asset_id`` 关联到具体标的物，
+    分配时按标的物分别计算处置款、费用、优先受偿与剩余款项，
+    不同标的物上的优先权不得合并为同一个全局优先队列。
+
+    金额一律 Decimal；未填写/未核实使用 None，不能默认按 0 处理。
+    """
+
+    asset_id: str
+    asset_name: str
+    asset_type: str = ASSET_OTHER
+    debtor: str = ""                              # 财产归属的被执行人
+    appraisal_amount: Decimal | None = None       # 评估价
+    disposal_amount: Decimal | None = None        # 成交价 / 变价金额
+    actual_received_amount: Decimal | None = None  # 实际到账处置款
+    disposal_date: date | None = None
+    execution_case_ids: list[str] = field(default_factory=list)  # 处置所依据的执行案件
+    expense_items: list[AssetExpense] = field(default_factory=list)
+    status: str = ASSET_STATUS_UNKNOWN
+    remainder_to_common: bool | None = None       # 剩余款项是否并入普通分配资金池（None=未确认）
+    verified: bool = False                        # 标的物及处置款信息是否经人工核对
+    verification: dict[str, str] = field(default_factory=dict)
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("appraisal_amount", "disposal_amount", "actual_received_amount"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, _num(value))
+                if getattr(self, name) < 0:
+                    raise ValueError("标的物金额不能为负数")
+        if self.asset_type not in ASSET_TYPE_LABELS:
+            self.asset_type = ASSET_OTHER
+        if self.status not in ASSET_STATUS_LABELS:
+            self.status = ASSET_STATUS_UNKNOWN
+        self.execution_case_ids = list(self.execution_case_ids or [])
+        self.expense_items = [
+            item if isinstance(item, AssetExpense) else AssetExpense.from_dict(item)
+            for item in (self.expense_items or [])
+        ]
+
+    @property
+    def type_label(self) -> str:
+        return ASSET_TYPE_LABELS.get(self.asset_type, self.asset_type)
+
+    @property
+    def status_label(self) -> str:
+        return ASSET_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def expense_total(self) -> Decimal:
+        return q2(sum((item.amount for item in self.expense_items), ZERO))
+
+    @property
+    def net_proceeds(self) -> Decimal | None:
+        """标的物净处置款 = 实际到账 − 标的物层面费用；到账金额未填写时返回 None。"""
+        if self.actual_received_amount is None:
+            return None
+        net = q2(self.actual_received_amount - self.expense_total)
+        return net if net > ZERO else ZERO
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "asset_id": self.asset_id,
+            "asset_name": self.asset_name,
+            "asset_type": self.asset_type,
+            "debtor": self.debtor,
+            "appraisal_amount": str(self.appraisal_amount) if self.appraisal_amount is not None else None,
+            "disposal_amount": str(self.disposal_amount) if self.disposal_amount is not None else None,
+            "actual_received_amount": (
+                str(self.actual_received_amount) if self.actual_received_amount is not None else None
+            ),
+            "disposal_date": self.disposal_date.isoformat() if self.disposal_date else None,
+            "execution_case_ids": list(self.execution_case_ids),
+            "expense_items": [item.to_dict() for item in self.expense_items],
+            "status": self.status,
+            "status_label": self.status_label,
+            "remainder_to_common": self.remainder_to_common,
+            "verified": self.verified,
+            "verification": dict(self.verification),
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "EnforcementAsset":
+        remainder = data.get("remainder_to_common")
+        return cls(
+            asset_id=data["asset_id"],
+            asset_name=data.get("asset_name", ""),
+            asset_type=data.get("asset_type", ASSET_OTHER),
+            debtor=data.get("debtor", ""),
+            appraisal_amount=_num(data["appraisal_amount"]) if data.get("appraisal_amount") not in (None, "") else None,
+            disposal_amount=_num(data["disposal_amount"]) if data.get("disposal_amount") not in (None, "") else None,
+            actual_received_amount=(
+                _num(data["actual_received_amount"]) if data.get("actual_received_amount") not in (None, "") else None
+            ),
+            disposal_date=date.fromisoformat(data["disposal_date"]) if data.get("disposal_date") else None,
+            execution_case_ids=list(data.get("execution_case_ids") or []),
+            expense_items=[AssetExpense.from_dict(i) for i in (data.get("expense_items") or [])],
+            status=data.get("status", ASSET_STATUS_UNKNOWN),
+            remainder_to_common=remainder if isinstance(remainder, bool) else None,
+            verified=bool(data.get("verified", False)),
+            verification=dict(data.get("verification") or {}),
+            note=data.get("note", ""),
+        )
+
+
+@dataclass
+class LiabilityRelation:
+    """多被执行人之间的责任关系。
+
+    责任类型、责任范围、共同执行依据均由承办人根据执行依据录入或确认，
+    系统不得仅凭案件名称、案号或被执行人姓名自动推断。
+    """
+
+    id: str
+    liability_type: str = LIABILITY_UNKNOWN
+    debtors: list[str] = field(default_factory=list)   # 承担该责任的主体（保证责任时为保证人）
+    principal_debtor: str = ""                         # 主债务人（仅保证责任填写）
+    basis: str = ""                                    # 执行依据文号 / 共同执行依据
+    scope_note: str = ""                               # 责任范围说明
+    limit_amount: Decimal | None = None                # 责任限额（保证责任必填）
+    asset_ids: list[str] = field(default_factory=list)  # 责任财产范围（空=未限定）
+    verified: bool = False
+    verification: dict[str, str] = field(default_factory=dict)
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.liability_type not in LIABILITY_LABELS:
+            raise ValueError(f"未知的责任关系类型：{self.liability_type}")
+        self.debtors = [str(d).strip() for d in (self.debtors or []) if str(d).strip()]
+        self.principal_debtor = (self.principal_debtor or "").strip()
+        if self.limit_amount is not None:
+            self.limit_amount = _num(self.limit_amount)
+            if self.limit_amount < 0:
+                raise ValueError("责任限额不能为负数")
+        self.asset_ids = list(self.asset_ids or [])
+
+    @property
+    def type_label(self) -> str:
+        return LIABILITY_LABELS.get(self.liability_type, self.liability_type)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "liability_type": self.liability_type,
+            "liability_label": self.type_label,
+            "debtors": list(self.debtors),
+            "principal_debtor": self.principal_debtor,
+            "basis": self.basis,
+            "scope_note": self.scope_note,
+            "limit_amount": str(self.limit_amount) if self.limit_amount is not None else None,
+            "asset_ids": list(self.asset_ids),
+            "verified": self.verified,
+            "verification": dict(self.verification),
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LiabilityRelation":
+        return cls(
+            id=data["id"],
+            liability_type=data.get("liability_type", LIABILITY_UNKNOWN),
+            debtors=list(data.get("debtors") or []),
+            principal_debtor=data.get("principal_debtor", ""),
+            basis=data.get("basis", ""),
+            scope_note=data.get("scope_note", ""),
+            limit_amount=_num(data["limit_amount"]) if data.get("limit_amount") not in (None, "") else None,
+            asset_ids=list(data.get("asset_ids") or []),
+            verified=bool(data.get("verified", False)),
+            verification=dict(data.get("verification") or {}),
+            note=data.get("note", ""),
+        )
+
+
 @dataclass
 class Priority:
     """优先权事实。
 
     secured_amount 是"优先受偿限额"，即就该标的物可以优先拿到的上限；
     未填则视为与债权剩余额相同（需人工确认）。
+    优先权必须通过 asset_id 关联到具体执行标的物，subject 仅作文字描述，
+    不能用于识别标的物。
     """
 
     type: str = PRIORITY_NONE
     secured_amount: Decimal | None = None
-    subject: str = ""          # 担保物 / 工程名称
+    subject: str = ""          # 担保物 / 工程名称（仅文字描述）
     registered: bool | None = None   # 是否已办理登记
-    rank: int | None = None    # 人工指定的顺位，None 表示按规则配置
+    rank: int | None = None    # 人工指定的顺位，None 表示按规则配置（正式分配前必须明确）
     note: str = ""
+    asset_id: str = ""         # 关联的执行标的物编号（EnforcementAsset.asset_id）
+    registration_date: date | None = None  # 登记日期
+    scope: str = ""            # 权利范围（担保合同/判决主文确定的范围）
+    verified: bool = False     # 优先权类型、标的物、顺位、登记及限额是否经人工核对
+    verification: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.secured_amount is not None:
             self.secured_amount = _num(self.secured_amount)
+            if self.secured_amount < 0:
+                raise ValueError("优先受偿限额不能为负数")
+        self.asset_id = (self.asset_id or "").strip()
+        self.scope = self.scope or ""
+        self.verification = dict(self.verification or {})
 
     @property
     def is_none(self) -> bool:
@@ -214,6 +542,11 @@ class Priority:
             "registered": self.registered,
             "rank": self.rank,
             "note": self.note,
+            "asset_id": self.asset_id,
+            "registration_date": self.registration_date.isoformat() if self.registration_date else None,
+            "scope": self.scope,
+            "verified": self.verified,
+            "verification": dict(self.verification),
         }
 
     @classmethod
@@ -225,6 +558,11 @@ class Priority:
             registered=data.get("registered"),
             rank=data.get("rank"),
             note=data.get("note", ""),
+            asset_id=data.get("asset_id", ""),
+            registration_date=date.fromisoformat(data["registration_date"]) if data.get("registration_date") else None,
+            scope=data.get("scope", ""),
+            verified=bool(data.get("verified", False)),
+            verification=dict(data.get("verification") or {}),
         )
 
 
@@ -306,6 +644,11 @@ class Case:
     execution_fee: Decimal = Decimal("0")
     claims: list[Claim] = field(default_factory=list)
     note: str = ""
+    # ---- 历史任务复制留痕（新复制出来的案件才填写，原案件不受影响）----
+    copied_from_task_id: str = ""
+    copied_at: str = ""
+    copied_from_version: str = ""
+    updated_at: str = ""
 
     def __post_init__(self) -> None:
         self.execution_fee = _num(self.execution_fee)
@@ -329,6 +672,10 @@ class Case:
             "execution_fee": str(self.execution_fee),
             "claims": [c.to_dict() for c in self.claims],
             "note": self.note,
+            "copied_from_task_id": self.copied_from_task_id,
+            "copied_at": self.copied_at,
+            "copied_from_version": self.copied_from_version,
+            "updated_at": self.updated_at,
         }
 
     @classmethod
@@ -347,6 +694,10 @@ class Case:
             execution_fee=_num(data.get("execution_fee", "0")),
             claims=[Claim.from_dict(c) for c in data.get("claims", [])],
             note=data.get("note", ""),
+            copied_from_task_id=data.get("copied_from_task_id", ""),
+            copied_at=data.get("copied_at", ""),
+            copied_from_version=data.get("copied_from_version", ""),
+            updated_at=data.get("updated_at", ""),
         )
 
     def resolved_expiry_date(self) -> date | None:

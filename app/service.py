@@ -78,11 +78,17 @@ def run_workflow(
     request: DistributionRequest | None = None,
     facts_extra: dict[str, Any] | None = None,
     meta: dict[str, Any] | None = None,
+    assets: list | None = None,
+    liabilities: list | None = None,
+    funds: list | None = None,
 ) -> WorkflowResult:
     confirmations = confirmations or {}
     params = params or EngineParams()
     facts_extra = dict(facts_extra or {})
     facts_extra.setdefault("lpr_verified", None)
+    asset_list = list(assets or [])
+    relation_list = list(liabilities or [])
+    fund_list = list(funds or [])
 
     results = compute_cases(cases, cutoff, lpr, params)
     facts = build_facts(cases, facts_extra)
@@ -92,13 +98,35 @@ def run_workflow(
     if request is not None:
         if not request.rank_map:
             request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
-        distribution = distribute(results, request, rank_of=rule_set.priority_rank)
+        distribution = distribute(
+            results,
+            request,
+            rank_of=rule_set.priority_rank,
+            assets=asset_list,
+            relations=relation_list,
+            pool_sources=fund_list,
+        )
 
     debtors: list[str] = []
     for c in cases:
         name = (c.debtor or "").strip()
         if name and name not in debtors:
             debtors.append(name)
+    for a in asset_list:
+        name = (getattr(a, "debtor", "") or "").strip()
+        if name and name not in debtors:
+            debtors.append(name)
+    for f in fund_list:
+        name = (getattr(f, "debtor", "") or "").strip()
+        if name and name not in debtors:
+            debtors.append(name)
+
+    lpr_used = any(
+        seg.lpr_multiple is not None or seg.lpr_plus is not None
+        for c in cases
+        for claim in c.claims
+        for seg in claim.rate_segments
+    )
 
     key_facts = {item["field"]: facts.get(item["field"]) for item in KEY_FACTS}
     review = run_review(
@@ -107,10 +135,15 @@ def run_workflow(
         evaluations,
         {
             "lpr_verified": facts_extra.get("lpr_verified"),
+            "lpr_used": lpr_used,
             "params": params.to_dict(),
             "debtors": debtors,
         },
         key_facts=key_facts,
+        cases=cases,
+        assets=asset_list,
+        liabilities=relation_list,
+        funds=fund_list,
     )
 
     snapshot = build_snapshot(
@@ -125,6 +158,9 @@ def run_workflow(
         review=review,
         meta=meta,
         key_facts=key_facts,
+        assets=asset_list,
+        liabilities=relation_list,
+        funds=fund_list,
     )
 
     return WorkflowResult(

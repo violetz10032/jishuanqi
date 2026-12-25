@@ -32,12 +32,17 @@ NS_AUDIT = "audit"
 NS_CONFIRM = "confirm"
 NS_TASK = "task"
 NS_DRAFT = "draft"
+NS_ASSET = "asset"
 
 VAULT_TAG = b"EXECFUND-VAULT-v1"
 MOBILE_BACKUP_MAGIC = b"EXECFUNDMB1"
 MOBILE_BACKUP_AAD = b"EXECFUND-MOBILE-BACKUP-v1"
 SCHEMA_VERSION = 2
 DEFAULT_CONFIRM_SCOPE = "__global__"
+
+# 备份文件大小上限（防止超大/恶意文件一次性读入内存；正常单机数据库远小于该值）
+MAX_BACKUP_BYTES = 64 * 1024 * 1024
+STREAM_CHUNK = 256 * 1024
 
 
 def _atomic_write(path: Path, data: bytes) -> Path:
@@ -273,6 +278,9 @@ class EncryptedStore:
         meta_path = self.path.with_name(self.path.name + ".meta")
         if not meta_path.exists() or not self.path.exists():
             raise VaultError("存储文件不存在，无法创建备份")
+        db_size = self.path.stat().st_size
+        if db_size > MAX_BACKUP_BYTES:
+            raise VaultError(f"数据库文件 {db_size} 字节超过备份大小上限（{MAX_BACKUP_BYTES // 1048576} MB），已取消备份")
         payload = json.dumps(
             {
                 "v": self._format_version,
@@ -286,32 +294,112 @@ class EncryptedStore:
         blob = MOBILE_BACKUP_MAGIC + salt + seal(key, payload, MOBILE_BACKUP_AAD)
         return _atomic_write(Path(dest), blob)
 
+    @staticmethod
+    def inspect_backup_file(src: str | Path) -> int:
+        """备份文件预检（不整体读入）：存在、大小上限、文件头魔数。返回文件字节数。"""
+        path = Path(src)
+        if not path.is_file():
+            raise VaultError("备份文件不存在")
+        size = path.stat().st_size
+        if size > MAX_BACKUP_BYTES:
+            raise VaultError(
+                f"备份文件 {size} 字节超过大小上限（{MAX_BACKUP_BYTES // 1048576} MB），已拒绝导入"
+            )
+        min_len = len(MOBILE_BACKUP_MAGIC) + 16 + 12 + 16
+        if size < min_len:
+            raise VaultError("备份文件格式不正确或已损坏")
+        with path.open("rb") as fh:
+            head = fh.read(len(MOBILE_BACKUP_MAGIC))
+        if head != MOBILE_BACKUP_MAGIC:
+            raise VaultError("备份文件格式不正确或已损坏（文件头不匹配）")
+        return size
+
+    @staticmethod
+    def _read_backup_limited(path: Path) -> bytes:
+        """分块读取备份文件并在累计超限时立即中止（避免超大文件占满内存）。"""
+        buf = bytearray()
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(STREAM_CHUNK)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > MAX_BACKUP_BYTES:
+                    raise VaultError(
+                        f"备份文件超过大小上限（{MAX_BACKUP_BYTES // 1048576} MB），已中止读取"
+                    )
+        return bytes(buf)
+
     @classmethod
     def restore_backup(cls, db_path: str | Path, src: str | Path, backup_passphrase: str) -> Path:
-        """原子恢复安卓端加密备份；调用前应先关闭当前 EncryptedStore 连接。"""
-        blob = Path(src).read_bytes()
-        min_len = len(MOBILE_BACKUP_MAGIC) + 16 + 12 + 16
-        if not blob.startswith(MOBILE_BACKUP_MAGIC) or len(blob) < min_len:
+        """原子恢复安卓端加密备份；调用前应先关闭当前 EncryptedStore 连接。
+
+        流程：预检文件大小/文件头 → 限流读取 → 解密并完整校验（口令、完整性、
+        JSON 结构、SQLite 文件头、meta 可解析）→ 写临时文件 → 备份原文件 → 原子替换。
+        任一步失败都不改动原数据库；成功后清理回滚副本。
+        """
+        source = Path(src)
+        cls.inspect_backup_file(source)
+        blob = cls._read_backup_limited(source)
+        if not blob.startswith(MOBILE_BACKUP_MAGIC):
             raise VaultError("备份文件格式不正确或已损坏")
         body = blob[len(MOBILE_BACKUP_MAGIC) :]
         salt, encrypted = body[:16], body[16:]
         key = derive_key(backup_passphrase, salt)
         try:
             raw = unseal(key, encrypted, MOBILE_BACKUP_AAD)
-            bundle = json.loads(raw.decode("utf-8"))
-            db_bytes = base64.b64decode(bundle["db_b64"])
-            meta_text = str(bundle["meta"])
         except Exception as exc:
             raise VaultError("备份解密失败：口令错误或文件已被篡改") from exc
+        try:
+            bundle = json.loads(raw.decode("utf-8"))
+            if not isinstance(bundle, dict):
+                raise ValueError("结构不正确")
+            db_bytes = base64.b64decode(bundle["db_b64"])
+            meta_text = str(bundle["meta"])
+            meta_obj = json.loads(meta_text)
+            if not isinstance(meta_obj, dict) or "salt" not in meta_obj or "verifier" not in meta_obj:
+                raise ValueError("meta 缺少必要字段")
+        except Exception as exc:
+            raise VaultError("备份内容已损坏或结构与预期不符") from exc
+        if not db_bytes.startswith(b"SQLite format 3\x00"):
+            raise VaultError("备份内的数据库文件头不正确，已拒绝恢复")
 
         target = Path(db_path)
         meta_target = target.with_name(target.name + ".meta")
-        if target.exists():
-            shutil.copy2(target, target.with_suffix(target.suffix + ".before-restore"))
-        if meta_target.exists():
-            shutil.copy2(meta_target, meta_target.with_suffix(meta_target.suffix + ".before-restore"))
-        _atomic_write(target, db_bytes)
-        _atomic_write(meta_target, meta_text.encode("utf-8"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        db_tmp = target.with_name(f".{target.name}.restore-{os.getpid()}.tmp")
+        meta_tmp = meta_target.with_name(f".{meta_target.name}.restore-{os.getpid()}.tmp")
+        db_old = target.with_suffix(target.suffix + ".before-restore")
+        meta_old = meta_target.with_suffix(meta_target.suffix + ".before-restore")
+        replaced_db = False
+        try:
+            _atomic_write(db_tmp, db_bytes)
+            _atomic_write(meta_tmp, meta_text.encode("utf-8"))
+            if target.exists():
+                shutil.copy2(target, db_old)
+            if meta_target.exists():
+                shutil.copy2(meta_target, meta_old)
+            os.replace(db_tmp, target)
+            replaced_db = True
+            os.replace(meta_tmp, meta_target)
+        except Exception as exc:
+            # 回滚：任一替换失败都恢复原数据库
+            if replaced_db and db_old.exists():
+                try:
+                    os.replace(db_old, target)
+                except OSError:
+                    pass
+            for leftover in (db_tmp, meta_tmp):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise VaultError(f"恢复写入失败，已回滚原数据：{exc}") from exc
+        for old in (db_old, meta_old):
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass
         return target
 
 
@@ -343,6 +431,29 @@ class MobileRepository:
         case = self.get_case(case_id)
         self.store.delete(NS_CASE, case_id)
         self.log("删除案件", case.case_no if case else case_id)
+
+    # ---- 执行标的物 ----
+    def save_asset(self, asset) -> None:
+        self.store.put(NS_ASSET, asset.asset_id, asset.to_dict())
+        self.log("保存执行标的物", f"{asset.asset_name}（{asset.asset_id}）")
+
+    def list_assets(self) -> list:
+        from ..core.models import EnforcementAsset
+
+        items = [EnforcementAsset.from_dict(v) for _, v in self.store.list(NS_ASSET)]
+        items.sort(key=lambda a: (a.disposal_date or a.asset_id))
+        return items
+
+    def get_asset(self, asset_id: str):
+        from ..core.models import EnforcementAsset
+
+        data = self.store.get(NS_ASSET, asset_id)
+        return EnforcementAsset.from_dict(data) if data else None
+
+    def delete_asset(self, asset_id: str) -> None:
+        asset = self.get_asset(asset_id)
+        self.store.delete(NS_ASSET, asset_id)
+        self.log("删除执行标的物", asset.asset_name if asset else asset_id)
 
     # ---- 核算任务 ----
     def save_task(self, task, *, log: bool = False) -> None:
@@ -459,9 +570,16 @@ class MobileRepository:
         item: str,
         confirmed: bool,
         scope: str = DEFAULT_CONFIRM_SCOPE,
+        *,
+        actor: str = "",
+        note: str = "",
     ) -> None:
+        """记录规则确认事项：确认人、时间、事项、说明完整留痕。"""
         key = f"{scope}|{rule_id}|{item}"
         if confirmed:
+            who = (actor or "").strip() or self.get_setting("operator", "")
+            if not who:
+                raise ValueError("确认规则事项必须填写确认人")
             self.store.put(
                 NS_CONFIRM,
                 key,
@@ -470,14 +588,26 @@ class MobileRepository:
                     "rule_id": rule_id,
                     "item": item,
                     "confirmed_at": datetime.now().isoformat(timespec="seconds"),
+                    "actor": who,
+                    "note": (note or "").strip(),
                 },
             )
+            self.log("规则事项确认", f"{rule_id} ({scope})", f"{item}；确认人 {who}")
         else:
             self.store.delete(NS_CONFIRM, key)
             # 兼容清理早期不带 scope 前缀的旧记录
             if scope == DEFAULT_CONFIRM_SCOPE:
                 self.store.delete(NS_CONFIRM, f"{rule_id}|{item}")
-        self.log("规则确认" if confirmed else "取消确认", f"{rule_id} ({scope})", item)
+            self.log("取消规则确认", f"{rule_id} ({scope})", item)
+
+    def list_confirmation_records(self, scope: str = DEFAULT_CONFIRM_SCOPE) -> list[dict]:
+        """返回指定作用域内的规则确认留痕（rule_id / item / actor / confirmed_at / note）。"""
+        rows = []
+        for _, value in self.store.list(NS_CONFIRM):
+            if value.get("scope", DEFAULT_CONFIRM_SCOPE) == scope:
+                rows.append(dict(value))
+        rows.sort(key=lambda r: (r.get("rule_id", ""), r.get("item", "")))
+        return rows
 
     def clear_confirmations(self, scope: str | None = None) -> None:
         for key, value in self.store.list(NS_CONFIRM):

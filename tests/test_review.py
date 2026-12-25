@@ -77,8 +77,26 @@ def test_zero_principal_priority_or_sequential_not_flagged_as_basis_zero():
     assert not any(i.code == "BASIS_ZERO" for i in report.items)
 
 
-def test_mixed_debtors_warns():
-    """同批次存在多个不同被执行人时应发出 MIXED_DEBTORS 警告。"""
+def test_mixed_debtors_blocks_formal_export():
+    """同批次存在多个不同被执行人且未录入经确认的责任关系时，必须阻断正式导出（P0 第二阶段）。"""
     results = [claim_result("a", "甲", "100")]
     report = run_review(results, None, None, {"debtors": ["张三", "李四"]})
-    assert any(i.code == "MIXED_DEBTORS" and i.level == "warning" for i in report.items)
+    assert any(i.code == "MIXED_DEBTORS" and i.level == "blocker" for i in report.items)
+    assert not report.formal_ready
+    assert report.passed, "多被执行人未确认属于阻断，不是计算错误"
+
+
+def test_mixed_debtors_with_confirmed_sole_relations_not_blocked():
+    """经人工确认的「单独承担责任」关系覆盖全部被执行人后，不再报 MIXED_DEBTORS。"""
+    from app.core.models import LiabilityRelation
+
+    results = [claim_result("a", "甲", "100"), claim_result("b", "乙", "100")]
+    rel = LiabilityRelation(
+        id="L1",
+        liability_type="sole",
+        debtors=["张三", "李四"],
+        basis="（2025）执1号、执2号",
+        verified=True,
+    )
+    report = run_review(results, None, None, {"debtors": ["张三", "李四"]}, liabilities=[rel])
+    assert not any(i.code in ("MIXED_DEBTORS", "LIABILITY_UNCOVERED", "LIABILITY_UNVERIFIED") for i in report.items)

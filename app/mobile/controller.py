@@ -25,8 +25,32 @@ from ..core.distribution import (
     DistributionResult,
 )
 from ..core.interest import LprEntry, LprTable
-from ..core.models import DEBTOR_NATURAL, Case, Claim, Priority, new_entity_id
-from ..core.money import D, fmt
+from ..core.models import (
+    ASSET_OTHER,
+    ASSET_STATUS_FAILED,
+    ASSET_STATUS_LABELS,
+    ASSET_STATUS_RECEIVED,
+    ASSET_STATUS_UNKNOWN,
+    ASSET_TYPE_LABELS,
+    DEBTOR_NATURAL,
+    FUND_SOURCE_COMMON,
+    FUND_SOURCE_UNKNOWN,
+    LIABILITY_GUARANTEE,
+    LIABILITY_LABELS,
+    LIABILITY_UNKNOWN,
+    LIABILITY_JOINT,
+    LIABILITY_JOINT_SEVERAL,
+    LIABILITY_SOLE,
+    AssetExpense,
+    Case,
+    Claim,
+    EnforcementAsset,
+    FundSource,
+    LiabilityRelation,
+    Priority,
+    new_entity_id,
+)
+from ..core.money import D, ZERO, fmt, q2
 from ..core.review import KEY_FACTS, LEVEL_BLOCKER
 from ..export.snapshot import compute_payload_hash
 from ..rules.engine import RuleSet
@@ -37,7 +61,7 @@ from ..service import (
     run_workflow,
     write_reports,
 )
-from .store import NS_CASE, EncryptedStore, MobileRepository
+from .store import NS_ASSET, NS_CASE, VaultError, EncryptedStore, MobileRepository
 from .tasks import (
     STATUS_COMPUTED,
     STATUS_DRAFT,
@@ -94,20 +118,47 @@ REVIEW_ACTIONS: dict[str, str] = {
     "DUPLICATE_CLAIM": "删除重复录入的债权后重新核算。",
     "DUPLICATE_PAYMENT": "确认是否为同一笔款项重复录入；是则删除一条清偿记录。",
     "PRIORITY_NOT_SETTLED": "在「执行款 → 高级设置」勾选「优先债权先行」后重新分配。",
-    "PRIORITY_NO_CAP": "补充优先受偿限额（以担保合同或判决主文为准）。",
+    "PRIORITY_NO_CAP": "编辑该债权，补充优先受偿限额（以担保合同、登记簿或判决主文为准）并重新核对。",
     "PRIORITY_CAP_OVER": "核对优先受偿限额是否填得过高，超出部分按普通债权处理。",
+    "PRIORITY_ASSET_MISSING": "编辑该债权，在「优先权」中选择对应的执行标的物；未关联标的物的优先权不能优先受偿。",
+    "PRIORITY_ASSET_NOT_FOUND": "该优先权指向的标的物不在本任务中：请在「执行标的物」中补录，或改选正确的标的物。",
+    "PRIORITY_RANK_MISSING": "在同一标的物的多个优先权中填写明确顺位（第 1、2…顺位），并核对登记时间。",
+    "PRIORITY_UNVERIFIED": "核对优先权类型、标的物、顺位、登记、限额后，点「确认优先权已核对」。",
+    "PRIORITY_REGISTRATION_UNKNOWN": "补充该抵押权/质权是否办理登记；未登记会影响顺位与对抗效力。",
+    "PRIORITY_REGISTRATION_DATE_MISSING": "建议补充登记日期，便于核对顺位。",
+    "PRIORITY_UNREGISTERED": "核实未登记的原因及其对抗效力。",
+    "PRIORITY_SCOPE_MISSING": "建议补充担保范围/工程款范围（一般提示，不阻断）。",
+    "ASSET_UNVERIFIED": "在「执行标的物」中核对权属、成交金额、实际到账金额与费用后，点「确认标的物已核对」。",
+    "ASSET_AMOUNT_UNKNOWN": "填写该标的物的实际到账金额（未到账不得参与分配）。",
+    "ASSET_DEBTOR_MISSING": "填写标的物归属的被执行人姓名或单位全称。",
+    "ASSET_REMAINDER_UNCONFIRMED": "在「执行标的物」中明确该标的物剩余款项是否并入普通分配资金池。",
+    "ASSET_EXPENSE_OVER": "核对标的物处置费用与实际到账金额，费用不得高于到账金额。",
+    "ASSET_RECEIVED_OVER_DISPOSAL": "核实实际到账金额是否包含其他款项。",
+    "LIABILITY_TYPE_UNKNOWN": "在「责任关系」中根据执行依据选择共同、连带、保证或单独责任。",
+    "LIABILITY_UNVERIFIED": "核对执行依据后，点「确认责任关系已核对」。",
+    "LIABILITY_UNCOVERED": "为未覆盖的被执行人补录责任关系（单独责任也要明确录入），否则不得合并分配。",
+    "LIABILITY_INCOMPLETE": "检查责任关系中的被执行人姓名是否与案件一致。",
+    "LIABILITY_GUARANTEE_INCOMPLETE": "保证关系须填写保证人、主债务人和责任限额。",
+    "LIABILITY_GUARANTEE_MIXED": "保证人同时是本案被执行人，须分开处理或补充人工说明。",
+    "LIABILITY_ASSET_SCOPE": "该标的物不在责任关系确认的责任财产范围内，请核对或调整责任财产范围。",
+    "MIXED_DEBTORS": "不同被执行人的案件不得自动合并：请在「责任关系」中逐项录入并确认，或分开建任务核算。",
+    "FUND_SOURCE_UNKNOWN": "来源不明的款项未参与分配：请核实到账来源并改为明确归属，或从本次到位款中剔除后重新核算。",
+    "FUND_DEBTOR_UNKNOWN": "为款项填写归属被执行人；归属不明的款项不参与分配。",
+    "UNATTRIBUTED_FUNDS": "先解决责任关系/款项归属的阻断项，滞留资金才会进入分配。",
+    "FEE_OVER_POOL": "核对执行费、诉讼费是否高于可分配资金池。",
     "FEE_OVER_AMOUNT": "核对到位金额与执行费、诉讼费：费用不应超过到位款项。",
     "BASIS_ZERO": "检查分配基数；若已无剩余本金，请改用「剩余债权总额」作为基数。",
     "OVER_ALLOCATED": "重新执行分配；若仍出现，请保留快照并联系技术支持核对引擎版本。",
     "UNALLOCATED": "确认未分配余额是否为待处理款项；如需分配请检查分配方式与费用设置。",
     "CLAIM_NOT_IN_DISTRIBUTION": "确认该债权是否应参与本次分配，或先把债权金额补录正确。",
     "ALLOC_EXCEEDS_CLAIM": "核对分配基数与优先受偿限额后重新分配。",
-    "RULE_UNCONFIRMED": "在「人工复核」中逐项勾选已核实的法律事实。",
+    "RECONCILIATION_MISMATCH": "资金闭合校验不一致，禁止导出；请立即停止使用并保留数据联系技术支持。",
+    "RULE_UNCONFIRMED": "在「人工复核 → 适用规则」中逐项核对并勾选确认。",
     "RULE_UNDETERMINED": "补充规则判断所需事实（主体类型、优先权、清偿记录），或人工确认该规则不适用。",
     "ENGINE_WARNING": "按提示核对该债权的日期、利率与清偿记录。",
     "DISTRIBUTION_WARNING": "核对费用、基数与受偿顺序后重新分配。",
     "LPR_UNVERIFIED": "在「设置 → 计算口径」与官方公布的 LPR 核对后勾选。",
-    "MIXED_DEBTORS": "确认这些案件是否属于同一被执行人；不是请分开核算。",
+    "LPR_REQUIRED_UNVERIFIED": "本次有按 LPR 计息的债权：先核对 LPR 参数，再出正式文书。",
     "NO_CLAIMS": "先在「添加案件与债权」中录入至少一条债权。",
     "ALL_PASS": "无需处理。",
 }
@@ -119,6 +170,31 @@ MONEY_REVIEW_CODES = {
     "DUPLICATE_PAYMENT",
     "MIXED_DEBTORS",
 }
+
+# 修改这些任务字段会使已完成的核算/复核失效（签名被清除，需重新核算与复核）
+DATA_TASK_FIELDS = {
+    "name",
+    "debtor",
+    "amount",
+    "execution_fee",
+    "other_fees",
+    "mode",
+    "basis",
+    "fee_case_no",
+    "fee_offsets",
+    "priority_first",
+    "cutoff",
+    "note",
+    "unknown_fund_amount",
+}
+
+
+def _same_priority(old: Priority, new: Priority) -> bool:
+    """比较两项优先权事实是否一致（用于判断人工核对痕迹能否保留）。"""
+    return old.to_dict() | {"verified": None, "verification": None} == new.to_dict() | {
+        "verified": None,
+        "verification": None,
+    }
 
 
 class MobileController:
@@ -134,6 +210,7 @@ class MobileController:
         self.signoff: dict[str, str] | None = None
         self._facts: dict[str, Any] = {}
         self._confirm_scope: str = DEFAULT_CONFIRM_SCOPE
+        self._last_funds: list[FundSource] = []
         self.last_error: str = ""
         self.refresh()
 
@@ -169,12 +246,29 @@ class MobileController:
     def case(self, case_id: str) -> Case | None:
         return next((c for c in self.cases if c.id == case_id), None)
 
+    # ---------- 复核失效（数据变动后旧签名与旧结论作废） ----------
+    def _invalidate_review(self, *, reason: str = "") -> None:
+        """任务数据发生实质变化：清除人工复核签署，已复核/已导出的任务退回待复核。
+
+        快照本身不可变，不会被改写；这里只保证当前任务不能沿用旧的「已复核」状态。
+        """
+        had_signoff = self.signoff is not None
+        self.signoff = None
+        if self.task is None:
+            return
+        if self.task.status in (STATUS_REVIEWED, STATUS_EXPORTED, STATUS_DRAFT) and self.task.snapshot_id:
+            self.task.status = STATUS_COMPUTED if self.workflow is not None else STATUS_DRAFT
+            self.repo.save_task(self.task)
+        elif had_signoff:
+            self.repo.save_task(self.task)
+
     def new_case(self, case_no: str, debtor: str = "", debtor_type: str = DEBTOR_NATURAL) -> Case:
         case = Case(
             id=new_entity_id("CASE"),
             case_no=case_no or "新案件",
             debtor=debtor,
             debtor_type=debtor_type,
+            updated_at=datetime.now().isoformat(timespec="seconds"),
         )
         self.cases.append(case)
         self.selected_case_ids.add(case.id)
@@ -182,7 +276,9 @@ class MobileController:
         return case
 
     def save_case(self, case: Case) -> None:
+        case.updated_at = datetime.now().isoformat(timespec="seconds")
         self.repo.save_case(case)
+        self._invalidate_review()
         self.refresh()
 
     def delete_case(self, case_id: str) -> None:
@@ -190,19 +286,34 @@ class MobileController:
         if self.task is not None and case_id in self.task.case_ids:
             self.task.case_ids = [cid for cid in self.task.case_ids if cid != case_id]
             self.repo.save_task(self.task, log=True)
+        self._invalidate_review()
         self.refresh()
 
     def add_claim(self, case: Case, claim) -> None:
+        case.updated_at = datetime.now().isoformat(timespec="seconds")
         case.claims.append(claim)
         self.repo.save_case(case)
+        self._invalidate_review()
 
     def replace_claim(self, case: Case, index: int, claim) -> None:
+        old = case.claims[index] if 0 <= index < len(case.claims) else None
+        if old is not None and _same_priority(old.priority, claim.priority):
+            # 优先权信息未改动时保留人工核对痕迹；任何字段变动都需要重新核对
+            claim.priority.verified = old.priority.verified
+            claim.priority.verification = dict(old.priority.verification or {})
+        else:
+            claim.priority.verified = False
+            claim.priority.verification = {}
+        case.updated_at = datetime.now().isoformat(timespec="seconds")
         case.claims[index] = claim
         self.repo.save_case(case)
+        self._invalidate_review()
 
     def remove_claim(self, case: Case, index: int) -> None:
+        case.updated_at = datetime.now().isoformat(timespec="seconds")
         del case.claims[index]
         self.repo.save_case(case)
+        self._invalidate_review()
 
     # ---------- 核算任务 ----------
     def new_task(
@@ -222,13 +333,86 @@ class MobileController:
             amount=str(amount or "0"),
             note=note,
         )
-        # 同一被执行人已录入的案件自动带入，避免重复录入
-        if task.debtor:
-            matched = [c.id for c in self.repo.list_cases() if (c.debtor or "").strip() == task.debtor]
-            task.case_ids = matched
+        # P1 第二阶段：不再按被执行人姓名自动把案件纳入任务。
+        # 同一被执行人的案件只在「选择已有案件」里作为候选展示，由承办人核对后勾选。
         self.repo.save_task(task, log=True)
         self.open_task(task.id)
         return self.task
+
+    # ---------- 候选案件（仅检索展示，不自动纳入） ----------
+    def candidate_cases(self, debtor: str = "", keyword: str = "") -> list[dict[str, Any]]:
+        """按被执行人姓名/关键词检索候选案件，返回展示信息（案号、被执行人、申请执行人、余额、更新时间）。
+
+        本方法只读，不会把任何案件加入任务；是否纳入由承办人逐一勾选。
+        """
+        target = (debtor or "").strip()
+        keyword = (keyword or "").strip()
+        in_task = set(self.task.case_ids) if self.task is not None else set()
+        out: list[dict[str, Any]] = []
+        lpr = None
+        for case in self.cases:
+            name = (case.debtor or "").strip()
+            if target and name != target:
+                continue
+            haystack = " ".join([case.case_no, name, case.court, case.judgment_no] + [c.creditor for c in case.claims])
+            if keyword and keyword not in haystack:
+                continue
+            if lpr is None:
+                try:
+                    lpr = self.repo.load_lpr()
+                except Exception:
+                    lpr = LprTable([])
+            balance = None
+            try:
+                from ..core.settlement import compute_cases
+
+                balance = sum((r.total_outstanding for r in compute_cases([case], self.cutoff, lpr)), Decimal("0"))
+            except Exception:
+                balance = None
+            creditors = [c.creditor for c in case.claims if c.creditor]
+            out.append(
+                {
+                    "id": case.id,
+                    "case_no": case.case_no,
+                    "debtor": name,
+                    "creditors": "、".join(creditors) if creditors else "（未录入债权人）",
+                    "claim_count": len(case.claims),
+                    "balance": fmt(balance) if balance is not None else "—",
+                    "balance_raw": str(balance) if balance is not None else "",
+                    "updated_at": case.updated_at or "—",
+                    "in_task": case.id in in_task,
+                    "same_debtor_name": bool(target and name == target),
+                }
+            )
+        out.sort(key=lambda r: r["case_no"])
+        return out
+
+    def same_name_warning(self, case_ids: list[str]) -> str:
+        """勾选了多个同名被执行人的案件时提示核实是否同一主体。"""
+        names = []
+        for cid in case_ids:
+            case = self.case(cid)
+            if case and (case.debtor or "").strip():
+                names.append(case.debtor.strip())
+        dup = sorted({n for n in names if names.count(n) > 1})
+        if dup:
+            return (
+                f"已勾选多个被执行人为「{'、'.join(dup)}」的案件：同名不等于同一主体，"
+                "请核对身份证号/统一社会信用代码及执行依据后再纳入。"
+            )
+        return ""
+
+    def add_cases_selected(self, case_ids: list[str]) -> int:
+        """把承办人明确勾选的案件加入当前任务（不自动纳入其他同名案件）。"""
+        if self.task is None:
+            return 0
+        valid = [cid for cid in case_ids if self.case(cid) is not None]
+        before = set(self.task.case_ids)
+        self.attach_cases(valid)
+        added = [cid for cid in valid if cid not in before]
+        if added:
+            self.repo.log("勾选纳入候选案件", self.task.display_name, f"新增 {len(added)} 件")
+        return len(added)
 
     def open_task(self, task_id: str) -> MobileTask | None:
         task = self.repo.get_task(task_id)
@@ -239,6 +423,7 @@ class MobileController:
         self.signoff = None
         self.workflow = None
         self.last_request = None
+        self._last_funds = []
         self.refresh()
         self.selected_case_ids = {cid for cid in task.case_ids if any(c.id == cid for c in self.cases)}
         try:
@@ -248,13 +433,22 @@ class MobileController:
         return task
 
     def save_task(self, *, log: bool = False, **changes: Any) -> MobileTask | None:
-        """保存任务草稿：界面上的输入即时落盘，退出后可以接着编辑。"""
+        """保存任务草稿：界面上的输入即时落盘，退出后可以接着编辑。
+
+        修改会影响核算结果或文书内容的字段时，自动清除人工复核签署（旧签名不再有效），
+        避免「改了数据仍沿用已复核状态」。
+        """
         if self.task is None:
             return None
+        data_changed = any(key in DATA_TASK_FIELDS for key in changes)
         for key, value in changes.items():
             if not hasattr(self.task, key):
                 raise AttributeError(f"任务没有字段：{key}")
+            if getattr(self.task, key) != value and key in DATA_TASK_FIELDS:
+                data_changed = True
             setattr(self.task, key, value)
+        if data_changed:
+            self._invalidate_review()
         self.repo.save_task(self.task, log=log)
         return self.task
 
@@ -262,6 +456,7 @@ class MobileController:
         self.task = None
         self.workflow = None
         self.last_request = None
+        self._last_funds = []
         self.signoff = None
 
     def tasks(self) -> list[MobileTask]:
@@ -319,7 +514,10 @@ class MobileController:
         for cid in list(self.task.case_ids) + list(case_ids):
             if cid not in seen:
                 seen.append(cid)
+        changed = seen != list(self.task.case_ids)
         self.task.case_ids = seen
+        if changed:
+            self._invalidate_review()
         self.repo.save_task(self.task)
         self.selected_case_ids = set(seen)
 
@@ -327,8 +525,276 @@ class MobileController:
         if self.task is None:
             return
         self.task.case_ids = [cid for cid in self.task.case_ids if cid != case_id]
+        self._invalidate_review()
         self.repo.save_task(self.task)
         self.selected_case_ids.discard(case_id)
+
+    # ---------- 执行标的物 ----------
+    def task_assets(self) -> list[EnforcementAsset]:
+        if self.task is None:
+            return []
+        wanted = list(self.task.asset_ids)
+        assets = []
+        for aid in wanted:
+            asset = self.repo.get_asset(aid)
+            if asset is not None:
+                assets.append(asset)
+        return assets
+
+    def asset(self, asset_id: str) -> EnforcementAsset | None:
+        return self.repo.get_asset(asset_id)
+
+    def new_asset(
+        self,
+        asset_name: str,
+        *,
+        asset_type: str = ASSET_OTHER,
+        debtor: str = "",
+        status: str = ASSET_STATUS_UNKNOWN,
+        disposal_amount: Decimal | str | None = None,
+        actual_received_amount: Decimal | str | None = None,
+        disposal_date: date | None = None,
+        expense_items: list[dict] | None = None,
+        remainder_to_common: bool | None = None,
+        note: str = "",
+    ) -> EnforcementAsset | None:
+        if self.task is None:
+            self.last_error = "请先新建核算"
+            return None
+        asset = EnforcementAsset(
+            asset_id=new_entity_id("AST"),
+            asset_name=(asset_name or "").strip() or "未命名标的物",
+            asset_type=asset_type if asset_type in ASSET_TYPE_LABELS else ASSET_OTHER,
+            debtor=(debtor or "").strip() or self.task.debtor,
+            disposal_amount=D(disposal_amount) if disposal_amount not in (None, "") else None,
+            actual_received_amount=D(actual_received_amount) if actual_received_amount not in (None, "") else None,
+            disposal_date=disposal_date,
+            expense_items=[AssetExpense.from_dict(e) for e in (expense_items or [])],
+            status=status if status in ASSET_STATUS_LABELS else ASSET_STATUS_UNKNOWN,
+            remainder_to_common=remainder_to_common,
+            note=note,
+        )
+        self.repo.save_asset(asset)
+        self.task.asset_ids.append(asset.asset_id)
+        self._invalidate_review()
+        self.repo.save_task(self.task, log=True)
+        return asset
+
+    def save_asset(self, asset: EnforcementAsset) -> None:
+        if self.task is None or asset.asset_id not in self.task.asset_ids:
+            self.last_error = "标的物不属于当前任务"
+            return
+        asset.verified = False
+        asset.verification = {}
+        self.repo.save_asset(asset)
+        self._invalidate_review()
+        self.repo.save_task(self.task)
+
+    def delete_asset(self, asset_id: str) -> None:
+        if self.task is None:
+            return
+        self.task.asset_ids = [aid for aid in self.task.asset_ids if aid != asset_id]
+        # 清理引用该标的物的优先权与责任财产范围，避免悬空引用
+        for case in self.repo.list_cases():
+            touched = False
+            for claim in case.claims:
+                if claim.priority.asset_id == asset_id:
+                    claim.priority.asset_id = ""
+                    claim.priority.verified = False
+                    claim.priority.verification = {}
+                    touched = True
+            if touched:
+                case.updated_at = datetime.now().isoformat(timespec="seconds")
+                self.repo.save_case(case)
+        relations = self.liabilities()
+        changed = False
+        for rel in relations:
+            if asset_id in rel.asset_ids:
+                rel.asset_ids = [a for a in rel.asset_ids if a != asset_id]
+                rel.verified = False
+                rel.verification = {}
+                changed = True
+        if changed:
+            self.task.liabilities = [r.to_dict() for r in relations]
+        self._invalidate_review()
+        self.repo.save_task(self.task, log=True)
+        self.repo.delete_asset(asset_id)
+        self.refresh()
+
+    def set_asset_remainder(self, asset_id: str, include: bool | None) -> EnforcementAsset | None:
+        """明确标的物剩余款项是否并入普通分配资金池（None=未确认）。"""
+        asset = self.repo.get_asset(asset_id)
+        if asset is None or self.task is None or asset_id not in self.task.asset_ids:
+            self.last_error = "标的物不存在"
+            return None
+        if asset.remainder_to_common != include:
+            asset.remainder_to_common = include
+            asset.verified = False
+            asset.verification = {}
+            self.repo.save_asset(asset)
+            self._invalidate_review()
+            self.repo.save_task(self.task)
+        return asset
+
+    def verify_asset(self, asset_id: str, actor: str, note: str = "") -> EnforcementAsset:
+        """人工核对标的物权属、处置款与到账信息。
+
+        核对前逐项校验必要信息；缺少到账金额、费用倒挂、归属不明或剩余款项归属未确认时
+        直接报错，不能靠点一下「已确认」绕过。
+        """
+        asset = self.repo.get_asset(asset_id)
+        if asset is None or self.task is None or asset_id not in self.task.asset_ids:
+            raise ValueError("标的物不存在或不属于当前任务")
+        who = (actor or "").strip() or self.repo.get_setting("operator", "")
+        if not who:
+            raise ValueError("请填写核对人（可在「设置」中保存操作人）")
+        if not (asset.asset_name or "").strip():
+            raise ValueError("标的物名称不能为空")
+        if not (asset.debtor or "").strip():
+            raise ValueError("请先填写标的物归属的被执行人")
+        if asset.actual_received_amount is None and asset.status != ASSET_STATUS_FAILED:
+            raise ValueError("请先填写实际到账金额（未到账的标的物不能参与本次分配）")
+        if asset.actual_received_amount is not None and asset.expense_total > asset.actual_received_amount:
+            raise ValueError("处置费用高于实际到账金额，请先核对费用")
+        if asset.remainder_to_common is None and (asset.net_proceeds or ZERO) > ZERO:
+            raise ValueError("请先明确剩余款项是否并入普通分配资金池")
+        asset.verified = True
+        asset.verification = {
+            "actor": who,
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "note": (note or "").strip(),
+        }
+        self.repo.save_asset(asset)
+        self.repo.log("核对执行标的物", f"{asset.asset_name}（{asset.asset_id}）", f"核对人 {who}；说明：{note or '无'}")
+        self._invalidate_review()
+        self.repo.save_task(self.task)
+        return asset
+
+    # ---------- 多被执行人责任关系 ----------
+    def liabilities(self) -> list[LiabilityRelation]:
+        if self.task is None:
+            return []
+        out = []
+        for raw in self.task.liabilities or []:
+            try:
+                out.append(LiabilityRelation.from_dict(raw))
+            except Exception:
+                continue
+        return out
+
+    def add_liability(
+        self,
+        liability_type: str,
+        debtors: list[str],
+        *,
+        principal_debtor: str = "",
+        basis: str = "",
+        scope_note: str = "",
+        limit_amount: Decimal | str | None = None,
+        asset_ids: list[str] | None = None,
+        note: str = "",
+    ) -> LiabilityRelation | None:
+        if self.task is None:
+            self.last_error = "请先新建核算"
+            return None
+        relation = LiabilityRelation(
+            id=new_entity_id("LIA"),
+            liability_type=liability_type if liability_type in LIABILITY_LABELS else LIABILITY_UNKNOWN,
+            debtors=[d for d in debtors if (d or "").strip()],
+            principal_debtor=principal_debtor,
+            basis=basis,
+            scope_note=scope_note,
+            limit_amount=D(limit_amount) if limit_amount not in (None, "") else None,
+            asset_ids=list(asset_ids or []),
+            note=note,
+        )
+        self.task.liabilities = [dict(x) for x in self.task.liabilities] + [relation.to_dict()]
+        self._invalidate_review()
+        self.repo.save_task(self.task, log=True)
+        return relation
+
+    def remove_liability(self, relation_id: str) -> None:
+        if self.task is None:
+            return
+        self.task.liabilities = [x for x in self.task.liabilities if x.get("id") != relation_id]
+        self._invalidate_review()
+        self.repo.save_task(self.task, log=True)
+
+    def verify_liability(self, relation_id: str, actor: str, note: str = "") -> LiabilityRelation:
+        """人工核对责任关系：须信息完整且确认人明确，否则不能标记为已核对。"""
+        if self.task is None:
+            raise ValueError("请先新建核算")
+        relation = next((r for r in self.liabilities() if r.id == relation_id), None)
+        if relation is None:
+            raise ValueError("责任关系不存在")
+        who = (actor or "").strip() or self.repo.get_setting("operator", "")
+        if not who:
+            raise ValueError("请填写核对人")
+        if relation.liability_type == LIABILITY_UNKNOWN:
+            raise ValueError("请先根据执行依据选择责任类型（共同/连带/保证/单独）")
+        if not relation.debtors:
+            raise ValueError("请填写承担责任的被执行人")
+        if relation.liability_type in (LIABILITY_JOINT, LIABILITY_JOINT_SEVERAL, LIABILITY_SOLE) and len(relation.debtors) < 2:
+            raise ValueError("共同/连带/单独责任关系至少涉及两名被执行人（单人为一般情形，无需建立关系）")
+        if relation.liability_type == LIABILITY_GUARANTEE:
+            if not relation.principal_debtor:
+                raise ValueError("保证关系须填写主债务人")
+            if relation.limit_amount is None:
+                raise ValueError("保证关系须填写责任限额")
+        if not (relation.basis or "").strip():
+            raise ValueError("请填写执行依据（共同执行依据文号或判决/调解书案号）")
+        relation.verified = True
+        relation.verification = {"actor": who, "at": datetime.now().isoformat(timespec="seconds"), "note": (note or "").strip()}
+        self.task.liabilities = [relation.to_dict() if r.id == relation.id else r.to_dict() for r in self.liabilities()]
+        self.repo.log(
+            "核对责任关系",
+            f"{relation.type_label}：{'、'.join(relation.debtors)}",
+            f"核对人 {who}；执行依据 {relation.basis}；说明：{note or '无'}",
+        )
+        self._invalidate_review()
+        self.repo.save_task(self.task, log=True)
+        return relation
+
+    # ---------- 优先权人工核对 ----------
+    def verify_priority(self, case_id: str, claim_index: int, actor: str, note: str = "") -> Priority:
+        """人工核对优先权（类型、标的物、顺位、登记、限额）。必要信息缺失时拒绝确认。"""
+        case = self.case(case_id)
+        if case is None or claim_index < 0 or claim_index >= len(case.claims):
+            raise ValueError("债权不存在")
+        claim = case.claims[claim_index]
+        p = claim.priority
+        if p.is_none:
+            raise ValueError("该债权未设置优先权")
+        who = (actor or "").strip() or self.repo.get_setting("operator", "")
+        if not who:
+            raise ValueError("请填写核对人")
+        if not p.asset_id:
+            raise ValueError("请先选择优先权对应的执行标的物")
+        if self.repo.get_asset(p.asset_id) is None or (self.task and p.asset_id not in self.task.asset_ids):
+            raise ValueError("优先权关联的标的物不在本次任务中，请重新选择")
+        if p.secured_amount is None:
+            raise ValueError("请先填写优先受偿限额")
+        if p.rank is None:
+            raise ValueError("请先填写优先顺位（第几顺位）")
+        if p.type in ("mortgage", "pledge") and p.registered is None:
+            raise ValueError("请先选择该抵押权/质权是否已办理登记")
+        p.verified = True
+        p.verification = {"actor": who, "at": datetime.now().isoformat(timespec="seconds"), "note": (note or "").strip()}
+        case.updated_at = datetime.now().isoformat(timespec="seconds")
+        self.repo.save_case(case)
+        self.repo.log(
+            "核对优先权",
+            f"{case.case_no} / {claim.creditor}",
+            f"核对人 {who}；标的物 {p.asset_id}；顺位 {p.rank}；限额 {p.secured_amount}；说明：{note or '无'}",
+        )
+        self._invalidate_review()
+        if self.task is not None:
+            self.repo.save_task(self.task)
+        return p
+
+    def _sync_task_cases(self, task_case_ids: list[str]) -> None:
+        """内部：同步当前任务已勾选案件到 selected_case_ids。"""
+        self.selected_case_ids = set(task_case_ids)
 
     def copy_cases_from_task(
         self,
@@ -337,11 +803,16 @@ class MobileController:
         with_payments: bool = False,
         with_rates: bool = False,
         with_priority: bool = False,
+        with_assets: bool = False,
+        with_liabilities: bool = False,
+        note: str = "",
     ) -> tuple[int, int, list[str]]:
         """从历史任务复制案件与债权到当前任务。
 
-        默认只复制案件基本信息与债权本金/费用：历史清偿、利率分段、优先权属于
-        专业判断，必须由用户明确选择是否带过来，避免把旧核算结果当新结果。
+        默认只复制案件基本信息与债权本金/费用：历史清偿、利率分段、优先权、标的物、
+        责任关系属于专业判断，必须由用户明确选择是否带过来，避免把旧核算结果当新结果。
+        每个新案件都记录来源任务 ID、复制时间、来源版本；新案件与新债权一律生成新 ID，
+        原始历史任务及其案件、标的物不被修改。
         """
         source = self.repo.get_task(task_id)
         if source is None:
@@ -350,19 +821,54 @@ class MobileController:
         if self.task is None:
             self.last_error = "请先新建核算"
             return 0, 0, []
+        if source.id == self.task.id:
+            self.last_error = "不能从当前任务自身复制"
+            return 0, 0, []
         warnings: list[str] = []
         if with_payments:
             warnings.append("已复制历史清偿记录：请核对是否已在本案中实际发生，避免重复计算。")
         if with_rates:
             warnings.append("已复制利率分段：请核对判决主文与起算日是否仍适用。")
         if with_priority:
-            warnings.append("已复制优先权信息：请核对担保物与优先受偿限额是否有变化。")
-        warnings.append(f"新任务截止日为 {self.task.cutoff}，旧任务的结果与分配比例不会带入。")
+            warnings.append("已复制优先权信息：请核对担保物、顺位、登记与优先受偿限额是否有变化，并重新核对确认。")
+        if with_assets:
+            warnings.append("已复制执行标的物：请核对处置金额、实际到账与剩余款项归属是否仍适用于本次分配。")
+        if with_liabilities:
+            warnings.append("已复制责任关系：请核对执行依据与责任范围是否变化，并重新核对确认。")
+        warnings.append(
+            f"新任务截止日为 {self.task.cutoff}，旧任务（{source.display_name}，截止 {source.cutoff}）的结果与分配比例不会带入。"
+        )
+        warnings.append("旧数据是否需要更新：请逐项核对历史任务的截止日、清偿记录、利率、优先权、标的物与责任关系是否仍适用于本次分配。")
+        if not (note or "").strip():
+            note = ""
+
+        # 复制标的物（可选）：生成新 asset_id，并建立旧→新映射供优先权重新关联
+        asset_map: dict[str, str] = {}
+        copied_assets = 0
+        if with_assets:
+            for old_id in source.asset_ids:
+                old_asset = self.repo.get_asset(old_id)
+                if old_asset is None:
+                    continue
+                new_asset = EnforcementAsset.from_dict(
+                    {
+                        **old_asset.to_dict(),
+                        "asset_id": new_entity_id("AST"),
+                        "verified": False,
+                        "verification": {},
+                        "note": f"复制自任务 {source.id}（{source.display_name}）于 {datetime.now().isoformat(timespec='seconds')}",
+                    }
+                )
+                self.repo.save_asset(new_asset)
+                self.task.asset_ids.append(new_asset.asset_id)
+                asset_map[old_id] = new_asset.asset_id
+                copied_assets += 1
 
         new_cases = 0
         new_claims = 0
         added_ids: list[str] = []
         now = datetime.now().isoformat(timespec="seconds")
+        source_version = f"{source.updated_at or source.created_at}#{source.snapshot_id or 'no-snapshot'}"
         for case_id in source.case_ids:
             old = self.repo.get_case(case_id)
             if old is None:
@@ -379,9 +885,24 @@ class MobileController:
                 expiry_date=old.expiry_date,
                 measure_date=old.measure_date,
                 execution_fee=old.execution_fee,
-                note=f"从任务 {source.display_name} 复制于 {now}",
+                note=note or f"从任务 {source.display_name}（{source.id}）复制于 {now}",
+                copied_from_task_id=source.id,
+                copied_at=now,
+                copied_from_version=source_version,
+                updated_at=now,
             )
             for claim in old.claims:
+                priority = copy.deepcopy(claim.priority) if with_priority else Priority()
+                if with_priority:
+                    old_asset_id = priority.asset_id
+                    priority.asset_id = asset_map.get(old_asset_id, "")
+                    # 复制过来的优先权必须重新人工核对，不能沿用旧任务的核对状态
+                    priority.verified = False
+                    priority.verification = {}
+                    if old_asset_id and not priority.asset_id:
+                        warnings.append(
+                            f"债权「{claim.creditor}」的优先权原关联标的物未复制，已清空标的物关联，请重新选择。"
+                        )
                 case.claims.append(
                     Claim(
                         id=new_entity_id("CL"),
@@ -394,18 +915,43 @@ class MobileController:
                         interest_start=claim.interest_start if with_rates else None,
                         interest_end=claim.interest_end if with_rates else None,
                         payments=copy.deepcopy(claim.payments) if with_payments else [],
-                        priority=copy.deepcopy(claim.priority) if with_priority else Priority(),
+                        priority=priority,
                         note=claim.note,
+                        interest_base_fixed=claim.interest_base_fixed if with_rates else False,
                     )
                 )
                 new_claims += 1
             self.repo.save_case(case)
             new_cases += 1
             added_ids.append(case.id)
+
+        copied_relations = 0
+        if with_liabilities and source.liabilities:
+            for raw in source.liabilities:
+                try:
+                    rel = LiabilityRelation.from_dict(raw)
+                except Exception:
+                    continue
+                if asset_map and rel.asset_ids:
+                    rel.asset_ids = [asset_map[a] for a in rel.asset_ids if a in asset_map]
+                rel.id = new_entity_id("LIA")
+                rel.verified = False
+                rel.verification = {}
+                rel.note = note or f"复制自任务 {source.id} 于 {now}"
+                self.task.liabilities = [dict(x) for x in self.task.liabilities] + [rel.to_dict()]
+                copied_relations += 1
+
         if added_ids:
             self.attach_cases(added_ids)
+        if copied_assets or copied_relations or added_ids:
+            self._invalidate_review()
+            self.repo.save_task(self.task)
         self.refresh()
-        self.repo.log("从历史任务复制案件", source.display_name, f"案件 {new_cases}，债权 {new_claims}")
+        self.repo.log(
+            "从历史任务复制案件",
+            source.display_name,
+            f"来源任务 {source.id}；案件 {new_cases}，债权 {new_claims}，标的物 {copied_assets}，责任关系 {copied_relations}",
+        )
         return new_cases, new_claims, warnings
 
     def pending_review_total(self) -> int:
@@ -421,6 +967,61 @@ class MobileController:
         return sum(t.review_open for t in self.repo.list_tasks() if t.status == STATUS_COMPUTED)
 
     # ---------- 自动核算 ----------
+    def _fund_sources_for(self, amount: Decimal | str | None) -> tuple[list[FundSource], Decimal]:
+        """构造本次到位款的非标的物来源：明确归属的普通到账款项 + 来源不明款项。"""
+        sources: list[FundSource] = []
+        total = ZERO
+        if self.task is None:
+            return sources, total
+        common_amount = D(amount) if amount is not None else ZERO
+        if common_amount > ZERO:
+            sources.append(
+                FundSource(
+                    source_id="F-COMMON",
+                    source_type=FUND_SOURCE_COMMON,
+                    amount=common_amount,
+                    debtor=(self.task.debtor or "").strip(),
+                    note="明确归属的到账/扣划款项",
+                )
+            )
+            total = q2(total + common_amount)
+        unknown = D(self.task.unknown_fund_amount or "0")
+        if unknown > ZERO:
+            sources.append(
+                FundSource(source_id="F-UNKNOWN", source_type=FUND_SOURCE_UNKNOWN, amount=unknown, note="来源尚未明确")
+            )
+            total = q2(total + unknown)
+        return sources, total
+
+    def _task_debtor_names(self, cases: list) -> list[str]:
+        names: list[str] = []
+        for c in cases:
+            name = (c.debtor or "").strip()
+            if name and name not in names:
+                names.append(name)
+        for a in self.task_assets():
+            name = (a.debtor or "").strip()
+            if name and name not in names:
+                names.append(name)
+        if self.task is not None:
+            for rel in self.liabilities():
+                for name in list(rel.debtors) + ([rel.principal_debtor] if rel.principal_debtor else []):
+                    if name and name not in names:
+                        names.append(name)
+        return names
+
+    def _needs_asset_mode(self, cases: list, assets: list, relations: list) -> bool:
+        """是否需要走多标的物/分池/分组分配模式（否则保持原单池分配行为）。"""
+        if assets or relations:
+            return True
+        unknown = D(self.task.unknown_fund_amount or "0") if self.task is not None else ZERO
+        if unknown > ZERO:
+            return True
+        if any(not claim.priority.is_none for c in cases for claim in c.claims):
+            # 存在优先权的债权必须按标的物分池核算：未关联标的物的优先权不得优先受偿
+            return True
+        return len({(c.debtor or "").strip() for c in cases if (c.debtor or "").strip()}) > 1
+
     def compute(
         self,
         cutoff: date,
@@ -428,6 +1029,7 @@ class MobileController:
         case_ids: list[str] | None = None,
     ):
         self.cutoff = cutoff
+        self.signoff = None
         all_cases = [c for c in self.repo.list_cases()]
         self.cases = all_cases
         if case_ids is not None:
@@ -457,6 +1059,7 @@ class MobileController:
             return None
         self.workflow = workflow
         self.last_request = None
+        self._last_funds = []
         if self.task is not None:
             self.task.cutoff = cutoff.isoformat()
             self.task.status = STATUS_COMPUTED
@@ -464,7 +1067,20 @@ class MobileController:
             self.repo.save_task(self.task)
         return self.workflow
 
-    def _run(self, cases: list, cutoff: date, facts: dict, request: DistributionRequest | None):
+    def _run(
+        self,
+        cases: list,
+        cutoff: date,
+        facts: dict,
+        request: DistributionRequest | None,
+        funds: list | None = None,
+        assets: list | None = None,
+        liabilities: list | None = None,
+    ):
+        task_assets = list(assets) if assets is not None else (self.task_assets() if self.task is not None else [])
+        relations = list(liabilities) if liabilities is not None else (self.liabilities() if self.task is not None else [])
+        if funds is None:
+            funds = self._last_funds if request is not None else []
         meta: dict[str, Any] = {
             "platform": "android",
             "operator": self.repo.get_setting("operator", ""),
@@ -486,6 +1102,9 @@ class MobileController:
                 request=request,
                 facts_extra=facts,
                 meta=meta,
+                assets=task_assets,
+                liabilities=relations,
+                funds=list(funds or []),
             )
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
@@ -507,13 +1126,24 @@ class MobileController:
         if self.workflow is None:
             self.last_error = "请先执行核算"
             return None
+        self.signoff = None
+        cases = self.workflow.cases
+        assets = self.task_assets() if self.task is not None else []
+        relations = self.liabilities() if self.task is not None else []
+        sources, extra_total = self._fund_sources_for(amount)
+        asset_mode = self._needs_asset_mode(cases, assets, relations)
+        if asset_mode:
+            asset_gross = q2(sum(((a.actual_received_amount or ZERO) for a in assets), ZERO))
+            request_amount = q2(D(amount) + asset_gross + extra_total)
+        else:
+            request_amount = D(amount)
         request = DistributionRequest(
-            amount=D(amount),
+            amount=request_amount,
             execution_fee=D(execution_fee),
             court_costs=D(court_costs),
             basis=basis,
             fee_case_no=fee_case_no,
-            fee_offsets_claim=fee_offsets_claim,
+            fee_offsets_claim=fee_offsets_claim if not asset_mode else False,
             mode=mode,
             settle_priority_first=priority_first,
             tie_break=tie_break,
@@ -527,11 +1157,20 @@ class MobileController:
         else:
             facts.update({item["field"]: None for item in KEY_FACTS})
         self._facts = dict(facts)
-        workflow = self._run(self.workflow.cases, self.cutoff, facts, request=request)
+        workflow = self._run(
+            cases,
+            self.cutoff,
+            facts,
+            request=request,
+            funds=sources if asset_mode else [],
+            assets=assets,
+            liabilities=relations,
+        )
         if workflow is None:
             return None
         self.workflow = workflow
         self.last_request = request
+        self._last_funds = sources if asset_mode else []
         if self.task is not None:
             self.task.status = STATUS_COMPUTED
             self.task.review_open = self.pending_review_total()
@@ -545,6 +1184,7 @@ class MobileController:
             self.last_error = "请先新建核算"
             return None
         self.task.set_fact(field, value)
+        self._invalidate_review()
         self.repo.save_task(self.task, log=True)
         if self.workflow is None:
             return None
@@ -569,8 +1209,23 @@ class MobileController:
             )
         return rows
 
+    def signoff_valid(self) -> bool:
+        """当前工作流的快照是否已记录与当前签署一致的人工复核人、时间与说明。"""
+        if not self.signoff or not self.signoff.get("actor") or not self.signoff.get("at"):
+            return False
+        if self.workflow is None:
+            return False
+        recorded = (self.workflow.snapshot.get("meta") or {}).get("review_signoff") or {}
+        return recorded.get("actor") == self.signoff.get("actor") and recorded.get("at") == self.signoff.get("at")
+
     def formal_ready(self) -> bool:
-        return bool(self.workflow and self.workflow.review.formal_ready)
+        """正式导出条件：无错误、无阻断项，且已完成人工复核签署（人、时间、说明）。"""
+        return bool(self.workflow and self.workflow.review.formal_ready and self.signoff_valid())
+
+    def review_blockers(self) -> list[str]:
+        if not self.workflow:
+            return []
+        return sorted({i.code for i in self.workflow.review.blockers})
 
     # ---------- 复核 ----------
     def review_rows(self) -> list[tuple[str, str, str]]:
@@ -591,16 +1246,18 @@ class MobileController:
         if not self.workflow:
             return groups
         for item in self.workflow.review.items:
-            if item.level == LEVEL_BLOCKER:
+            if item.code == "ALL_PASS":
+                key = "passed"
+            elif item.level in (LEVEL_BLOCKER, "error"):
                 key = "must"
-            elif item.level == "error":
-                key = "must"
-            elif item.code.startswith("RULE_"):
+            elif item.code.startswith("RULE_") or item.code == "KEY_FACT_UNKNOWN":
                 key = "facts"
             elif item.level == "warning":
                 key = "money" if item.code in MONEY_REVIEW_CODES else "warn"
+            elif item.level == "info":
+                key = "warn"
             else:
-                key = "passed"
+                key = "warn"
             index[key]["items"].append(
                 {
                     "code": item.code,
@@ -615,13 +1272,18 @@ class MobileController:
         return groups
 
     def confirm_review(self, actor: str, note: str = "") -> str:
-        """复核通过：记录确认人、时间、说明，并把签署信息写入不可变快照。"""
+        """复核通过：记录确认人、时间、说明，并把签署信息写入不可变快照。
+
+        必须同时满足：无计算错误、无阻断项（关键事实/适用规则/优先权/标的物/责任关系均已确认）。
+        记录复核人、时间、说明后重新生成快照并落库；之后任何数据修改都会使该签署失效。
+        """
         if self.workflow is None:
             raise RuntimeError("请先执行核算与分配")
         if not self.workflow.review.passed:
             raise RuntimeError("存在计算错误，不能复核通过")
         if not self.workflow.review.formal_ready:
-            raise RuntimeError("关键法律事实尚未核实，只能生成草稿／待复核材料")
+            codes = "、".join(self.review_blockers()[:6])
+            raise RuntimeError(f"存在未处理的阻断事项（{codes or '待核实事项'}），只能生成草稿／待复核材料")
         name = (actor or "").strip() or self.repo.get_setting("operator", "")
         if not name:
             raise RuntimeError("请填写复核人（可在「设置」里保存操作人）")
@@ -643,6 +1305,7 @@ class MobileController:
             request=self.last_request,
         )
         if workflow is None:
+            self.signoff = None
             raise RuntimeError(self.last_error or "复核失败，请重试")
         self.workflow = workflow
         snapshot_id = self.repo.save_snapshot(self.workflow.snapshot)
@@ -747,21 +1410,74 @@ class MobileController:
             )
         return rows
 
-    def confirm(self, rule_id: str, item: str, confirmed: bool) -> None:
-        self.repo.set_confirmation(rule_id, item, confirmed, scope=self._confirm_scope)
-        if self.workflow:
-            from ..rules.engine import build_facts
+    def confirm(self, rule_id: str, item: str, confirmed: bool, actor: str = "", note: str = "") -> None:
+        """逐项确认/取消规则的必要事项（记录确认人、时间、事项、说明），并即时重算复核结论。"""
+        who = (actor or "").strip() or self.repo.get_setting("operator", "")
+        if confirmed and not who:
+            raise ValueError("确认规则事项前请填写确认人（可在复核页或「设置」中填写）")
+        self.repo.set_confirmation(rule_id, item, confirmed, scope=self._confirm_scope, actor=who, note=note)
+        if self.workflow is None:
+            return
+        self._invalidate_review()
+        from ..rules.engine import build_facts
 
-            facts_extra = {"lpr_verified": self.repo.get_setting("lpr_verified") == "1"}
-            if self.task is not None:
-                facts_extra.update(self.task.facts_bool())
-            facts = build_facts(self.workflow.cases, facts_extra)
-            self.workflow.evaluations = self.rules.evaluate(
-                facts, self.repo.get_confirmations(scope=self._confirm_scope)
+        facts_extra = {"lpr_verified": self.repo.get_setting("lpr_verified") == "1"}
+        if self.task is not None:
+            facts_extra.update(self.task.facts_bool())
+        elif self._facts:
+            facts_extra.update({k: v for k, v in self._facts.items() if k != "lpr_verified"})
+        workflow = self._run(self.workflow.cases, self.cutoff, facts_extra, request=self.last_request)
+        if workflow is not None:
+            self.workflow = workflow
+        if self.task is not None:
+            self.task.review_open = self.pending_review_total()
+            self.repo.save_task(self.task)
+
+    def rule_tasks(self) -> list[dict[str, Any]]:
+        """适用规则的必要确认事项与无法判断的规则（供「人工复核 → 适用规则」逐项确认）。"""
+        if not self.workflow:
+            return []
+        conf = self.repo.get_confirmations(scope=self._confirm_scope)
+        out: list[dict[str, Any]] = []
+        for ev in self.workflow.evaluations:
+            if ev.status == "undetermined":
+                out.append(
+                    {
+                        "rule_id": ev.rule.id,
+                        "title": ev.rule.title,
+                        "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
+                        "status": "undetermined",
+                        "status_label": "事实不足，无法判断（阻断正式导出）",
+                        "items": [],
+                        "pending": 0,
+                        "note": ev.rule.notes or ev.rule.summary,
+                    }
+                )
+                continue
+            if ev.status != "applicable":
+                continue
+            confirmed = set(conf.get(ev.rule.id, []))
+            items = [{"item": it, "confirmed": it in confirmed} for it in ev.rule.manual_confirm]
+            pending = sum(1 for it in items if not it["confirmed"])
+            if pending == 0:
+                continue
+            out.append(
+                {
+                    "rule_id": ev.rule.id,
+                    "title": ev.rule.title,
+                    "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
+                    "status": "applicable",
+                    "status_label": f"适用，尚有 {pending} 项待确认",
+                    "items": items,
+                    "pending": pending,
+                    "note": ev.rule.notes or ev.rule.summary,
+                }
             )
-            if self.task is not None:
-                self.task.review_open = self.pending_review_total()
-                self.repo.save_task(self.task)
+        return out
+
+    def confirmation_records(self) -> list[dict[str, Any]]:
+        """当前作用域内规则事项确认留痕（确认人、时间、事项、说明）。"""
+        return self.repo.list_confirmation_records(scope=self._confirm_scope)
 
     # ---------- 快照 ----------
     def verify_snapshot(self, snapshot_id: str) -> bool:
@@ -871,22 +1587,29 @@ class MobileController:
     def export(self, out_dir: str | Path, debtor: str = "", *, draft: bool = False) -> dict[str, Path]:
         """按同一份快照导出 Word / Excel / PDF。
 
-        - 有计算错误：一律禁止导出；
-        - 关键法律事实未核实：只允许 draft=True，文件名与正文都带「草稿／待复核」标记；
-        - 导出只读快照，失败不影响已有核算数据。
+        正式导出必须同时满足（缺一不可）：
+        1. 无计算错误；
+        2. 无未处理的关键事实、未确认的法律规则；
+        3. 所有必须核对的优先权、标的物、责任关系与款项来源均已确认；
+        4. 已记录人工复核人、复核时间与复核说明（签署与当前快照一致）。
+        仅存在阻断项（无计算错误）时允许 draft=True 导出草稿：文件名、正文、首页、
+        页眉/页脚均带「草稿／待复核」标记。存在计算错误时任何导出都不允许。
         """
         if self.workflow is None:
             raise RuntimeError("请先执行核算")
         review = self.workflow.review
         if not review.passed:
-            raise RuntimeError("复核存在错误项，禁止导出正式文书")
-        if not review.formal_ready and not draft:
-            raise RuntimeError("关键法律事实尚未核实，只能生成草稿／待复核材料")
+            raise RuntimeError("复核存在计算错误，禁止导出任何文书")
+        formal_ok = review.formal_ready and self.signoff_valid()
+        if not formal_ok and not draft:
+            if not review.formal_ready:
+                raise RuntimeError("存在未处理的阻断事项，只能生成草稿／待复核材料")
+            raise RuntimeError("尚未记录人工复核人、时间与说明，只能生成草稿／待复核材料")
         if not debtor:
             debtors = [c.debtor.strip() for c in self.workflow.cases if (c.debtor or "").strip()]
             debtor = debtors[0] if debtors else ""
         snapshot = self.workflow.snapshot
-        is_draft = bool(draft and not review.formal_ready)
+        is_draft = bool(draft and not formal_ok)
         prefix = ""
         if is_draft:
             snapshot = copy.deepcopy(snapshot)
@@ -894,7 +1617,7 @@ class MobileController:
             snapshot["meta"] = {
                 **(snapshot.get("meta") or {}),
                 "draft": True,
-                "draft_reason": "关键法律事实未核实，仅供内部复核，不得作为正式分配方案",
+                "draft_reason": "存在未处理阻断事项或尚未完成人工复核签署，仅供内部复核，不得作为正式分配方案",
             }
             snapshot["payload_hash"] = compute_payload_hash(
                 {k: v for k, v in snapshot.items() if k != "payload_hash"}
@@ -919,21 +1642,36 @@ class MobileController:
             return {}
         dist = self.workflow.distribution
         review = self.workflow.review
+        if not review.passed:
+            state = "存在错误"
+        elif not review.formal_ready:
+            state = "待处理阻断项"
+        elif not self.signoff_valid():
+            state = "待人工复核签署"
+        else:
+            state = "可出正式"
+        extra: dict[str, str] = {}
+        if dist is not None and getattr(dist, "asset_mode", False):
+            extra["优先受偿"] = fmt(sum((a.priority_paid_total for a in dist.asset_results), D("0")))
+            extra["暂不分配"] = fmt(dist.held_remainder + dist.unattributed_total + dist.unknown_source_amount)
         return {
             "债权条数": str(len(self.workflow.results)),
             "未清偿合计": fmt(self.workflow.snapshot.get("total_outstanding", "0")),
             "可分配": fmt(dist.distributable) if dist else "—",
             "已分配": fmt(dist.allocated_total) if dist else "—",
-            "复核": "通过" if review.formal_ready else ("存在错误" if not review.passed else "待核实关键事实"),
+            "复核": state,
+            "阻断项": str(len(review.blockers)),
             "快照": self.workflow.snapshot.get("snapshot_id", ""),
+            **extra,
         }
 
     # ---------- 批量导入（事务） ----------
     def import_rows_atomic(self, rows: list) -> tuple[int, int]:
-        """批量导入：任何一行写入失败都整体回滚，绝不留下半套数据。"""
-        from .importer import apply_rows
+        """批量导入：任何一行写入失败都整体回滚，绝不留下半套数据；重复案件/债权自动跳过。"""
+        from .importer import apply_rows, mark_duplicates
 
         backup = {key: value for key, value in self.repo.store.list(NS_CASE)}
+        mark_duplicates(rows, self.repo.list_cases())
         try:
             new_cases, new_claims = apply_rows(self, rows)
         except Exception:
@@ -946,10 +1684,12 @@ class MobileController:
             self.repo.log("批量导入失败已回滚", "粘贴导入", "未写入任何数据")
             raise
         if self.task is not None:
-            keys = {(row.case_no.strip(), row.debtor.strip()) for row in rows if row.ok}
+            keys = {(row.case_no.strip(), row.debtor.strip()) for row in rows if row.ok and not row.duplicate}
             matched = [
                 c.id for c in self.cases if ((c.case_no or "").strip(), (c.debtor or "").strip()) in keys
             ]
+            if matched:
+                self._invalidate_review()
             self.attach_cases(matched)
         return new_cases, new_claims
 
@@ -967,16 +1707,25 @@ class MobileController:
         store = self.repo.store
         db_path = store.path
         current_pass = store.passphrase
+        source_path = Path(src)
         store.close()
         try:
-            EncryptedStore.restore_backup(db_path, src, backup_passphrase)
+            EncryptedStore.restore_backup(db_path, source_path, backup_passphrase)
         finally:
             store.passphrase = current_pass
             store.open()
+            # 导入成功、失败后都清理 SAF 临时副本（仅清理本应用生成的临时文件）
+            if source_path.name.startswith("execfund-import-"):
+                try:
+                    source_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         self.refresh()
         self.workflow = None
         self.task = None
         self.last_request = None
+        self._last_funds = []
+        self.signoff = None
         self.repo.log("从备份恢复存储", Path(src).name)
 
     # ---------- 设置 ----------

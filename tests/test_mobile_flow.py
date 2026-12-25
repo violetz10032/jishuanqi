@@ -21,6 +21,8 @@ from app.mobile.controller import open_session
 from app.mobile.importer import parse_rows
 from app.mobile.tasks import FACT_NO, FACT_UNKNOWN, FACT_YES
 
+from helpers import complete_formal_review, confirm_all_rules
+
 
 @pytest.fixture()
 def session(tmp_path):
@@ -93,18 +95,50 @@ def test_task_crud_and_search(session):
     assert c.search_tasks("张三") == []
 
 
-def test_task_cases_follow_debtor(session):
+def test_same_debtor_cases_are_candidates_not_auto_attached(session):
+    """同一被执行人的案件只作为候选展示，不得无提示自动纳入任务；勾选后才加入。"""
     c = session.controller
     case = c.new_case("（2025）执9号", "王五")
+    case.claims.append(
+        Claim(id="cl-9", creditor="甲银行", principal=Decimal("50000"), rate_segments=[], interest_start=date(2025, 1, 1))
+    )
     c.save_case(case)
     task = c.new_task(name="王五分配", debtor="王五")
-    assert task.case_ids == [case.id]
+    assert task.case_ids == [], "新建任务不得自动带入同名案件"
+
+    candidates = c.candidate_cases("王五")
+    assert len(candidates) == 1
+    row = candidates[0]
+    assert row["case_no"] == "（2025）执9号" and row["debtor"] == "王五"
+    assert "甲银行" in row["creditors"]
+    assert row["balance"] not in ("", "—")
+    assert row["updated_at"] not in ("", "—")
+    assert row["in_task"] is False
+
+    assert c.add_cases_selected([case.id]) == 1
+    assert c.task.case_ids == [case.id]
+    assert c.candidate_cases("王五")[0]["in_task"] is True
     c.detach_case(case.id)
-    assert task.case_ids == []
+    assert c.task.case_ids == []
     c.attach_cases([case.id])
-    assert task.case_ids == [case.id]
+    assert c.task.case_ids == [case.id]
     c.delete_case(case.id)
     assert c.repo.get_task(task.id).case_ids == []
+
+
+def test_same_name_multiple_candidates_require_verification(session):
+    """同名不同主体的多个候选案件同时勾选时给出核实提示，且不会自动全部纳入。"""
+    c = session.controller
+    a = c.new_case("（2025）执11号", "王五")
+    b = c.new_case("（2025）执12号", "王五")
+    c.save_case(a)
+    c.save_case(b)
+    task = c.new_task(name="同名核实", debtor="王五")
+    assert task.case_ids == []
+    assert len(c.candidate_cases("王五")) == 2
+    warning = c.same_name_warning([a.id, b.id])
+    assert "同名不等于同一主体" in warning
+    assert c.same_name_warning([a.id]) == ""
 
 
 # ---------------------------------------------------------------- 关键事实与导出阻断
@@ -115,8 +149,8 @@ def test_unknown_facts_block_formal_export_but_allow_draft(session, tmp_path):
     _prepare_task(c)
     wf = c.compute(date(2026, 1, 31))
     assert wf is not None, c.last_error
-    blockers = [i for i in wf.review.items if i.level == "blocker"]
-    assert len(blockers) == 2, "破产受理与刑民交叉事实默认必须是「未核实」"
+    key_fact_blockers = [i for i in wf.review.blockers if i.code == "KEY_FACT_UNKNOWN"]
+    assert len(key_fact_blockers) == 2, "破产受理与刑民交叉事实默认必须是「未核实」"
     assert wf.review.passed is True
     assert wf.review.formal_ready is False
     assert c.formal_ready() is False
@@ -124,6 +158,8 @@ def test_unknown_facts_block_formal_export_but_allow_draft(session, tmp_path):
     dist = c.distribute("60000", "500")
     assert dist is not None, c.last_error
     assert c.workflow.review.formal_ready is False
+    # 未确认的适用规则与未核实的关键事实同为「阻断」级，不只是警告
+    assert wf.review.codes & {"RULE_UNCONFIRMED", "KEY_FACT_UNKNOWN"}
 
     with pytest.raises(RuntimeError, match="草稿"):
         c.export(tmp_path / "formal")
@@ -141,6 +177,7 @@ def test_unknown_facts_block_formal_export_but_allow_draft(session, tmp_path):
 
 
 def test_facts_switch_to_verified_allows_formal_export(session, tmp_path):
+    """正式导出必须全部满足：事实已核实 + 适用规则逐项确认 + 记录复核人/时间/说明。"""
     c = session.controller
     task, _case = _prepare_task(c)
     assert c.compute(date(2026, 1, 31)) is not None
@@ -148,15 +185,28 @@ def test_facts_switch_to_verified_allows_formal_export(session, tmp_path):
 
     c.set_key_fact("bankruptcy_accepted", FACT_NO)
     c.set_key_fact("cross_criminal", FACT_NO)
-    assert c.formal_ready() is True
-    assert [g for g in c.review_sections() if g["key"] == "must"][0]["items"] == []
+    # 仅核实事实还不够：适用规则仍有待确认事项 → 仍阻断正式导出
+    assert c.workflow.review.formal_ready is False
+    assert any(i.code == "RULE_UNCONFIRMED" and i.level == "blocker" for i in c.workflow.review.items)
+
+    confirm_all_rules(c)
+    assert c.workflow.review.formal_ready is True
+    # 尚未记录复核人/时间/说明 → 仍不能正式导出
+    assert c.formal_ready() is False
+    with pytest.raises(RuntimeError, match="复核人"):
+        c.export(tmp_path / "formal")
     # 事实取值必须是布尔 False（而不是未核实）
     assert c.workflow.facts["bankruptcy_accepted"] is False
 
+    c.confirm_review("测试复核人", "已核对判决主文、执行依据与财产查询反馈")
+    assert c.formal_ready() is True
+    assert [g for g in c.review_sections() if g["key"] == "must"][0]["items"] == []
     paths = c.export(tmp_path / "formal")
     assert all(not p.name.startswith("草稿") for p in paths.values())
     snap = c.repo.get_snapshot(c.task.snapshot_id)
     assert snap["key_facts"] == {"bankruptcy_accepted": False, "cross_criminal": False}
+    assert snap["meta"]["review_signoff"]["actor"] == "测试复核人"
+    assert snap["review"]["blocking_codes"] == []
     assert c.verify_snapshot(snap["snapshot_id"])
 
 
@@ -183,6 +233,9 @@ def test_review_signoff_recorded_in_snapshot_and_audit(session):
     task, _case = _prepare_task(c, facts={"bankruptcy_accepted": FACT_NO, "cross_criminal": FACT_NO})
     assert c.compute(date(2026, 1, 31)) is not None
     assert c.distribute("60000", "500") is not None
+    with pytest.raises(RuntimeError, match="阻断"):
+        c.confirm_review("张三", "尚未确认规则")
+    confirm_all_rules(c, actor="张三")
     with pytest.raises(RuntimeError, match="复核人"):
         c.confirm_review("")
     snapshot_id = c.confirm_review("张三", "已核对判决主文与清偿记录")
@@ -307,6 +360,8 @@ def test_export_three_files_share_same_snapshot_amounts(session, tmp_path):
     _prepare_task(c, facts={"bankruptcy_accepted": FACT_NO, "cross_criminal": FACT_NO})
     assert c.compute(date(2026, 1, 31)) is not None
     assert c.distribute("60000", "500") is not None
+    c.confirm_review("测试复核人", "已核对") if False else None
+    complete_formal_review(c)
     snapshot = c.workflow.snapshot
     paths = c.export(tmp_path / "out", debtor="李四")
 
@@ -392,6 +447,7 @@ def test_write_reports_falls_back_to_pdf_lite(session, tmp_path, monkeypatch):
     _prepare_task(c, facts={"bankruptcy_accepted": FACT_NO, "cross_criminal": FACT_NO})
     assert c.compute(date(2026, 1, 31)) is not None
     assert c.distribute("60000", "500") is not None
+    complete_formal_review(c)
     paths = c.export(tmp_path / "fallback")
     assert "pdf" in paths
     assert paths["pdf"].read_bytes().startswith(b"%PDF")
@@ -439,8 +495,9 @@ def test_bulk_import_200_cases_under_control(session, monkeypatch):
 
 
 def test_multi_priority_order_in_mobile_controller(session):
+    """优先权必须关联具体标的物：按标的物净处置款先行受偿，剩余款项经确认后进入普通分配。"""
     c = session.controller
-    c.new_task(name="优先顺位", debtor="王五")
+    c.new_task(name="优先顺位", debtor="王五", cutoff=date(2026, 1, 31), amount="0")
     ordinary = c.new_case("（2025）执普通号", "王五")
     ordinary.claims.append(
         Claim(id="cl-o", creditor="普通债权人", principal=Decimal("50000"), priority=Priority(type="none"))
@@ -451,20 +508,39 @@ def test_multi_priority_order_in_mobile_controller(session):
             id="cl-m",
             creditor="抵押银行",
             principal=Decimal("50000"),
-            priority=Priority(type="mortgage", secured_amount=Decimal("40000")),
+            priority=Priority(type="mortgage", secured_amount=Decimal("40000"), registered=True),
         )
     )
     c.save_case(ordinary)
     c.save_case(secured)
     c.attach_cases([ordinary.id, secured.id])
+    asset = c.new_asset(
+        "王五房产",
+        asset_type="real_estate",
+        debtor="王五",
+        status="received",
+        actual_received_amount=Decimal("100000"),
+        remainder_to_common=True,
+    )
+    secured = c.case(secured.id)
+    secured.claims[0].priority.asset_id = asset.asset_id
+    secured.claims[0].priority.rank = 1
+    c.save_case(secured)
     assert c.compute(
         date(2026, 1, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False}
     ) is not None
-    dist = c.distribute("40000", "0")
-    assert dist is not None
+    dist = c.distribute("0", "0")
+    assert dist is not None and dist.asset_mode
     lines = {line.creditor: line for line in dist.lines}
     assert lines["抵押银行"].priority_amount == Decimal("40000.00")
-    assert lines["普通债权人"].total == Decimal("0.00")
+    assert lines["普通债权人"].priority_amount == Decimal("0.00")
+    # 净处置款 10 万：优先受偿 4 万，剩余 6 万进普通分配（抵押银行剩余 1 万 + 普通债权 5 万）
+    assert lines["抵押银行"].ordinary_amount == Decimal("10000.00")
+    assert lines["普通债权人"].ordinary_amount == Decimal("50000.00")
+    assert lines["抵押银行"].total == Decimal("50000.00")
+    assert dist.unallocated == Decimal("0.00")
+    # 未关联标的物的优先权不得优先受偿，并产生阻断项
+    assert any(i.code == "PRIORITY_UNVERIFIED" and i.level == "blocker" for i in c.workflow.review.items)
 
 
 def test_ui_parse_validation():
