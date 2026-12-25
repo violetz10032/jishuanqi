@@ -285,6 +285,14 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
         {"kind": "court", "text": ctx["court"] or "人民法院"},
         {"kind": "title", "text": "执行财产分配方案"},
     ]
+    if snapshot.get("draft"):
+        # 草稿标记必须紧跟在标题后，避免未核实的材料被当作正式方案使用
+        blocks.append(
+            {
+                "kind": "title",
+                "text": "【草稿／待复核】关键法律事实未核实，本材料不得作为正式分配方案送达",
+            }
+        )
     blocks.extend(_sections(snapshot, court, debtor))
 
     # 五、分配法律依据

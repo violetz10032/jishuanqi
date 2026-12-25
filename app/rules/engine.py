@@ -326,8 +326,10 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
         "has_home_buyer": has_home_buyer,
         "has_tax": has_tax,
         "has_payment": has_payment,
-        "bankruptcy_accepted": False,
-        "cross_criminal": False,
+        # 关键法律事实一律默认「未核实」（None），不得默认为不存在：
+        # 未核实时规则引擎会给出「事实不足，无法判断」，复核阶段阻断正式文书。
+        "bankruptcy_accepted": None,
+        "cross_criminal": None,
         "distribution_started": True,
         "double_interest_enabled": True,
     }

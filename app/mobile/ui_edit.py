@@ -1,0 +1,371 @@
+"""案件与债权录入页（第 2 步「手动添加」进入）。
+
+任务书要求：常用字段优先展示，专业项目（利率、优先权、历史清偿）放在
+可展开的高级设置里；金额输入调用数字键盘、日期提供选择器；
+输入内容即时保存为草稿，误退出后重新进入可以接着填。
+"""
+
+from __future__ import annotations
+
+from .ui_base import BaseScreen
+
+KV_EDIT = """
+# ==================== 案件编辑 ====================
+
+<CaseEditScreen>:
+    name: "case_edit"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.back_to_task_cases()
+            HeaderLabel:
+                text: "案件信息"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                Card:
+                    Label:
+                        id: draft_hint
+                        text: ""
+                        font_name: app.font_name
+                        font_size: dp(11)
+                        color: app.a_main
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(2)
+                        text_size: self.width, None
+                        halign: "left"
+                    FieldLabel:
+                        text: "执行案号（必填）"
+                    FormInput:
+                        id: case_no
+                        hint_text: "（2025）京0105执1234号"
+                        on_text: app.on_case_field("case_no", self.text)
+                    FieldLabel:
+                        text: "被执行人"
+                    FormInput:
+                        id: debtor
+                        hint_text: "姓名或单位全称"
+                        on_text: app.on_case_field("debtor", self.text)
+                    FieldHint:
+                        text: "与本次核算任务的被执行人一致时，核对后可直接保存。"
+                    FieldLabel:
+                        text: "执行法院"
+                    FormInput:
+                        id: court
+                        hint_text: "北京市朝阳区人民法院"
+                        on_text: app.on_case_field("court", self.text)
+                    FieldLabel:
+                        text: "主体类型（影响分配规则）"
+                    FormSpinner:
+                        id: debtor_type
+                        text: "自然人"
+                        values: app.debtor_display
+                        on_text: app.on_case_field("debtor_type_label", self.text)
+                    FieldHint:
+                        text: "自然人一般是顺序受偿；企业法人适用参与分配。选错会导致分配结果与规则提示不同。"
+                Card:
+                    GhostButton:
+                        id: adv_toggle
+                        text: "高级设置（执行依据、履行期限、查封日期、执行费用） ▾"
+                        on_release: root.toggle_adv()
+                    BoxLayout:
+                        orientation: "vertical"
+                        size_hint_y: None
+                        height: self.minimum_height if root.adv_open else 0
+                        opacity: 1 if root.adv_open else 0
+                        spacing: dp(6)
+                        FieldLabel:
+                            text: "执行依据（判决 / 调解书文号）"
+                        FormInput:
+                            id: judgment
+                            hint_text: "（2024）京0105民初888号"
+                            on_text: app.on_case_field("judgment_no", self.text)
+                        FieldLabel:
+                            text: "生效日"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: effective
+                                hint_text: "YYYY-MM-DD"
+                                on_text: app.on_case_field("effective_date", self.text)
+                            GhostButton:
+                                text: "选日期"
+                                size_hint_x: None
+                                width: dp(72)
+                                height: dp(46)
+                                on_release: app.open_date_picker(effective)
+                        FieldLabel:
+                            text: "履行天数 / 届满日"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: perform_days
+                                text: "0"
+                                input_type: "number"
+                                input_filter: "int"
+                                hint_text: "天数"
+                                size_hint_x: None
+                                width: dp(74)
+                                on_text: app.on_case_field("perform_days", self.text)
+                            FormInput:
+                                id: expiry
+                                hint_text: "届满日 YYYY-MM-DD"
+                                on_text: app.on_case_field("expiry_date", self.text)
+                            GhostButton:
+                                text: "选"
+                                size_hint_x: None
+                                width: dp(48)
+                                height: dp(46)
+                                on_release: app.open_date_picker(expiry)
+                        FieldHint:
+                            text: "判决写「生效之日起十日内履行」→ 生效日 + 天数 10 自动推算届满日；直接写明日期的填最后一格。"
+                        FieldLabel:
+                            text: "执行措施（查封/扣押/冻结）日期"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: measure
+                                hint_text: "YYYY-MM-DD"
+                                on_text: app.on_case_field("measure_date", self.text)
+                            GhostButton:
+                                text: "选日期"
+                                size_hint_x: None
+                                width: dp(72)
+                                height: dp(46)
+                                on_release: app.open_date_picker(measure)
+                        FieldLabel:
+                            text: "执行费用（元）"
+                        FormInput:
+                            id: fee
+                            text: "0"
+                            input_type: "number"
+                            input_filter: "float"
+                            hint_text: "该案单独承担的执行费用"
+                            on_text: app.on_case_field("execution_fee", self.text)
+                Card:
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(26)
+                        Label:
+                            id: claim_title
+                            text: "债权"
+                            font_name: app.font_name
+                            font_size: dp(13)
+                            bold: True
+                            color: app.c_text
+                            halign: "left"
+                            text_size: self.size
+                    GridLayout:
+                        id: claim_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                    GhostButton:
+                        text: "＋ 新增债权"
+                        on_release: app.new_claim()
+                PrimaryButton:
+                    text: "保存案件"
+                    height: dp(52)
+                    on_release: app.save_case()
+                DangerButton:
+                    text: "删除当前案件"
+                    on_release: app.delete_current_case()
+                Label:
+                    id: case_msg
+                    text: ""
+                    font_name: app.font_name
+                    font_size: dp(11.5)
+                    color: app.c_warn
+                    size_hint_y: None
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "left"
+        StatusLabel:
+            id: status
+
+# ==================== 债权编辑 ====================
+
+<ClaimEditScreen>:
+    name: "claim_edit"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.back_to_case()
+            HeaderLabel:
+                text: "债权信息"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                Card:
+                    FieldLabel:
+                        text: "申请执行人（债权人）"
+                    FormInput:
+                        id: creditor
+                        hint_text: "某银行北京分行"
+                        on_text: app.on_claim_field("creditor", self.text)
+                    FieldLabel:
+                        text: "债权本金（元）"
+                    FormInput:
+                        id: principal
+                        text: "0"
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "如 100000"
+                        on_text: app.on_claim_field("principal", self.text)
+                    FieldHint:
+                        text: "按判决主文填写，不要与利息、费用合并。"
+                    FieldLabel:
+                        text: "利息起算日"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: interest_start
+                            hint_text: "YYYY-MM-DD"
+                            on_text: app.on_claim_field("interest_start", self.text)
+                        GhostButton:
+                            text: "选日期"
+                            size_hint_x: None
+                            width: dp(72)
+                            height: dp(46)
+                            on_release: app.open_date_picker(interest_start)
+                    FieldHint:
+                        text: "通常填生效日或履行期限届满次日；不填则不计一般利息。"
+                    FieldLabel:
+                        text: "利息止算日（可留空）"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: interest_end
+                            hint_text: "YYYY-MM-DD"
+                            on_text: app.on_claim_field("interest_end", self.text)
+                        GhostButton:
+                            text: "选日期"
+                            size_hint_x: None
+                            width: dp(72)
+                            height: dp(46)
+                            on_release: app.open_date_picker(interest_end)
+                Card:
+                    GhostButton:
+                        id: adv_toggle
+                        text: "高级设置（费用、利率、清偿记录、优先权） ▾"
+                        on_release: root.toggle_adv()
+                    BoxLayout:
+                        orientation: "vertical"
+                        size_hint_y: None
+                        height: self.minimum_height if root.adv_open else 0
+                        opacity: 1 if root.adv_open else 0
+                        spacing: dp(6)
+                        FieldLabel:
+                            text: "诉讼费等费用 / 固定利息（元）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: costs
+                                text: "0"
+                                input_type: "number"
+                                input_filter: "float"
+                                hint_text: "费用"
+                                on_text: app.on_claim_field("court_costs", self.text)
+                            FormInput:
+                                id: fixed_interest
+                                text: "0"
+                                input_type: "number"
+                                input_filter: "float"
+                                hint_text: "固定利息"
+                                on_text: app.on_claim_field("fixed_interest", self.text)
+                        FieldLabel:
+                            text: "利率分段（可多段，按起算日先后）"
+                        BoxLayout:
+                            id: segment_list
+                            orientation: "vertical"
+                            size_hint_y: None
+                            height: self.minimum_height
+                            spacing: dp(6)
+                        GhostButton:
+                            text: "＋ 添加利率段"
+                            on_release: app.add_rate_segment()
+                        FieldHint:
+                            text: "判决写「按年利率 6% 计算」就填 6；写「LPR 的 1.5 倍」就填 1.5 并选期限。"
+                        FieldLabel:
+                            text: "清偿记录（一行一笔：日期,金额,方式）"
+                        FormTextArea:
+                            id: payments
+                            height: dp(96)
+                            hint_text: "2025-08-01,20000,扣划"
+                            on_text: app.on_claim_field("payments", self.text)
+                        FieldLabel:
+                            text: "优先权类型"
+                        FormSpinner:
+                            id: priority_type
+                            text: "无优先权（普通债权）"
+                            values: app.priority_display
+                            on_text: app.on_claim_field("priority_label", self.text)
+                        FieldLabel:
+                            text: "优先受偿限额（元）"
+                        FormInput:
+                            id: secured
+                            input_type: "number"
+                            input_filter: "float"
+                            hint_text: "无优先权可留空"
+                            on_text: app.on_claim_field("secured_amount", self.text)
+                PrimaryButton:
+                    text: "保存债权"
+                    height: dp(52)
+                    on_release: app.save_claim()
+                DangerButton:
+                    text: "删除当前债权"
+                    on_release: app.delete_current_claim()
+                Label:
+                    id: claim_msg
+                    text: ""
+                    font_name: app.font_name
+                    font_size: dp(11.5)
+                    color: app.c_danger
+                    size_hint_y: None
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "left"
+        StatusLabel:
+            id: status
+"""
+
+
+class CaseEditScreen(BaseScreen):
+    pass
+
+
+class ClaimEditScreen(BaseScreen):
+    pass

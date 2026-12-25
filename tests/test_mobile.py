@@ -95,7 +95,7 @@ def test_controller_compute_and_distribute(session):
     case.claims.append(_claim())
     c.save_case(case)
 
-    wf = c.compute(date(2024, 12, 31))
+    wf = c.compute(date(2024, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     assert wf is not None, c.last_error
     rows = c.result_rows()
     assert len(rows) == 1
@@ -113,7 +113,7 @@ def test_controller_export_three_formats(session, tmp_path):
     case = c.new_case("（2024）执101号", "李四")
     case.claims.append(_claim())
     c.save_case(case)
-    c.compute(date(2024, 12, 31))
+    c.compute(date(2024, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
     paths = c.export(tmp_path / "out", debtor="李四")
     for key in ("word", "excel", "pdf"):
@@ -126,7 +126,7 @@ def test_export_blocked_when_review_fails(session, tmp_path):
     case = c.new_case("（2024）执101号", "李四")
     case.claims.append(_claim())
     c.save_case(case)
-    c.compute(date(2024, 12, 31))
+    c.compute(date(2024, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
     # 人为制造一条错误级复核项，模拟"复核未通过"
     c.workflow.review.add("MOCK", "error", "模拟错误", "用于验证导出拦截")
@@ -165,7 +165,7 @@ def test_docx_lite_fallback_produces_valid_docx(session, tmp_path):
     case = c.new_case("（2024）执101号", "李四")
     case.claims.append(_claim())
     c.save_case(case)
-    c.compute(date(2024, 12, 31))
+    c.compute(date(2024, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
 
     out = build_docx(c.workflow.snapshot, tmp_path / "lite.docx", debtor="李四")
@@ -194,7 +194,7 @@ def test_mobile_new_case_ids_unique_after_delete_and_export_minutes(session, tmp
     c4.claims.append(_claim(cid="cl-b"))
     c.save_case(c1)
     c.save_case(c4)
-    c.compute(date(2025, 12, 31))
+    c.compute(date(2025, 12, 31), facts_extra={"bankruptcy_accepted": False, "cross_criminal": False})
     c.distribute("60000", "500")
     paths = c.export(tmp_path / "out_minutes", debtor="张三")
     assert paths["minutes"].exists()

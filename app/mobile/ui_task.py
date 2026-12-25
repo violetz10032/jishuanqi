@@ -1,0 +1,578 @@
+"""六步核算流程页面：新建核算 → 添加案件 → 执行款 → 自动核算 → 人工复核 → 导出。
+
+手机端把每一步单独做成一屏，底部固定「上一步 / 下一步」，
+减少返回首页和跳转设置页的次数；专业参数收在「高级设置」折叠区里。
+"""
+
+from __future__ import annotations
+
+from .ui_base import BaseScreen
+
+KV_TASK = """
+# ==================== 第 1 步：新建核算 ====================
+
+<TaskNewScreen>:
+    name: "task_new"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_home()
+            HeaderLabel:
+                text: "新建核算"
+        HintBar:
+            id: step_tag
+            text: "第 1/6 步 · 新建核算"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                Card:
+                    FieldLabel:
+                        text: "本次核算名称（必填）"
+                    FormInput:
+                        id: name
+                        hint_text: "如：2026年1月张某执行款分配"
+                        on_text: app.on_task_field("name", self.text)
+                    FieldLabel:
+                        text: "被执行人（必填）"
+                    FormInput:
+                        id: debtor
+                        hint_text: "姓名或单位全称"
+                        on_text: app.on_task_field("debtor", self.text)
+                    FieldHint:
+                        text: "填好后会自动带出该被执行人已录入的案件，不必重复添加。"
+                Card:
+                    FieldLabel:
+                        text: "本次到位执行款（元）"
+                    FormInput:
+                        id: amount
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "如 60000"
+                        on_text: app.on_task_field("amount", self.text)
+                    FieldHint:
+                        text: "填法院实际到账或本次拟分配的金额；后面第 3 步可以再改。"
+                    FieldLabel:
+                        text: "核算截止日期"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: cutoff
+                            hint_text: "YYYY-MM-DD（默认今天）"
+                            on_text: app.on_task_field("cutoff", self.text)
+                        GhostButton:
+                            text: "选日期"
+                            size_hint_x: None
+                            width: dp(72)
+                            height: dp(46)
+                            on_release: app.open_date_picker(cutoff)
+                    FieldHint:
+                        text: "一般填执行款到账日或评议日，利息算到这一天为止。"
+                Card:
+                    FieldLabel:
+                        text: "备注（选填）"
+                    FormTextArea:
+                        id: note
+                        height: dp(72)
+                        hint_text: "如：本次为第一次分配，剩余款项待下次处理"
+                        on_text: app.on_task_field("note", self.text)
+        StepActionBar:
+            GhostButton:
+                text: "返回首页"
+                on_release: app.goto_home()
+            PrimaryButton:
+                text: "下一步：添加案件"
+                on_release: app.submit_task_new()
+        StatusLabel:
+            id: status
+
+# ==================== 第 2 步：添加案件与债权 ====================
+
+<TaskCasesScreen>:
+    name: "task_cases"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_task_new()
+            HeaderLabel:
+                text: "添加案件与债权"
+        HintBar:
+            id: step_tag
+            text: "第 2/6 步 · 添加案件与债权"
+        Label:
+            id: case_summary
+            text: "本次核算还没有案件"
+            font_name: app.font_name
+            font_size: dp(11.5)
+            color: app.c_muted
+            size_hint_y: None
+            height: self.texture_size[1] + dp(2)
+            text_size: self.width, None
+            halign: "left"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                BoxLayout:
+                    size_hint_y: None
+                    height: dp(44)
+                    spacing: dp(6)
+                    GhostButton:
+                        text: "手动添加"
+                        on_release: app.manual_add_case()
+                    GhostButton:
+                        text: "批量粘贴"
+                        on_release: app.open_batch_import()
+                    GhostButton:
+                        text: "从历史复制"
+                        on_release: app.open_copy_from_history()
+                GridLayout:
+                    id: case_list
+                    cols: 1
+                    spacing: dp(8)
+                    size_hint_y: None
+                    height: self.minimum_height
+        StepActionBar:
+            GhostButton:
+                text: "上一步"
+                on_release: app.goto_task_new()
+            PrimaryButton:
+                text: "下一步：执行款"
+                on_release: app.submit_task_cases()
+        StatusLabel:
+            id: status
+
+# ==================== 第 3 步：输入执行款 ====================
+
+<TaskFundScreen>:
+    name: "task_fund"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_task_cases()
+            HeaderLabel:
+                text: "输入执行款"
+        HintBar:
+            id: step_tag
+            text: "第 3/6 步 · 输入执行款"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                Card:
+                    FieldLabel:
+                        text: "本次到位执行款（元）"
+                    FormInput:
+                        id: fund_amount
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "如 60000"
+                        on_text: app.on_task_field("amount", self.text)
+                    FieldLabel:
+                        text: "执行费用（元）"
+                    FormInput:
+                        id: fund_fee
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "如 500"
+                        on_text: app.on_task_field("execution_fee", self.text)
+                    FieldLabel:
+                        text: "其他依法需要扣除的费用（元）"
+                    FormInput:
+                        id: fund_other
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "没有就保留 0"
+                        on_text: app.on_task_field("other_fees", self.text)
+                    FieldHint:
+                        text: "诉讼费等评估、拍卖费用可填在「其他扣除」；执行费先进先扣。"
+                    FieldLabel:
+                        text: "分配计算模式"
+                    FormSpinner:
+                        id: fund_mode
+                        text: "按债权比例分配"
+                        values: ("按债权比例分配", "按执行措施先后顺序受偿")
+                        on_text: app.on_mode_change(self.text)
+                    FieldHint:
+                        text: "同一被执行人多个债权人、财产不足清偿全部债务时按比例；法律或判决要求按顺序的选顺序受偿。"
+                Card:
+                    GhostButton:
+                        id: adv_toggle
+                        text: "高级设置（分配基数、费用归属） ▾"
+                        on_release: root.toggle_adv()
+                    BoxLayout:
+                        orientation: "vertical"
+                        size_hint_y: None
+                        height: self.minimum_height if root.adv_open else 0
+                        opacity: 1 if root.adv_open else 0
+                        spacing: dp(6)
+                        FieldLabel:
+                            text: "分配基数"
+                        FormSpinner:
+                            id: fund_basis
+                            text: "按尚未清偿本金"
+                            values: ("按尚未清偿本金", "按剩余债权总额")
+                        FieldLabel:
+                            text: "费用所属案号（可选）"
+                        FormInput:
+                            id: fee_case_no
+                            hint_text: "仅一个案件承担费用时填写"
+                            on_text: app.on_task_field("fee_case_no", self.text)
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(4)
+                            CheckBox:
+                                id: priority_first
+                                active: True
+                                size_hint_x: None
+                                width: dp(34)
+                            Label:
+                                text: "优先债权先行受偿"
+                                font_name: app.font_name
+                                font_size: dp(12)
+                                color: app.c_text
+                                halign: "left"
+                                text_size: self.size
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(4)
+                            CheckBox:
+                                id: fee_offsets
+                                size_hint_x: None
+                                width: dp(34)
+                            Label:
+                                text: "费用冲抵对应债权"
+                                font_name: app.font_name
+                                font_size: dp(12)
+                                color: app.c_text
+                                halign: "left"
+                                text_size: self.size
+                Label:
+                    id: fund_msg
+                    text: ""
+                    font_name: app.font_name
+                    font_size: dp(11.5)
+                    color: app.c_warn
+                    size_hint_y: None
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "left"
+        StepActionBar:
+            GhostButton:
+                text: "上一步"
+                on_release: app.goto_task_cases()
+            PrimaryButton:
+                text: "开始核算"
+                on_release: app.run_compute()
+        StatusLabel:
+            id: status
+
+# ==================== 第 4 步：自动核算 ====================
+
+<TaskComputeScreen>:
+    name: "task_compute"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_task_fund()
+            HeaderLabel:
+                text: "自动核算"
+        HintBar:
+            id: step_tag
+            text: "第 4/6 步 · 自动核算"
+        MoneyText:
+            id: total_text
+            text: "尚未核算"
+        Label:
+            id: progress
+            text: "点下面「开始核算」，本金、一般利息、加倍利息、清偿抵充与分配一次算完。"
+            font_name: app.font_name
+            font_size: dp(11.5)
+            color: app.c_muted
+            size_hint_y: None
+            height: self.texture_size[1] + dp(2)
+            text_size: self.width, None
+            halign: "left"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(6)
+                size_hint_y: None
+                height: self.minimum_height
+                GridLayout:
+                    id: result_list
+                    cols: 1
+                    spacing: dp(6)
+                    size_hint_y: None
+                    height: self.minimum_height
+        StepActionBar:
+            GhostButton:
+                text: "上一步"
+                on_release: app.goto_task_fund()
+            PrimaryButton:
+                text: "去复核"
+                on_release: app.goto_task_review()
+        StatusLabel:
+            id: status
+
+# ==================== 第 5 步：人工复核 ====================
+
+<TaskReviewScreen>:
+    name: "task_review"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_task_compute()
+            HeaderLabel:
+                text: "人工复核"
+        HintBar:
+            id: step_tag
+            text: "第 5/6 步 · 人工复核"
+        Label:
+            id: review_summary
+            text: ""
+            font_name: app.font_name
+            font_size: dp(11.5)
+            color: app.c_muted
+            size_hint_y: None
+            height: self.texture_size[1] + dp(2)
+            text_size: self.width, None
+            halign: "left"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                Card:
+                    SectionHead:
+                        text: "法律事实（未核实前不能出正式文书）"
+                    GridLayout:
+                        id: fact_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: must_head
+                        text: "必须处理"
+                    GridLayout:
+                        id: must_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: facts_head
+                        text: "需确认的法律事实"
+                    GridLayout:
+                        id: facts_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: money_head
+                        text: "需要核对的金额"
+                    GridLayout:
+                        id: money_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: warn_head
+                        text: "计算警告"
+                    GridLayout:
+                        id: warn_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: passed_head
+                        text: "已通过的检查"
+                    GridLayout:
+                        id: passed_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                Card:
+                    SectionHead:
+                        text: "复核确认"
+                    FormInput:
+                        id: review_actor
+                        hint_text: "复核人姓名或工号（必填）"
+                    FormTextArea:
+                        id: review_note
+                        height: dp(64)
+                        hint_text: "复核说明（选填，如：已核对判决主文与清偿凭证）"
+                    PrimaryButton:
+                        text: "复核通过并保存快照"
+                        on_release: app.confirm_review_now()
+                    GhostButton:
+                        text: "先出草稿／待复核材料"
+                        on_release: app.draft_export_now()
+                Label:
+                    id: review_msg
+                    text: ""
+                    font_name: app.font_name
+                    font_size: dp(11.5)
+                    color: app.c_danger
+                    size_hint_y: None
+                    height: self.texture_size[1] + dp(4)
+                    text_size: self.width, None
+                    halign: "left"
+        StepActionBar:
+            GhostButton:
+                text: "上一步"
+                on_release: app.goto_task_compute()
+            PrimaryButton:
+                text: "去导出材料"
+                on_release: app.goto_task_export()
+        StatusLabel:
+            id: status
+
+# ==================== 第 6 步：导出材料 ====================
+
+<TaskExportScreen>:
+    name: "task_export"
+    ScreenRoot:
+        HeaderBar:
+            GhostButton:
+                text: "←"
+                size_hint_x: None
+                width: dp(48)
+                height: dp(38)
+                fill_color: 1, 1, 1, 0.22
+                text_color: 1, 1, 1, 1
+                on_release: app.goto_task_review()
+            HeaderLabel:
+                text: "导出材料"
+        HintBar:
+            id: step_tag
+            text: "第 6/6 步 · 导出材料"
+        MoneyText:
+            id: export_total
+            text: "—"
+        Label:
+            id: export_status
+            text: ""
+            font_name: app.font_name
+            font_size: dp(11.5)
+            color: app.c_muted
+            size_hint_y: None
+            height: self.texture_size[1] + dp(2)
+            text_size: self.width, None
+            halign: "left"
+        ScrollView:
+            do_scroll_x: False
+            GridLayout:
+                cols: 1
+                spacing: dp(8)
+                size_hint_y: None
+                height: self.minimum_height
+                PrimaryButton:
+                    id: export_btn
+                    text: "生成分配材料"
+                    height: dp(54)
+                    on_release: app.generate_materials()
+                GhostButton:
+                    text: "系统分享已生成文件"
+                    on_release: app.share_last_export()
+                GhostButton:
+                    text: "另存到手机其他目录"
+                    on_release: app.save_exports_to_folder()
+                FieldHint:
+                    text: "Word、Excel、PDF 均来自同一份核算快照，金额完全一致；导出失败不影响已有核算数据。"
+                GridLayout:
+                    id: file_list
+                    cols: 1
+                    spacing: dp(6)
+                    size_hint_y: None
+                    height: self.minimum_height
+        StepActionBar:
+            GhostButton:
+                text: "返回首页"
+                on_release: app.goto_home()
+            PrimaryButton:
+                text: "完成"
+                on_release: app.finish_task()
+        StatusLabel:
+            id: status
+"""
+
+
+class TaskNewScreen(BaseScreen):
+    pass
+
+
+class TaskCasesScreen(BaseScreen):
+    pass
+
+
+class TaskFundScreen(BaseScreen):
+    pass
+
+
+class TaskComputeScreen(BaseScreen):
+    pass
+
+
+class TaskReviewScreen(BaseScreen):
+    pass
+
+
+class TaskExportScreen(BaseScreen):
+    pass

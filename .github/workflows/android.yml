@@ -2,7 +2,7 @@ name: Build Android APK
 
 # 说明（2026-12 修复）：
 # 1. 原文件的触发键写成了 `on_push:`，GitHub 无法识别，导致整个工作流从未运行过；
-#    这里改回标准的 `on:`，并允许功能分支（trae/**）推送即出包。
+#    这里改回标准的 `on:`，并允许功能分支（trae/**、feat/**）推送即出包。
 # 2. 测试步骤缺少 python-docx，tests/test_export.py 收集阶段就会报 ImportError，
 #    工作流在跑测试这一步必然失败，APK 自然也出不来。
 on:
@@ -10,6 +10,7 @@ on:
     branches:
       - main
       - "trae/**"
+      - "feat/**"
     paths:
       - "app/**"
       - "main.py"
@@ -33,7 +34,7 @@ jobs:
       - name: Run automated tests
         run: |
           python -m pip install --upgrade pip
-          pip install pytest openpyxl python-docx reportlab pycryptodome cryptography
+          pip install pytest openpyxl python-docx reportlab pycryptodome cryptography fpdf2 fonttools
           pytest -q -k "not test_ui_logic"
 
       - name: Install Buildozer system dependencies

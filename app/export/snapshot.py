@@ -42,6 +42,7 @@ def build_snapshot(
     distribution: Any | None,
     review: Any | None,
     meta: dict[str, Any] | None = None,
+    key_facts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     meta = meta or {}
     totals = {
@@ -82,6 +83,8 @@ def build_snapshot(
         "settle_ratio": distribution.settle_ratio_percent if distribution is not None else "",
         "settle_ratio_raw": str(distribution.settle_ratio) if distribution is not None and distribution.settle_ratio is not None else "",
         "basis_total": str(distribution.basis_total) if distribution is not None else "",
+        # 关键法律事实的三态取值（True / False / None=未核实），随快照留痕
+        "key_facts": dict(key_facts or {}),
         "meta": meta,
     }
     body["payload_hash"] = compute_payload_hash(body)

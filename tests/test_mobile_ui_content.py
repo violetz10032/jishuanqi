@@ -2,9 +2,9 @@
 
 这套测试不依赖 Kivy / PySide6，因此在 CI 里也能跑：
 1. 主题色与桌面端保持同一套键，颜色换算正确；
-2. 新手引导内容齐全（第一页讲清产品做什么、五步流程、逐项填写说明）；
+2. 新手引导内容齐全（第一页讲清产品做什么、六步流程、逐项填写说明）；
 3. 示例数据能被控制器直接核算、分配并导出；
-4. app.py 里引用的每个 id / app 属性 / 控件类都真实存在（防止改 KV 后运行时报错）；
+4. 各界面模块里引用的每个 id / app 属性 / 控件类都真实存在（防止改 KV 后运行时报错）；
 5. KV 中没有超窄屏放不下的固定宽度（避免小屏元素被裁掉点不到）。
 """
 
@@ -18,25 +18,27 @@ from pathlib import Path
 from app.mobile import guide, theme
 from app.mobile.controller import open_session
 
-APP_PATH = Path(__file__).resolve().parents[1] / "app" / "mobile" / "app.py"
+MOBILE_DIR = Path(__file__).resolve().parents[1] / "app" / "mobile"
+UI_FILES = sorted(
+    [MOBILE_DIR / "app.py"] + list(MOBILE_DIR.glob("ui_*.py")) + list(MOBILE_DIR.glob("actions_*.py"))
+)
+KV_PATTERN = re.compile(r'KV_[A-Z_]* = """(.*?)"""', re.S)
+KV_BLOCK = re.compile(r'KV_[A-Z_]* = """.*?"""', re.S)
 
 
-def _source() -> str:
-    return APP_PATH.read_text(encoding="utf-8")
+def _sources() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in UI_FILES)
 
 
 def _kv_text() -> str:
-    text = _source()
-    start = text.index('KV = """') + len('KV = """')
-    end = text.index('"""', start)
-    return text[start:end]
+    text = _sources()
+    blocks = KV_PATTERN.findall(text)
+    assert blocks, "未找到 KV 模板"
+    return "\n".join(blocks)
 
 
 def _python_part() -> str:
-    text = _source()
-    end = text.index('KV = """')
-    tail_start = text.index('"""', end + len('KV = """')) + 3
-    return text[:end] + text[tail_start:]
+    return KV_BLOCK.sub("", _sources())
 
 
 # ---------------------------------------------------------------- 主题
@@ -119,7 +121,10 @@ def test_sample_case_runs_through_mobile_controller(tmp_path):
         c.repo.save_case(guide.build_sample_case())
         c.refresh()
         assert len(c.cases) == 1
-        wf = c.compute(date(2025, 12, 31))
+        wf = c.compute(
+            date(2025, 12, 31),
+            facts_extra={"bankruptcy_accepted": False, "cross_criminal": False},
+        )
         assert wf is not None, c.last_error
         assert len(wf.results) == 2
         assert all(Decimal(r.total_outstanding) >= 0 for r in wf.results)
@@ -150,7 +155,7 @@ def test_ids_used_in_python_are_declared_in_kv():
 
 def test_kv_app_attributes_and_handlers_exist():
     kv = _kv_text()
-    py = _source()
+    py = _python_part()
     used = set(re.findall(r"\bapp\.([A-Za-z_][\w]*)", kv))
     for name in sorted(used):
         defined = (
@@ -184,7 +189,7 @@ KIVY_WIDGETS = {
 
 def test_kv_classes_exist_in_module():
     kv = _kv_text()
-    py = _source()
+    py = _python_part()
     rule_classes = set(re.findall(r"^<([A-Za-z_][\w]*)>:", kv, re.M))
     used_classes = set(re.findall(r"^\s{4,}([A-Z][A-Za-z0-9_]*):\s*$", kv, re.M))
     for name in sorted(rule_classes | (used_classes - KIVY_WIDGETS)):
@@ -199,12 +204,17 @@ def test_kv_has_no_oversized_fixed_width():
     assert max(widths) <= 340, f"存在过宽固定元素：{max(widths)}dp"
 
 
-def test_kv_uses_bottom_nav_instead_of_tabbedpanel():
-    """工作台改用底部导航，避免 TabbedPanel 在窄屏上页签被裁掉点不到。"""
+def test_mobile_uses_six_step_screens_and_bottom_actions():
+    """手机端采用六步单屏流程，主要按钮固定在屏幕下方，不使用 TabbedPanel。"""
     kv = _kv_text()
     assert "TabbedPanel" not in kv
-    for name in ("nav_calc", "nav_rule", "nav_dist", "nav_export", "nav_settings"):
-        assert f"id: {name}" in kv, name
+    for step in ("task_new", "task_cases", "task_fund", "task_compute", "task_review", "task_export"):
+        assert f'name: "{step}"' in kv, step
+    assert "<StepActionBar>" in kv
+    assert "第 1/6 步" in kv and "第 6/6 步" in kv
+    # 首页只保留三个主要入口
+    for text in ("＋ 新建核算", "历史核算", "数据备份"):
+        assert text in kv, text
 
 
 def test_mobile_kv_parses_when_kivy_available():

@@ -13,7 +13,7 @@ from typing import Any
 
 from .core.distribution import DistributionRequest, DistributionResult, distribute
 from .core.interest import LprTable
-from .core.review import ReviewReport, run_review
+from .core.review import KEY_FACTS, ReviewReport, run_review
 from .core.settlement import EngineParams, compute_cases
 from .export.excel_export import export_excel
 from .export.snapshot import build_snapshot
@@ -100,6 +100,7 @@ def run_workflow(
         if name and name not in debtors:
             debtors.append(name)
 
+    key_facts = {item["field"]: facts.get(item["field"]) for item in KEY_FACTS}
     review = run_review(
         results,
         distribution,
@@ -109,6 +110,7 @@ def run_workflow(
             "params": params.to_dict(),
             "debtors": debtors,
         },
+        key_facts=key_facts,
     )
 
     snapshot = build_snapshot(
@@ -122,6 +124,7 @@ def run_workflow(
         distribution=distribution,
         review=review,
         meta=meta,
+        key_facts=key_facts,
     )
 
     return WorkflowResult(
@@ -167,11 +170,16 @@ def write_reports(
         "minutes": minutes_path,
         "excel": export_excel(snapshot, out / f"{base}.xlsx"),
     }
-    # 安卓包不内置 reportlab（其配方依赖的下载源对 CI 不可用），因此手机端不产出 PDF；
-    # 桌面端仍按同一份快照生成 PDF，两边内容一致。
+    # 安卓包不内置 reportlab（其配方依赖的下载源对 CI 不可用），此时用纯 Python
+    # 的 fpdf2 方案生成同一份快照的 PDF，保证手机端也能出齐 Word/Excel/PDF 三种材料。
     try:
         from .export.pdf_export import export_pdf
     except ImportError:
+        try:
+            from .export.pdf_lite import export_pdf_lite
+        except ImportError:
+            return result
+        result["pdf"] = export_pdf_lite(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
         return result
     result["pdf"] = export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
     return result
