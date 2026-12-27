@@ -25,6 +25,9 @@ class BackupMixin:
     def refresh_backup_list(self) -> None:
         if self.sm is None or self.controller is None:
             return
+        old = getattr(self, "_external_backup", None)
+        if old is not None:
+            file_picker.cleanup_temp(old)
         files = sorted(self._backup_dir().glob("*.mbak"), reverse=True)
         screen = self.sm.get_screen("backup")
         names = [f.name for f in files] or ["（本机暂无备份）"]
@@ -107,17 +110,19 @@ class BackupMixin:
         password = screen.ids.restore_pw.text
 
         def _do() -> None:
+            external = getattr(self, "_external_backup", None)
             try:
                 self.controller.restore_backup(source, password)
             except Exception as exc:
+                # 恢复失败：SAF 临时副本不再保留（避免残留与误重试），原数据库未被改动
+                if external is not None:
+                    file_picker.cleanup_temp(external)
+                    self._external_backup = None
                 screen.ids.backup_msg.text = f"恢复失败：{exc}（原有数据未被改动）"
                 self.toast("恢复失败，原数据仍在")
                 return
-            if getattr(self, "_external_backup", None) is not None:
-                try:
-                    Path(self._external_backup).unlink(missing_ok=True)
-                except OSError:
-                    pass
+            if external is not None:
+                file_picker.cleanup_temp(external)
                 self._external_backup = None
             screen.ids.backup_msg.text = "已从备份恢复数据，请重新进入核算。"
             self.refresh_home()

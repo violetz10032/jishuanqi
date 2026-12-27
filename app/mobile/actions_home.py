@@ -209,7 +209,9 @@ class HomeMixin:
         for key, text in (
             ("payments", "复制历史清偿记录（请核对是否已实际发生）"),
             ("rates", "复制利率分段（请核对判决主文与起算日）"),
-            ("priority", "复制优先权与担保物信息"),
+            ("priority", "复制优先权（须重新关联标的物并重新核对）"),
+            ("assets", "复制执行标的物（须重新核对到账金额与剩余款项归属）"),
+            ("liabilities", "复制多被执行人责任关系（须重新核对确认）"),
         ):
             line = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
             cb = CheckBox(active=False, size_hint_x=None, width=dp(36))
@@ -254,6 +256,8 @@ class HomeMixin:
                 with_payments=rows["payments"].active,
                 with_rates=rows["rates"].active,
                 with_priority=rows["priority"].active,
+                with_assets=rows["assets"].active,
+                with_liabilities=rows["liabilities"].active,
             )
             popup.dismiss()
             if new_cases == 0:

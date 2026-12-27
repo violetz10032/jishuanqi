@@ -42,6 +42,7 @@ from ..core.models import (
 )
 from . import guide as guide_content
 from . import theme
+from .actions_assets import AssetsMixin
 from .actions_backup import BackupMixin
 from .actions_edit import EditMixin
 from .actions_export import ExportMixin
@@ -167,10 +168,11 @@ _PALETTE = theme.palette(theme.DEFAULT_ACCENT)
 KV = KV_STYLES + KV_HOME + KV_TASK + KV_EDIT
 
 
-class ExecFundApp(HomeMixin, TaskMixin, EditMixin, BackupMixin, ExportMixin, App):
+class ExecFundApp(HomeMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, App):
     font_name = StringProperty("Roboto")
     debtor_display = ListProperty(DEBTOR_DISPLAY)
     priority_display = ListProperty(PRIORITY_DISPLAY)
+    priority_asset_display = ListProperty(["未关联标的物"])
     accent_display = ListProperty([name for name, _m, _t in theme.ACCENTS.values()])
     accent_key = StringProperty(theme.DEFAULT_ACCENT)
 

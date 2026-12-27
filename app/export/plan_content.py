@@ -18,6 +18,26 @@ from . import legal_texts
 
 TOTAL_FOOTER = "以下无正文"
 
+DRAFT_BANNER = "【草稿／待复核，不得作为正式分配方案使用】"
+DRAFT_FULL = "草稿／待复核，不得作为正式分配方案使用"
+
+KEY_FACT_LABELS = {
+    "bankruptcy_accepted": "被执行人是否已被裁定受理破产",
+    "cross_criminal": "是否涉及刑事裁判涉财产执行",
+}
+
+REMAINDER_DEST_LABELS = {
+    "common_pool": "已确认并入普通分配资金池",
+    "held_unconfirmed": "归属未确认，暂不分配（待复核）",
+    "held_declined": "经确认不并入本次普通分配，暂不分配",
+    "none": "无剩余款项",
+}
+
+
+def _is_enhanced(snapshot: dict[str, Any]) -> bool:
+    """是否使用「多标的物/多被执行人」增强版方案结构（旧单池快照保持原版式）。"""
+    return bool(snapshot.get("asset_mode") or snapshot.get("assets") or snapshot.get("liabilities"))
+
 
 def _snapshot_parts(snapshot: dict[str, Any], court: str, debtor: str) -> dict[str, Any]:
     results = snapshot.get("results") or []
@@ -129,7 +149,7 @@ def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ]
     )
     return {"kind": "table", "headers": headers, "rows": body,
-            "widths": [1.0, 3.4, 1.7, 2.5, 2.3, 1.6, 1.6, 2.0], "align": "center"}
+            "widths": [0.7, 2.9, 1.5, 1.9, 2.2, 1.7, 1.7, 2.1], "align": "center"}
 
 
 def _principle_clause(dist: dict[str, Any], req: dict[str, Any]) -> str:
@@ -277,6 +297,362 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
     return blocks
 
 
+def _claim_review_table(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """债权审查表：每条债权一行（核算结果 + 优先权标签）。"""
+    from ..core.models import PRIORITY_LABELS
+
+    case_by_no = {c.get("case_no"): c for c in snapshot.get("cases") or []}
+    headers = [
+        "序号", "案号", "申请执行人", "被执行人", "判决本金", "费用", "一般利息",
+        "加倍利息", "已清偿", "剩余债权", "优先权",
+    ]
+    body: list[list[str]] = []
+    for idx, r in enumerate(snapshot.get("results") or [], start=1):
+        case = case_by_no.get(r.get("case_no"), {})
+        body.append(
+            [
+                str(idx),
+                str(r.get("case_no", "")),
+                str(r.get("creditor", "")),
+                str(case.get("debtor", "") or r.get("debtor", "")),
+                fmt(r.get("principal_in", "0")),
+                _money_or_blank(r.get("court_costs_in", "0")),
+                _money_or_blank(r.get("general_interest", "0")),
+                _money_or_blank(r.get("double_interest", "0")),
+                _money_or_blank(r.get("total_paid", "0")),
+                fmt(r.get("total_outstanding", "0")),
+                PRIORITY_LABELS.get(r.get("priority_type", "none"), "无"),
+            ]
+        )
+    if body:
+        body.append(
+            [
+                "合计", "", "", "", "", "", "", "", "",
+                fmt(sum((D(r.get("total_outstanding", "0")) for r in snapshot.get("results") or []), D("0"))),
+                "",
+            ]
+        )
+    return {
+        "kind": "table",
+        "headers": headers,
+        "rows": body,
+        "widths": [0.6, 1.7, 1.25, 1.25, 2.0, 1.35, 1.7, 1.6, 1.5, 1.9, 1.35],
+        "align": "center",
+    }
+
+
+def _asset_table(snapshot: dict[str, Any]) -> dict[str, Any]:
+    headers = [
+        "序号", "标的物", "类型", "归属被执行人", "成交金额", "实际到账", "处置费用",
+        "净处置款", "优先受偿", "剩余款项", "剩余款项处理",
+    ]
+    from ..core.models import ASSET_TYPE_LABELS
+
+    body: list[list[str]] = []
+    for idx, a in enumerate((snapshot.get("distribution") or {}).get("asset_results") or [], start=1):
+        body.append(
+            [
+                str(idx),
+                str(a.get("asset_name", "")),
+                ASSET_TYPE_LABELS.get(a.get("asset_type", ""), str(a.get("asset_type", ""))),
+                str(a.get("debtor", "")),
+                fmt(a.get("gross_received", "0")),
+                fmt(a.get("gross_received", "0")),
+                _money_or_blank(a.get("expense_total", "0")),
+                fmt(a.get("net_proceeds", "0")),
+                _money_or_blank(a.get("priority_paid_total", "0")),
+                _money_or_blank(a.get("remainder", "0")),
+                REMAINDER_DEST_LABELS.get(a.get("remainder_destination", "none"), ""),
+            ]
+        )
+    return {
+        "kind": "table",
+        "headers": headers,
+        "rows": body,
+        "widths": [0.5, 1.8, 1.15, 1.2, 1.8, 1.8, 1.4, 1.8, 1.5, 1.5, 1.9],
+        "align": "center",
+    }
+
+
+def _priority_table(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    from ..core.models import PRIORITY_LABELS
+
+    rows: list[list[str]] = []
+    for a in (snapshot.get("distribution") or {}).get("asset_results") or []:
+        for p in a.get("priorities") or []:
+            rows.append(
+                [
+                    str(len(rows) + 1),
+                    str(a.get("asset_name", "")),
+                    str(p.get("priority_rank", "")),
+                    str(p.get("case_no", "")),
+                    str(p.get("creditor", "")),
+                    PRIORITY_LABELS.get(p.get("priority_type", ""), str(p.get("priority_type", ""))),
+                    fmt(p.get("cap", "0")),
+                    fmt(p.get("paid", "0")),
+                ]
+            )
+    if not rows:
+        return None
+    rows.append(["合计", "", "", "", "", "", "", fmt(sum((D(r[7]) for r in rows), D("0")))])
+    return {
+        "kind": "table",
+        "headers": ["序号", "标的物", "顺位", "案号", "申请执行人", "优先权类型", "优先受偿限额", "本次优先受偿"],
+        "rows": rows,
+        "widths": [0.7, 2.2, 0.8, 1.9, 1.6, 1.7, 1.7, 1.7],
+        "align": "center",
+    }
+
+
+def _unpaid_table(snapshot: dict[str, Any]) -> dict[str, Any]:
+    dist = snapshot.get("distribution") or {}
+    headers = ["序号", "案号", "申请执行人", "分配前剩余债权", "本次分配金额", "分配后剩余债权"]
+    body: list[list[str]] = []
+    for idx, line in enumerate(dist.get("lines") or [], start=1):
+        body.append(
+            [
+                str(idx),
+                str(line.get("case_no", "")),
+                str(line.get("creditor", "")),
+                fmt(line.get("remaining_before", "0")),
+                fmt(line.get("total", "0")),
+                fmt(line.get("remaining_after", "0")),
+            ]
+        )
+    if body:
+        body.append(
+            [
+                "合计", "", "",
+                fmt(sum((D(r[3]) for r in body), D("0"))),
+                fmt(sum((D(r[4]) for r in body), D("0"))),
+                fmt(sum((D(r[5]) for r in body), D("0"))),
+            ]
+        )
+    return {"kind": "table", "headers": headers, "rows": body,
+            "widths": [0.8, 2.6, 2.0, 2.2, 2.2, 2.2], "align": "center"}
+
+
+def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[str, Any]]:
+    """增强版方案正文：案件与债权审查 → 执行标的物及处置款 → 优先权审查 → 分配原则 →
+    可分配金额 → 分配明细 → 未受偿情况。"""
+    ctx = _snapshot_parts(snapshot, court, debtor)
+    results, dist, req = ctx["results"], ctx["dist"], ctx["req"]
+    name = ctx["debtor"]
+    rows = detail_rows(snapshot, debtor)
+    blocks: list[dict[str, Any]] = []
+
+    # 一、案件基本情况与债权审查
+    blocks.append({"kind": "head", "text": f"一、涉及{name}的案件基本情况与债权审查"})
+    unique_cases = len({r["case_no"] for r in rows}) or len({r.get("case_no") for r in results})
+    total_principal = sum((r["principal"] for r in rows), D("0"))
+    total_outstanding = sum((D(r.get("total_outstanding", "0")) for r in results), D("0"))
+    blocks.append(
+        {
+            "kind": "para",
+            "text": (
+                f"（一）本院执行的以{name}为被执行人的尚未执行完毕的案件共{unique_cases}件，"
+                f"涉及债权{len(results)}笔，尚未清偿债务本金{fmt(total_principal)}元，"
+                f"剩余债权合计{fmt(total_outstanding)}元。各案债权经核算审查如下："
+            ),
+        }
+    )
+    if results:
+        blocks.append(_claim_review_table(snapshot))
+    else:
+        blocks.append({"kind": "para", "text": "（尚未录入债权）"})
+
+    funds = snapshot.get("funds") or []
+    asset_gross = sum((D(a.get("gross_received", "0")) for a in (dist.get("asset_results") or [])), D("0"))
+    common_total = sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "common"), D("0"))
+    unknown_total = sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "unknown"), D("0"))
+    blocks.append(
+        {
+            "kind": "para",
+            "text": (
+                f"（二）本次执行到位款项合计{fmt(asset_gross + common_total + unknown_total)}元，其中："
+                f"执行标的物处置款{fmt(asset_gross)}元，其他权属明确的到账款项{fmt(common_total)}元"
+                + (f"，来源或归属尚未明确的款项{fmt(unknown_total)}元（暂不参与分配，待核实）" if unknown_total > 0 else "")
+                + "。"
+            ),
+        }
+    )
+
+    # 二、执行标的物及处置情况
+    blocks.append({"kind": "head", "text": "二、执行标的物及处置情况"})
+    asset_results = dist.get("asset_results") or []
+    if asset_results:
+        blocks.append(
+            {
+                "kind": "para",
+                "text": f"本次涉及执行标的物{len(asset_results)}项，分别计算处置款、处置费用、优先受偿及剩余款项，具体如下：",
+            }
+        )
+        blocks.append(_asset_table(snapshot))
+        for a in asset_results:
+            blocks.append(
+                {
+                    "kind": "para",
+                    "text": (
+                        f"标的物「{a.get('asset_name', '')}」（归属被执行人{a.get('debtor', '') or '—'}）："
+                        f"实际到账{fmt(a.get('gross_received', '0'))}元，扣除标的物处置费用{fmt(a.get('expense_total', '0'))}元，"
+                        f"净处置款{fmt(a.get('net_proceeds', '0'))}元；优先受偿{fmt(a.get('priority_paid_total', '0'))}元，"
+                        f"剩余款项{fmt(a.get('remainder', '0'))}元，"
+                        f"{REMAINDER_DEST_LABELS.get(a.get('remainder_destination', 'none'), '')}。"
+                    ),
+                }
+            )
+    else:
+        blocks.append(
+            {
+                "kind": "para",
+                "text": "本次执行到位款项不涉及处置执行标的物，全部为权属明确的到账款项。",
+            }
+        )
+
+    # 三、优先权审查
+    blocks.append({"kind": "head", "text": "三、优先权审查"})
+    prio_table = _priority_table(snapshot)
+    if prio_table is not None:
+        blocks.append(
+            {
+                "kind": "para",
+                "text": "同一标的物上的担保物权等优先权按顺位依次受偿，同一顺位不足清偿的按比例受偿；不同标的物上的优先权分别计算，不合并为同一顺位队列。具体如下：",
+            }
+        )
+        blocks.append(prio_table)
+    else:
+        blocks.append({"kind": "para", "text": "经审查，本次执行的标的物上未登记优先权，或不涉及优先受偿。"})
+    priority_total = sum((D(a.get("priority_paid_total", "0")) for a in asset_results), D("0"))
+    blocks.append({"kind": "para", "text": f"本次优先受偿合计{fmt(priority_total)}元。"})
+
+    # 四、分配原则与可分配金额
+    blocks.append({"kind": "head", "text": "四、分配原则及可分配金额"})
+    if dist:
+        mode = req.get("mode") or "proportional"
+        if mode == "sequential":
+            ordinary_rule = "对于普通债权，按照执行法院采取查封、扣押、冻结等执行措施的先后顺序依次受偿"
+        elif mode == "custom":
+            ordinary_rule = "普通债权按照经审查确认的自定义比例或金额方案进行分配"
+        else:
+            ordinary_rule = (
+                "普通债权以各债权人尚未清偿的本金为基数按比例分配"
+                if req.get("basis") == "principal"
+                else "普通债权以各债权人剩余债权总额为基数按比例分配"
+            )
+        blocks.append(
+            {
+                "kind": "para",
+                "text": (
+                    "执行所得款先行扣除执行标的物处置费用及依法优先收取的执行费、诉讼费；"
+                    "标的物剩余款项仅在经确认并入普通分配资金池后，方可用于普通债权分配；"
+                    f"{ordinary_rule}。"
+                ),
+            }
+        )
+        blocks.append(
+            {
+                "kind": "para",
+                "text": (
+                    f"本次可分配金额合计{fmt(dist.get('distributable', '0'))}元（含优先受偿{fmt(priority_total)}元），"
+                    f"已分配合计{fmt(dist.get('allocated_total', '0'))}元，未分配余额{fmt(dist.get('unallocated', '0'))}元。"
+                ),
+            }
+        )
+    else:
+        blocks.append({"kind": "para", "text": "（待生成分配结果后填写）"})
+
+    # 五、分配明细
+    blocks.append({"kind": "head", "text": f"五、涉被执行人{name}执行款分配明细表"})
+    blocks.append(_detail_table(rows))
+
+    # 六、未受偿情况
+    blocks.append({"kind": "head", "text": "六、未受偿情况"})
+    if dist:
+        blocks.append(
+            {
+                "kind": "para",
+                "text": "本次分配后，各债权人尚未受偿的债权金额如下（分配后剩余债权仍可依法继续执行）：",
+            }
+        )
+        blocks.append(_unpaid_table(snapshot))
+    else:
+        blocks.append({"kind": "para", "text": "（待生成分配结果后填写）"})
+    return blocks
+
+
+def _enhanced_tail(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """增强版方案尾部：法律依据、签名、复核与确认说明。"""
+    blocks: list[dict[str, Any]] = []
+    mode = ctx["req"].get("mode") or "proportional"
+    blocks.append({"kind": "head", "text": "七、分配法律依据"})
+    for item in legal_texts.articles_for_mode(mode):
+        blocks.append({"kind": "small", "text": legal_texts.format_article(item)})
+    blocks.append(
+        {
+            "kind": "para",
+            "text": (
+                f"注：如对分配方案有异议，请于{legal_texts.OBJECTION_DAYS}日内向"
+                f"{ctx['court'] or '本院'}书面提出，如无异议，请签名。"
+            ),
+        }
+    )
+    blocks.append({"kind": "right", "text": ctx["court"] or "人民法院"})
+    blocks.append({"kind": "right", "text": _doc_date(snapshot, ctx["meta"])})
+    blocks.extend(_review_notes_blocks(snapshot, ctx))
+    return blocks
+
+
+def _review_notes_blocks(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """复核与确认情况说明（人、时间、事项、快照指纹）。"""
+    blocks: list[dict[str, Any]] = [{"kind": "small_head", "text": "附：复核与确认说明"}]
+    mode = ctx["req"].get("mode") or "proportional"
+    review = snapshot.get("review") or {}
+    meta = ctx["meta"] or {}
+    signoff = meta.get("review_signoff") or {}
+    key_facts = snapshot.get("key_facts") or {}
+    fact_text = "；".join(
+        f"{KEY_FACT_LABELS.get(k, k)}：{'是' if v is True else ('否' if v is False else '未核实')}"
+        for k, v in key_facts.items()
+    )
+    confirmations = snapshot.get("confirmations") or {}
+    confirmed_count = sum(len(v) for v in confirmations.values())
+    assets = snapshot.get("assets") or []
+    verified_assets = sum(1 for a in assets if a.get("verified"))
+    verified_prio = sum(
+        1
+        for c in snapshot.get("cases") or []
+        for cl in c.get("claims") or []
+        if (cl.get("priority") or {}).get("type") not in (None, "", "none") and (cl.get("priority") or {}).get("verified")
+    )
+    notes = [
+        f"1. 本方案依据核算快照 {snapshot.get('snapshot_id', '')} 生成，核算截止日 {snapshot.get('cutoff', '')}，"
+        f"引擎版本 {snapshot.get('engine_version', '')}，规则版本 {snapshot.get('rules_version', '')}。",
+        f"2. 快照指纹 {snapshot.get('payload_hash', '')}，可据此校验方案所载数据未被改动。",
+        f"3. 复核结论：{review.get('summary', '未复核')}；"
+        + ("不存在阻断项，可生成正式文书。" if review.get("formal_ready") else "存在阻断项，不得作为正式分配方案，仅可作为草稿／待复核材料。"),
+        f"4. 关键法律事实：{fact_text or '未记录'}。",
+        f"5. 适用规则确认事项共确认 {confirmed_count} 项；标的物核对 {verified_assets}/{len(assets)} 项；优先权核对 {verified_prio} 项。",
+        (
+            f"6. 人工复核：复核人 {signoff.get('actor', '')}，复核时间 {signoff.get('at', '')}，"
+            f"复核说明：{signoff.get('note', '') or '无'}。"
+            if signoff.get("actor")
+            else "6. 人工复核：未记录复核人、复核时间与复核说明（不得作为正式分配方案）。"
+        ),
+        "7. 本方案所载法律规则仅为提示，是否适用及最终分配结果由承办人审查确认。",
+    ]
+    for note in notes:
+        blocks.append({"kind": "small", "text": note})
+    pending = legal_texts.unverified(mode)
+    if pending:
+        blocks.append(
+            {
+                "kind": "small",
+                "text": f"8. 以下条文原文未内置，出具前请核对现行有效文本：{'；'.join(pending)}。",
+            }
+        )
+    return blocks
+
+
 def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str = "") -> list[dict[str, Any]]:
     """《执行财产分配方案》全文内容块。"""
     ctx = _snapshot_parts(snapshot, court, debtor)
@@ -290,9 +666,13 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
         blocks.append(
             {
                 "kind": "title",
-                "text": "【草稿／待复核】关键法律事实未核实，本材料不得作为正式分配方案送达",
+                "text": "【草稿／待复核】关键法律事实或必要事项尚未核实，本材料不得作为正式分配方案送达",
             }
         )
+    if _is_enhanced(snapshot):
+        blocks.extend(_enhanced_sections(snapshot, court, debtor))
+        blocks.extend(_enhanced_tail(snapshot, ctx))
+        return blocks
     blocks.extend(_sections(snapshot, court, debtor))
 
     # 五、分配法律依据
@@ -357,7 +737,7 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
             "text": f"{handler}：现在合议庭对涉及被执行人{name}的执行款分配事项进行合议，先由案件承办人汇报案件情况。",
         },
     ]
-    for block in _sections(snapshot, court, debtor):
+    for block in (_enhanced_sections(snapshot, court, debtor) if _is_enhanced(snapshot) else _sections(snapshot, court, debtor)):
         if block["kind"] == "para":
             blocks.append({"kind": "para", "text": f"{handler}：{block['text']}"})
         elif block["kind"] == "table":

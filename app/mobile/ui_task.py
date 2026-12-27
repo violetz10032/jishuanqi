@@ -133,6 +133,9 @@ KV_TASK = """
                 spacing: dp(8)
                 size_hint_y: None
                 height: self.minimum_height
+                GhostButton:
+                    text: "① 从候选案件勾选（推荐）"
+                    on_release: app.open_case_picker()
                 BoxLayout:
                     size_hint_y: None
                     height: dp(44)
@@ -197,6 +200,18 @@ KV_TASK = """
                         input_filter: "float"
                         hint_text: "如 60000"
                         on_text: app.on_task_field("amount", self.text)
+                    FieldHint:
+                        text: "填除标的物处置款以外、归属明确的到账或扣划款项；标的物处置款在下方「执行标的物」中逐项录入，二者合计为本次到位总额。"
+                    FieldLabel:
+                        text: "来源或归属尚未明确的款项（元）"
+                    FormInput:
+                        id: fund_unknown
+                        input_type: "number"
+                        input_filter: "float"
+                        hint_text: "没有就填 0"
+                        on_text: app.on_task_field("unknown_fund_amount", self.text)
+                    FieldHint:
+                        text: "来源不明的款项不参与任何分配，并阻断正式导出，需核实后再改填到明确的款项或标的物。"
                     FieldLabel:
                         text: "执行费用（元）"
                     FormInput:
@@ -224,6 +239,47 @@ KV_TASK = """
                         on_text: app.on_mode_change(self.text)
                     FieldHint:
                         text: "同一被执行人多个债权人、财产不足清偿全部债务时按比例；法律或判决要求按顺序的选顺序受偿。"
+                Card:
+                    SectionHead:
+                        text: "执行标的物与剩余款项（多个标的物分别核算）"
+                    Label:
+                        id: asset_summary
+                        text: "尚未录入执行标的物；如有房产、车辆、股权等处置款，请逐项添加。"
+                        font_name: app.font_name
+                        font_size: dp(11)
+                        color: app.c_muted
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(2)
+                        text_size: self.width, None
+                        halign: "left"
+                    GridLayout:
+                        id: asset_list
+                        cols: 1
+                        spacing: dp(6)
+                        size_hint_y: None
+                        height: self.minimum_height
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(42)
+                        spacing: dp(6)
+                        GhostButton:
+                            text: "＋ 添加标的物"
+                            on_release: app.open_asset_form()
+                        GhostButton:
+                            text: "责任关系（多被执行人）"
+                            on_release: app.open_liability_form()
+                    Label:
+                        id: asset_msg
+                        text: ""
+                        font_name: app.font_name
+                        font_size: dp(11)
+                        color: app.c_warn
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(2)
+                        text_size: self.width, None
+                        halign: "left"
+                    FieldHint:
+                        text: "标的物的剩余款项须逐项确认是否并入普通分配；优先权在债权编辑页关联到具体标的物。"
                 Card:
                     GhostButton:
                         id: adv_toggle
@@ -391,13 +447,28 @@ KV_TASK = """
                 height: self.minimum_height
                 Card:
                     SectionHead:
-                        text: "法律事实（未核实前不能出正式文书）"
+                        text: "法律事实（未核实前阻断正式文书）"
                     GridLayout:
                         id: fact_list
                         cols: 1
                         spacing: dp(6)
                         size_hint_y: None
                         height: self.minimum_height
+                Card:
+                    SectionHead:
+                        id: rule_head
+                        text: "适用规则逐项确认（未确认阻断正式文书）"
+                    GridLayout:
+                        id: rule_list
+                        cols: 1
+                        spacing: dp(4)
+                        size_hint_y: None
+                        height: self.minimum_height
+                    FormInput:
+                        id: rule_actor
+                        hint_text: "确认人（逐项确认规则时必须填写）"
+                    FieldHint:
+                        text: "点每一条待确认事项即记录确认人、时间、事项；再点一次可取消。未全部确认前只能生成草稿。"
                 Card:
                     SectionHead:
                         id: must_head

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -26,8 +27,16 @@ def compute_payload_hash(body: dict[str, Any]) -> str:
 
 
 def _new_id(cutoff: str) -> str:
+    """快照编号：截止日 + 时间戳 + 随机后缀（同一秒内多次核算/复核也不会撞号）。"""
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    return f"SNAP-{cutoff.replace('-', '')}-{stamp}"
+    return f"SNAP-{cutoff.replace('-', '')}-{stamp}-{uuid.uuid4().hex[:6]}"
+
+
+def _plain(obj: Any) -> Any:
+    """把模型对象转成纯 JSON 数据。"""
+    if obj is None:
+        return []
+    return [item.to_dict() if hasattr(item, "to_dict") else dict(item) for item in obj]
 
 
 def build_snapshot(
@@ -43,6 +52,9 @@ def build_snapshot(
     review: Any | None,
     meta: dict[str, Any] | None = None,
     key_facts: dict[str, Any] | None = None,
+    assets: list | None = None,
+    liabilities: list | None = None,
+    funds: list | None = None,
 ) -> dict[str, Any]:
     meta = meta or {}
     totals = {
@@ -85,6 +97,11 @@ def build_snapshot(
         "basis_total": str(distribution.basis_total) if distribution is not None else "",
         # 关键法律事实的三态取值（True / False / None=未核实），随快照留痕
         "key_facts": dict(key_facts or {}),
+        # 执行标的物、多被执行人责任关系、资金来源明细（本阶段新增，旧快照无这些字段仍可校验）
+        "assets": _plain(assets),
+        "liabilities": _plain(liabilities),
+        "funds": _plain(funds),
+        "asset_mode": bool(distribution is not None and getattr(distribution, "asset_mode", False)),
         "meta": meta,
     }
     body["payload_hash"] = compute_payload_hash(body)
@@ -97,3 +114,88 @@ def to_json(snapshot: dict[str, Any], indent: int = 2) -> str:
 
 def from_json(text: str) -> dict[str, Any]:
     return json.loads(text)
+
+
+CENT = Decimal("0.01")
+
+
+def _dec(value: Any) -> Decimal:
+    if value in (None, ""):
+        return ZERO
+    return Decimal(str(value))
+
+
+def _q(value: Decimal) -> Decimal:
+    return value.quantize(CENT)
+
+
+def validate_consistency(snapshot: dict[str, Any]) -> list[str]:
+    """校验三份导出材料所依赖的快照内部一致性，返回问题列表（空列表=通过）。
+
+    覆盖：快照指纹、分配合计、逐债权分配额与剩余额、分配闭合、资产模式资金闭合、
+    债权余额合计。任何一项不通过都不得导出。
+    """
+    errors: list[str] = []
+    if not isinstance(snapshot, dict) or "snapshot_id" not in snapshot:
+        return ["快照格式不正确"]
+    body = {k: v for k, v in snapshot.items() if k != "payload_hash"}
+    if compute_payload_hash(body) != snapshot.get("payload_hash"):
+        errors.append("快照指纹不一致（快照内容可能被改动）")
+
+    results = snapshot.get("results") or []
+    totals = snapshot.get("totals") or {}
+    if "total_outstanding" in totals:
+        expected_total = _q(sum((_dec(r.get("total_outstanding")) for r in results), ZERO))
+        if _q(_dec(totals.get("total_outstanding"))) != expected_total:
+            errors.append(f"债权余额合计不一致：快照合计 {totals.get('total_outstanding')}，逐债权合计 {expected_total}")
+
+    dist = snapshot.get("distribution")
+    if not dist:
+        return errors
+
+    lines = dist.get("lines") or []
+    allocated = _q(_dec(dist.get("allocated_total")))
+    distributable = _q(_dec(dist.get("distributable")))
+    unallocated = _q(_dec(dist.get("unallocated")))
+    sum_lines = _q(sum((_dec(l.get("total")) for l in lines), ZERO))
+    if allocated != sum_lines:
+        errors.append(f"分配合计不一致：快照 {allocated}，明细合计 {sum_lines}")
+    if distributable != _q(allocated + unallocated):
+        errors.append(f"分配未闭合：可分配 {distributable} ≠ 已分配 {allocated} + 未分配 {unallocated}")
+    for line in lines:
+        total = _q(_dec(line.get("total")))
+        parts = _q(_dec(line.get("priority_amount")) + _dec(line.get("ordinary_amount")))
+        if total != parts:
+            errors.append(f"债权 {line.get('claim_id')} 分项之和与合计不一致")
+        before = _dec(line.get("remaining_before"))
+        after = _dec(line.get("remaining_after"))
+        offset = _dec(line.get("fee_offset"))
+        if _q(after) != _q(before - offset - total):
+            errors.append(f"债权 {line.get('claim_id')} 分配后剩余额不一致")
+        if after < ZERO:
+            errors.append(f"债权 {line.get('claim_id')} 分配后剩余额为负")
+    if dist.get("asset_mode"):
+        rec = dist.get("reconciliation") or {}
+        delta = _q(_dec(rec.get("delta")))
+        if delta != ZERO:
+            errors.append(f"资金闭合差异 {delta}")
+        recomposed = _q(
+            _dec(rec.get("asset_expenses"))
+            + _dec(rec.get("fee_deducted"))
+            + _dec(rec.get("distributable"))
+            + _dec(rec.get("held_remainder"))
+            + _dec(rec.get("unknown_source_amount"))
+            + _dec(rec.get("unattributed_total"))
+        )
+        if recomposed != _q(_dec(rec.get("gross_funds"))):
+            errors.append("资金去向合计与资金总额不一致")
+        asset_sum = _q(
+            sum(
+                (_dec(a.get("priority_paid_total")) + _dec(a.get("remainder")) for a in dist.get("asset_results") or []),
+                ZERO,
+            )
+        )
+        net_sum = _q(sum((_dec(a.get("net_proceeds")) for a in dist.get("asset_results") or []), ZERO))
+        if asset_sum != net_sum:
+            errors.append(f"标的物净处置款去向不一致：净额 {net_sum}，优先受偿+剩余 {asset_sum}")
+    return errors

@@ -29,7 +29,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .plan_content import build_plan_blocks
+from .plan_content import DRAFT_FULL, build_plan_blocks
+from .snapshot import validate_consistency
 
 CID_FONT_NAME = "STSong-Light"
 EMBED_FONT_NAME = "ExecFundCJK"
@@ -98,9 +99,9 @@ def _styles() -> dict[str, ParagraphStyle]:
         "right": ParagraphStyle(
             "right", fontName=font, fontSize=10.5, leading=19, alignment=TA_RIGHT, spaceAfter=2
         ),
-        "cell": ParagraphStyle("cell", fontName=font, fontSize=8.2, leading=11),
-        "cellr": ParagraphStyle("cellr", fontName=font, fontSize=8.2, leading=11, alignment=TA_RIGHT),
-        "cellh": ParagraphStyle("cellh", fontName=font, fontSize=8.2, leading=11, alignment=TA_CENTER),
+        "cell": ParagraphStyle("cell", fontName=font, fontSize=7.0, leading=9.2),
+        "cellr": ParagraphStyle("cellr", fontName=font, fontSize=7.0, leading=9.2, alignment=TA_RIGHT),
+        "cellh": ParagraphStyle("cellh", fontName=font, fontSize=7.0, leading=9.2, alignment=TA_CENTER),
     }
 
 
@@ -124,10 +125,10 @@ def _table(block: dict[str, Any], styles: dict) -> Table:
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#C9C9D4")),
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EDEDF5")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                ("LEFTPADDING", (0, 0), (-1, -1), 3),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
             ]
         )
     )
@@ -137,6 +138,11 @@ def _table(block: dict[str, Any], styles: dict) -> Table:
 def _footer(canvas, doc) -> None:
     font = _ensure_font()
     canvas.saveState()
+    if getattr(doc, "draft_mode", False):
+        # 草稿材料在每一页页眉位置标明，首页正文亦有草稿标题块
+        canvas.setFont(font, 10)
+        canvas.setFillColor(colors.HexColor("#C00000"))
+        canvas.drawCentredString(A4[0] / 2, A4[1] - 1.25 * cm, DRAFT_FULL)
     canvas.setFont(font, 8)
     canvas.setFillColor(colors.HexColor("#8A8A94"))
     canvas.drawString(2 * cm, 1.2 * cm, "执行款核算与分配工具 - 分配方案")
@@ -150,6 +156,9 @@ def export_pdf(
     debtor: str = "",
     court: str = "",
 ) -> Path:
+    problems = validate_consistency(snapshot)
+    if problems:
+        raise ValueError("快照一致性校验未通过，禁止导出：" + "；".join(problems))
     styles = _styles()
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -160,9 +169,12 @@ def export_pdf(
         rightMargin=2.2 * cm,
         topMargin=2.0 * cm,
         bottomMargin=2.0 * cm,
-        title="执行财产分配方案",
+        title="执行财产分配方案（草稿）" if snapshot.get("draft") else "执行财产分配方案",
         author="执行款核算与分配工具",
+        subject=f"snapshot:{snapshot.get('snapshot_id', '')} hash:{snapshot.get('payload_hash', '')}",
+        keywords="草稿待复核" if snapshot.get("draft") else "正式分配方案",
     )
+    doc.draft_mode = bool(snapshot.get("draft"))
     story = []
     for block in build_plan_blocks(snapshot, court=court, debtor=debtor):
         kind = block["kind"]

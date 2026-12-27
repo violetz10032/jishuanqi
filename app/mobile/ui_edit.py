@@ -341,6 +341,61 @@ KV_EDIT = """
                             input_filter: "float"
                             hint_text: "无优先权可留空"
                             on_text: app.on_claim_field("secured_amount", self.text)
+                        FieldLabel:
+                            text: "优先权对应的执行标的物（必选）"
+                        FormSpinner:
+                            id: priority_asset
+                            text: "未关联标的物"
+                            values: app.priority_asset_display
+                            on_text: app.on_claim_field("priority_asset_label", self.text)
+                        FieldLabel:
+                            text: "优先顺位（第几顺位，数字）"
+                        FormInput:
+                            id: priority_rank
+                            input_type: "number"
+                            input_filter: "int"
+                            hint_text: "如 1、2"
+                            on_text: app.on_claim_field("priority_rank", self.text)
+                        FieldLabel:
+                            text: "是否已办理登记"
+                        FormSpinner:
+                            id: priority_registered
+                            text: "未核实"
+                            values: ("未核实", "已登记", "未登记")
+                            on_text: app.on_claim_field("priority_registered_label", self.text)
+                        FieldLabel:
+                            text: "登记日期（已登记时填，可留空）"
+                        FormInput:
+                            id: priority_reg_date
+                            hint_text: "YYYY-MM-DD"
+                            on_text: app.on_claim_field("priority_reg_date", self.text)
+                        FieldLabel:
+                            text: "权利范围（担保范围 / 工程款范围）"
+                        FormInput:
+                            id: priority_scope
+                            hint_text: "如：全部本息及实现债权费用"
+                            on_text: app.on_claim_field("priority_scope", self.text)
+                        FieldHint:
+                            text: "不同标的物上的优先权分别计算，不合并为同一顺位队列；请先在「执行款」页录入标的物。"
+                        FormInput:
+                            id: priority_actor
+                            hint_text: "核对人（确认优先权时必填）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(44)
+                            spacing: dp(6)
+                            GhostButton:
+                                text: "确认优先权已核对"
+                                on_release: app.verify_current_priority()
+                            Label:
+                                id: priority_state
+                                text: ""
+                                font_name: app.font_name
+                                font_size: dp(11)
+                                color: app.c_muted
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.size
                 PrimaryButton:
                     text: "保存债权"
                     height: dp(52)

@@ -13,6 +13,9 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from ..core.money import D
+from .snapshot import validate_consistency
+
+DRAFT_SHEET_BANNER = "草稿／待复核，不得作为正式分配方案使用"
 
 MONEY_FMT = "#,##0.00"
 INT_FMT = "#,##0"
@@ -85,6 +88,9 @@ def _sheet(
 
 
 def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
+    problems = validate_consistency(snapshot)
+    if problems:
+        raise ValueError("快照一致性校验未通过，禁止导出：" + "；".join(problems))
     wb = Workbook()
     wb.remove(wb.active)
 
@@ -254,6 +260,151 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     headers = ["参数", "取值"]
     rows = [[k, (str(v) if not isinstance(v, (int, float)) else v)] for k, v in snapshot.get("params", {}).items()]
     _sheet(wb, "核算参数", headers, [28, 60], rows)
+
+    # ---- 执行款总表 ----
+    rec = dist.get("reconciliation") if isinstance(dist, dict) else None
+    rec = rec or {}
+    req_d = (dist.get("request") or {}) if isinstance(dist, dict) else {}
+    summary_rows: list[tuple[str, Any, str]] = []
+    if dist:
+        if dist.get("asset_mode"):
+            summary_rows = [
+                ("到位资金合计", _num(rec.get("gross_funds", "0")), "标的物处置到账 + 其他明确款项 + 来源不明款项"),
+                ("标的物处置到账合计", _num(rec.get("asset_gross", "0")), ""),
+                ("标的物处置费用", _num(rec.get("asset_expenses", "0")), "在标的物层面优先扣除"),
+                ("执行费、诉讼费（实际扣除）", _num(rec.get("fee_deducted", "0")), "从可分配资金池优先扣除"),
+                ("优先受偿合计", _num(rec.get("priority_paid", "0")), "各标的物分别按顺位计算"),
+                ("可分配合计", _num(rec.get("distributable", "0")), "含优先受偿部分"),
+                ("已分配合计", _num(rec.get("allocated_total", "0")), ""),
+                ("未分配余额", _num(rec.get("unallocated", "0")), "可分配 − 已分配"),
+                ("暂不分配余额（标的物剩余）", _num(rec.get("held_remainder", "0")), "归属未确认或经确认不并入"),
+                ("来源不明款项", _num(rec.get("unknown_source_amount", "0")), "未参与分配，待核实"),
+                ("归属未定滞留款", _num(rec.get("unattributed_total", "0")), "责任关系未确认或归属主体不明"),
+                ("资金闭合差异", _num(rec.get("delta", "0")), "应为 0.00"),
+            ]
+        else:
+            summary_rows = [
+                ("到位款项", _num(req_d.get("amount", "0")), ""),
+                ("执行费、诉讼费（先扣除）", _num(req_d.get("fee_total", "0")), ""),
+                ("可分配合计", _num(dist.get("distributable", "0")), ""),
+                ("已分配合计", _num(dist.get("allocated_total", "0")), ""),
+                ("未分配余额", _num(dist.get("unallocated", "0")), ""),
+            ]
+    ws_sum = wb.create_sheet("执行款总表")
+    ws_sum["A1"] = "执行款总表"
+    ws_sum["A1"].font = TITLE_FONT
+    ws_sum["A3"] = "项目"
+    ws_sum["B3"] = "金额 / 数值"
+    ws_sum["C3"] = "说明"
+    for c in range(1, 4):
+        ws_sum.cell(row=3, column=c).font = HEAD_FONT
+        ws_sum.cell(row=3, column=c).fill = HEAD_FILL
+    for i, (label, value, note) in enumerate(summary_rows, start=4):
+        ws_sum.cell(row=i, column=1, value=label).font = BODY_FONT
+        cell = ws_sum.cell(row=i, column=2, value=value)
+        cell.font = BODY_FONT
+        cell.number_format = MONEY_FMT
+        ws_sum.cell(row=i, column=3, value=note).font = BODY_FONT
+    ws_sum.column_dimensions["A"].width = 30
+    ws_sum.column_dimensions["B"].width = 18
+    ws_sum.column_dimensions["C"].width = 48
+
+    # ---- 执行标的物明细 ----
+    asset_meta = {a.get("asset_id"): a for a in snapshot.get("assets") or []}
+    asset_rows = []
+    for idx, a in enumerate((dist.get("asset_results") or []) if isinstance(dist, dict) else [], start=1):
+        meta = asset_meta.get(a.get("asset_id"), {})
+        dest = {
+            "common_pool": "已确认并入普通分配",
+            "held_unconfirmed": "归属未确认，暂不分配",
+            "held_declined": "经确认不并入普通分配",
+            "none": "无剩余款项",
+        }.get(a.get("remainder_destination", "none"), "")
+        asset_rows.append(
+            [
+                idx,
+                a.get("asset_id", ""),
+                a.get("asset_name", ""),
+                meta.get("asset_type", a.get("asset_type", "")),
+                a.get("debtor", ""),
+                _num(meta.get("disposal_amount", 0)) if meta.get("disposal_amount") not in (None, "") else None,
+                _num(a.get("gross_received", "0")),
+                _num(a.get("expense_total", "0")),
+                _num(a.get("net_proceeds", "0")),
+                _num(a.get("priority_paid_total", "0")),
+                _num(a.get("remainder", "0")),
+                dest,
+                "已核对" if meta.get("verified") else "未核对",
+            ]
+        )
+    _sheet(
+        wb,
+        "执行标的物明细",
+        ["序号", "标的物编号", "标的物名称", "类型", "归属被执行人", "成交金额", "实际到账",
+         "处置费用", "净处置款", "优先受偿合计", "剩余款项", "剩余款项处理", "核对状态"],
+        [6, 22, 20, 14, 14, 14, 14, 14, 14, 14, 14, 24, 10],
+        asset_rows,
+    )
+
+    # ---- 优先权明细 ----
+    prio_rows = []
+    for a in (dist.get("asset_results") or []) if isinstance(dist, dict) else []:
+        for p in a.get("priorities") or []:
+            prio_rows.append(
+                [
+                    a.get("asset_name", ""),
+                    p.get("priority_rank", ""),
+                    p.get("case_no", ""),
+                    p.get("creditor", ""),
+                    p.get("priority_type", ""),
+                    _num(p.get("cap", "0")),
+                    _num(p.get("paid", "0")),
+                ]
+            )
+    _sheet(
+        wb,
+        "优先权明细",
+        ["标的物", "顺位", "案号", "申请执行人", "优先权类型", "优先受偿限额", "实际优先受偿"],
+        [22, 8, 20, 18, 14, 16, 16],
+        prio_rows,
+    )
+
+    # ---- 余额校验 ----
+    if isinstance(dist, dict):
+        lines = dist.get("lines") or []
+        sum_lines = sum((_num(l.get("total", "0")) for l in lines), 0.0)
+        sum_before = sum((_num(l.get("remaining_before", "0")) for l in lines), 0.0)
+        sum_after = sum((_num(l.get("remaining_after", "0")) for l in lines), 0.0)
+        allocated_total = _num(dist.get("allocated_total", "0"))
+        distributable = _num(dist.get("distributable", "0"))
+        unallocated = _num(dist.get("unallocated", "0"))
+        def _res(ok: bool) -> str:
+            return "一致" if ok else "不一致"
+        checks = [
+            ["分配合计", allocated_total, sum_lines, round(sum_lines - allocated_total, 2), _res(abs(sum_lines - allocated_total) < 0.005)],
+            ["可分配闭合", distributable, round(allocated_total + unallocated, 2), round(allocated_total + unallocated - distributable, 2), _res(abs(allocated_total + unallocated - distributable) < 0.005)],
+            ["债权余额闭合", sum_before, round(allocated_total + sum_after, 2), round(allocated_total + sum_after - sum_before, 2), _res(abs(allocated_total + sum_after - sum_before) < 0.005)],
+        ]
+        if dist.get("asset_mode"):
+            delta = _num(rec.get("delta", "0"))
+            checks.append(["资金闭合差异", 0.0, delta, delta, _res(abs(delta) < 0.005)])
+        check_ws = _sheet(
+            wb,
+            "余额校验",
+            ["校验项", "应有金额", "实际金额", "差异", "结果"],
+            [26, 16, 16, 12, 10],
+            checks,
+        )
+        for r in range(2, check_ws.max_row + 1):
+            if check_ws.cell(row=r, column=5).value != "一致":
+                check_ws.cell(row=r, column=5).font = Font(name="微软雅黑", size=10, bold=True, color="C00000")
+
+    # ---- 草稿显著标记：所有工作表页眉 + 基本信息首行 ----
+    if snapshot.get("draft"):
+        for ws in wb.worksheets:
+            ws.oddHeader.center.text = DRAFT_SHEET_BANNER
+            ws.oddHeader.center.size = 11
+            ws.oddHeader.center.color = "C00000"
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -63,6 +63,7 @@ class TaskMixin:
             self.toast("请先新建核算")
             return
         self.sync_fund_form()
+        self.refresh_assets()
         self.sm.current = "task_fund"
 
     def goto_task_compute(self) -> None:
@@ -181,18 +182,19 @@ class TaskMixin:
         screen = self.sm.get_screen("task_cases")
         task = self.controller.task
         cases = self.controller.task_cases()
+        assets = self.controller.task_assets() if task is not None else []
         total_claims = sum(len(c.claims) for c in cases)
         screen.ids.case_summary.text = (
             f"任务：{task.display_name if task else '—'}　被执行人 {task.debtor if task else '—'}\n"
-            f"已录入 {len(cases)} 个案件、{total_claims} 条债权"
+            f"已纳入 {len(cases)} 个案件、{total_claims} 条债权、{len(assets)} 项执行标的物"
         )
         grid = screen.ids.case_list
         grid.clear_widgets()
         if not cases:
             grid.add_widget(
                 InfoRow(
-                    text="还没有案件。可用「手动添加」「批量粘贴」或「从历史复制」三种方式录入；"
-                    "同一被执行人已有案件会自动带入。"
+                    text="还没有纳入案件。用「从候选案件勾选」检索同一被执行人的已有案件并逐一勾选，"
+                    "或「手动添加」「批量粘贴」「从历史复制」；系统不会自动把同名案件全部纳入。"
                 )
             )
             return
@@ -393,6 +395,7 @@ class TaskMixin:
         task = self.controller.task
         screen = self.sm.get_screen("task_fund")
         screen.ids.fund_amount.text = task.amount
+        screen.ids.fund_unknown.text = task.unknown_fund_amount or "0"
         screen.ids.fund_fee.text = task.execution_fee
         screen.ids.fund_other.text = task.other_fees
         screen.ids.fund_mode.text = "按执行措施先后顺序受偿" if task.mode == "sequential" else "按债权比例分配"
@@ -413,13 +416,16 @@ class TaskMixin:
         screen = self.sm.get_screen("task_fund")
         amount = parse_money(screen.ids.fund_amount.text, "到位执行款")
         if amount <= 0:
-            raise ValueError("到位执行款必须大于 0")
+            raise ValueError("到位执行款必须大于 0（如本次仅分配标的物处置款，请至少填写 0.01 或先在标的物中录入到账金额）")
+        unknown_raw = screen.ids.fund_unknown.text.strip()
+        unknown = parse_money(unknown_raw, "来源不明款项") if unknown_raw else Decimal("0")
         fee = parse_money(screen.ids.fund_fee.text, "执行费用")
         other = parse_money(screen.ids.fund_other.text, "其他扣除费用")
         if fee + other > amount:
             raise ValueError("执行费用与其他扣除合计不能超过到位款项")
         return {
             "amount": amount,
+            "unknown_fund_amount": unknown,
             "execution_fee": fee,
             "court_costs": other,
             "mode": "sequential" if "顺序" in screen.ids.fund_mode.text else "proportional",
@@ -444,6 +450,7 @@ class TaskMixin:
         self._fund_cache = values
         self.controller.save_task(
             amount=str(values["amount"]),
+            unknown_fund_amount=str(values["unknown_fund_amount"]),
             execution_fee=str(values["execution_fee"]),
             other_fees=str(values["court_costs"]),
             mode=values["mode"],
@@ -622,8 +629,64 @@ class TaskMixin:
                         f"{subject}哪里有问题：{item['why']}\n应该做什么：{item['how']}"
                     )
                 )
+        # ---- 适用规则逐项确认（未确认阻断正式导出，确认带确认人/时间/事项留痕）----
+        rule_grid = screen.ids.rule_list
+        rule_grid.clear_widgets()
+        rule_tasks = self.controller.rule_tasks()
+        pending_total = sum(int(t.get("pending") or 0) for t in rule_tasks if t.get("status") == "applicable")
+        undetermined = [t for t in rule_tasks if t.get("status") == "undetermined"]
+        if not rule_tasks:
+            screen.ids.rule_head.text = "适用规则逐项确认（已全部确认）"
+            rule_grid.add_widget(InfoRow(text="当前适用规则的必要事项已全部确认，或无适用规则。"))
+        else:
+            screen.ids.rule_head.text = (
+                f"适用规则逐项确认（待确认 {pending_total} 项"
+                + (f"，无法判断 {len(undetermined)} 条" if undetermined else "")
+                + "；未确认阻断正式文书）"
+            )
+            for task in rule_tasks:
+                if task.get("status") == "undetermined":
+                    rule_grid.add_widget(
+                        InfoRow(
+                            text=f"【无法判断】{task['rule_id']} {task['title']}\n"
+                            f"依据：{task.get('basis', '')}\n{task.get('note', '')}"
+                        )
+                    )
+                    continue
+                rule_grid.add_widget(
+                    InfoRow(text=f"{task['rule_id']} {task['title']}（待确认 {task['pending']} 项）\n依据：{task.get('basis', '')}")
+                )
+                for item in task["items"]:
+                    mark = "☑" if item["confirmed"] else "☐"
+                    btn = RowButton(text=f"{mark} {item['item']}", height=dp(40))
+                    if item["confirmed"]:
+                        btn.bind(on_release=lambda _b, rid=task["rule_id"], it=item["item"]: self.toggle_rule_item(rid, it, False))
+                    else:
+                        btn.bind(on_release=lambda _b, rid=task["rule_id"], it=item["item"]: self.toggle_rule_item(rid, it, True))
+                    rule_grid.add_widget(btn)
+        if not screen.ids.rule_actor.text:
+            screen.ids.rule_actor.text = self.controller.repo.get_setting("operator", "")
         if not screen.ids.review_actor.text:
             screen.ids.review_actor.text = self.controller.repo.get_setting("operator", "")
+
+    def toggle_rule_item(self, rule_id: str, item: str, confirmed: bool) -> None:
+        """逐项确认/取消规则事项：记录确认人、时间、事项与说明，并即时刷新复核结论。"""
+        if self.controller is None or self.controller.workflow is None or self.sm is None:
+            return
+        screen = self.sm.get_screen("task_review")
+        actor = screen.ids.rule_actor.text.strip() or self.controller.repo.get_setting("operator", "")
+        if confirmed and not actor:
+            self.toast("请先填写确认人，再逐项确认规则事项")
+            return
+        try:
+            self.controller.confirm(rule_id, item, confirmed, actor=actor, note="手机端逐项确认")
+        except Exception as exc:
+            screen.ids.review_msg.text = str(exc)
+            self.toast(str(exc))
+            return
+        screen.ids.review_msg.text = ""
+        self.refresh_review()
+        self.toast("已记录本次确认（确认人、时间、事项）")
 
     def on_fact_change(self, field: str, label: str) -> None:
         if self.controller is None or self.controller.task is None:
@@ -671,9 +734,10 @@ class TaskMixin:
         screen.ids.export_status.text = (
             f"债权 {preview['债权条数']} 条 · 剩余合计 {preview['未清偿合计']} 元 · 快照 {preview['快照']}\n"
             + (
-                "复核已通过：点击按钮生成正式 Word / Excel / PDF。"
+                "复核已通过（无错误、无阻断项，已记录复核人/时间/说明）：点击按钮生成正式 Word / Excel / PDF。"
                 if ready
-                else "关键法律事实未核实：只能生成带「草稿／待复核」标记的材料。"
+                else f"尚未满足正式导出条件（{preview.get('复核', '待复核')}，阻断 {preview.get('阻断项', '0')} 项）："
+                "只能生成带「草稿／待复核」显著标记的材料。"
             )
         )
         screen.ids.export_btn.text = "生成分配材料" if ready else "生成草稿材料（待复核）"
