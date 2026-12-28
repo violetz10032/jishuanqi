@@ -107,8 +107,9 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         mc = app.controller
         mc.set_setting("operator", "验收法官")
 
-        # 造同一被执行人两案（均普通债权），用于验证弹窗单/多选、自动重算与快速/完整一致
+        # 造同一被执行人两案（不同生效文书、均普通债权），用于验证弹窗单/多选、自动重算与快速/完整一致
         c1 = mc.new_case("（2026）执601号", "李四")
+        c1.judgment_no = "（2025）民初601号"
         c1.measure_date = date(2025, 3, 1)
         c1.claims.append(
             Claim(
@@ -122,6 +123,7 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         mc.save_case(c1)
 
         c2 = mc.new_case("（2026）执602号", "李四")
+        c2.judgment_no = "（2025）民初602号"
         c2.measure_date = date(2025, 6, 1)
         c2.claims.append(
             Claim(
@@ -167,7 +169,7 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         quick_allocs = [(r.case_no, r.creditor, r.total, r.remaining_after) for r in mc.distribution_rows()]
         quick_summary = (quick_dist.distributable, quick_dist.allocated_total, quick_dist.unallocated)
 
-        # ---- 3) 分配方式受适用条件约束：参与分配条件未核实时禁止随意自选顺序，核实条件后按规则切换 ----
+        # ---- 3) 分配方式受适用条件约束：条件未核实时禁止随意自选，全部核实前提后才按规则切换 ----
         app.open_quick_mode_picker()
         tick()
         popups = [w for w in Window.children if isinstance(w, AppPopup)]
@@ -175,13 +177,21 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         assert "待核实" in popups[0].title
         app._dismiss_open_popups()
         tick()
-        # 显式标记「未进入参与分配」（且两案均已填查封日期）→ 自动按执行措施先后顺序试算
+        # 仅选「未进入参与分配」不自动认定顺序受偿，须全部核实前置条件
         app.set_quick_participation_status("no")
+        assert app._quick_assessment["auto_determined"] is False
+        app.set_rule_prerequisites(
+            "quick",
+            same_debtor_verified=True,
+            security_interest_status="no",
+            no_participation_verified=True,
+            measure_dates_verified=True,
+        )
         app._auto_quick_recalc()
         tick()
         assert s_quick.ids.quick_mode.text == "按执行措施先后顺序受偿"
         assert "按执行措施先后顺序受偿" in s_quick.ids.quick_review_hint.text
-        # 标记「符合参与分配」→ 按 R-01 比例试算，用于与完整计算比对
+        # 标记「符合参与分配」（已核实同一主体与无担保物权）→ 按 R-01 比例试算，用于与完整计算比对
         app.set_quick_participation_status("yes")
         app._auto_quick_recalc()
         tick()

@@ -513,10 +513,11 @@ class TaskMixin:
         if self.sm is None or self.controller is None or not self.sm.has_screen("task_fund"):
             return {}
         screen = self.sm.get_screen("task_fund")
-        part_status = getattr(self, "_fund_part_status", "unknown")
+        prereqs = self._current_rule_prereqs("full")
+        part_status = prereqs["participation_status"]
         assess = self.controller.assess_distribution_options(
             cases=self.controller.task_cases(),
-            participation_status=part_status,
+            **prereqs,
         )
         screen.ids.fund_mode_guide.text = assess["summary"]
         screen.part_open = bool(assess.get("needs_participation_check"))

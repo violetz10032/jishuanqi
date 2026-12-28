@@ -380,42 +380,235 @@ class PickerMixin:
             )
         return "\n\n".join(blocks)
 
+    # ---------- 规则适用前置条件状态与核实弹窗 ----------
+    def _default_rule_prereqs(self) -> dict[str, Any]:
+        return {
+            "security_interest_status": "unknown",
+            "bankruptcy_transfer_status": "unknown",
+            "measure_dates_verified": False,
+            "same_debtor_verified": None,
+            "no_participation_verified": False,
+        }
+
+    def _current_rule_prereqs(self, scope: str = "quick") -> dict[str, Any]:
+        attr = "_quick_rule_prereqs" if scope == "quick" else "_fund_rule_prereqs"
+        stored = getattr(self, attr, None)
+        if not isinstance(stored, dict):
+            stored = self._default_rule_prereqs()
+            setattr(self, attr, stored)
+        part_attr = "_quick_part_status" if scope == "quick" else "_fund_part_status"
+        return {
+            "participation_status": getattr(self, part_attr, "unknown"),
+            "security_interest_status": stored.get("security_interest_status", "unknown"),
+            "bankruptcy_transfer_status": stored.get("bankruptcy_transfer_status", "unknown"),
+            "measure_dates_verified": bool(stored.get("measure_dates_verified", False)),
+            "same_debtor_verified": stored.get("same_debtor_verified", None),
+            "no_participation_verified": bool(stored.get("no_participation_verified", False)),
+        }
+
+    def _reset_rule_prereqs(self, scope: str = "quick") -> None:
+        attr = "_quick_rule_prereqs" if scope == "quick" else "_fund_rule_prereqs"
+        setattr(self, attr, self._default_rule_prereqs())
+
+    def set_rule_prerequisites(self, scope: str = "quick", **updates: Any) -> dict[str, Any]:
+        """更新规则前置核实状态并刷新对应页面引导（未核实项保持保守默认，绝不自动推定）。"""
+        attr = "_quick_rule_prereqs" if scope == "quick" else "_fund_rule_prereqs"
+        stored = getattr(self, attr, None)
+        if not isinstance(stored, dict):
+            stored = self._default_rule_prereqs()
+            setattr(self, attr, stored)
+        for key in (
+            "security_interest_status",
+            "bankruptcy_transfer_status",
+            "measure_dates_verified",
+            "same_debtor_verified",
+            "no_participation_verified",
+        ):
+            if key in updates:
+                stored[key] = updates[key]
+        if "participation_status" in updates:
+            if scope == "quick":
+                self._quick_part_status = updates["participation_status"]
+            else:
+                self._fund_part_status = updates["participation_status"]
+        # 若用户在企业法人前置弹窗明确核实了「未受理破产」，同步更新当前任务的 bankruptcy_accepted 事实
+        if updates.get("bankruptcy_accepted") in ("yes", "no", "unknown") and self.controller and self.controller.task:
+            self.controller.set_key_fact("bankruptcy_accepted", updates["bankruptcy_accepted"])
+        if scope == "quick" and self.sm and self.sm.has_screen("quick_calc") and self.controller:
+            active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
+            cases = [c for c in self.controller.cases if c.id in active_ids]
+            assess = self._sync_quick_mode_guidance(cases)
+            self._schedule_quick_auto_calc(delay=0.05)
+            return assess
+        if scope != "quick" and self.sm and self.sm.has_screen("task_fund") and self.controller:
+            return self._sync_fund_mode_guide()
+        return {}
+
+    def open_rule_prereq_popup(self, scope: str = "quick") -> None:
+        """打开规则适用前置条件核实弹窗（覆盖担保物权、同一主体、破产移送、措施日期与参与分配排除）。"""
+        if not self.require_login() or self.controller is None:
+            return
+        from .ui_base import ChoicePill
+
+        if scope == "quick":
+            active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
+            cases = [c for c in self.controller.cases if c.id in active_ids]
+        else:
+            cases = self.controller.task_cases()
+
+        prereqs = self._current_rule_prereqs(scope)
+        assess = self.controller.assess_distribution_options(cases=cases, **prereqs)
+        is_corp = "legal_person" in assess.get("debtor_types", [])
+        state: dict[str, Any] = {
+            "security_interest_status": prereqs["security_interest_status"],
+            "bankruptcy_transfer_status": prereqs["bankruptcy_transfer_status"],
+            "measure_dates_verified": bool(prereqs["measure_dates_verified"]),
+            "same_debtor_verified": bool(prereqs["same_debtor_verified"]) if prereqs["same_debtor_verified"] is not None else False,
+            "no_participation_verified": bool(prereqs["no_participation_verified"]),
+        }
+
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
+        content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        content.bind(minimum_height=content.setter("height"))
+        scroll.add_widget(content)
+
+        content.add_widget(InfoRow(text=f"当前识别：{assess['summary']}"))
+        if assess.get("missing_prerequisites"):
+            content.add_widget(
+                InfoRow(
+                    text="尚待核实条件：\n" + "\n".join(f"· {m}" for m in assess["missing_prerequisites"])
+                )
+            )
+
+        def _add_choice_group(title: str, key: str, options: list[tuple[Any, str]]) -> None:
+            content.add_widget(self._picker_label(title, bold=True, size=12))
+            row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+            pills: list[tuple[Any, ChoicePill]] = []
+
+            def _select(val: Any) -> None:
+                state[key] = val
+                for v, p in pills:
+                    p.active = v == val
+
+            for val, cap in options:
+                pill = ChoicePill(text=cap, active=(state[key] == val), height=dp(40))
+                pill.bind(on_release=lambda _b, v=val: _select(v))
+                pills.append((val, pill))
+                row.add_widget(pill)
+            content.add_widget(row)
+
+        if assess.get("case_count", 0) > 1:
+            _add_choice_group(
+                "1. 各案是否确属同一被执行人？（核对身份证号/统一社会信用代码）",
+                "same_debtor_verified",
+                [(True, "已核实同一主体"), (False, "未核实")],
+            )
+        _add_choice_group(
+            "2. 执行标的物是否存在抵押、质押等担保物权？",
+            "security_interest_status",
+            [("no", "已核实无担保"), ("yes", "存在担保物权"), ("unknown", "不清楚")],
+        )
+        _add_choice_group(
+            "3. 各案查封/扣押/冻结措施日期是否已核实准确？",
+            "measure_dates_verified",
+            [(True, "已核实准确"), (False, "未核实")],
+        )
+        if is_corp:
+            _add_choice_group(
+                "4. 破产移送与受理情况（《民诉法解释》第514条）",
+                "bankruptcy_transfer_status",
+                [
+                    ("no_transfer_or_unaccepted", "不同意移送/不受理"),
+                    ("yes_or_pending", "涉及破产移送"),
+                    ("unknown", "不清楚"),
+                ],
+            )
+        elif prereqs["participation_status"] == "no":
+            _add_choice_group(
+                "4. 是否已人工核实确不适用参与分配（无合格参与分配申请）？",
+                "no_participation_verified",
+                [(True, "已核实确不适用"), (False, "未核实")],
+            )
+
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        save_btn = PrimaryButton(text="保存核实状态并重算", height=dp(44))
+        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(84))
+        btns.add_widget(save_btn)
+        btns.add_widget(close_btn)
+        box.add_widget(scroll)
+        box.add_widget(btns)
+        popup = Popup(title="核实分配适用前提（不自动下结论）", content=box, size_hint=(0.96, 0.9), title_size=dp(15))
+
+        def _save(*_args) -> None:
+            popup.dismiss()
+            res = self.set_rule_prerequisites(scope=scope, **state)
+            if res.get("auto_determined"):
+                self.toast(f"前提已核实：{res.get('rule_ref', '')}")
+            else:
+                self.toast("仍有未核实前置条件，暂保持草稿状态")
+
+        save_btn.bind(on_release=_save)
+        close_btn.bind(on_release=lambda *_: popup.dismiss())
+        popup.open()
+
     def _open_guided_mode_picker(
         self,
         *,
         cases: list,
         current_label: str,
-        participation_status: str,
+        scope: str,
         on_pick: Callable[[str], None],
         allow_override: bool = False,
     ) -> None:
-        """先识别案件类型、主体类型、参与分配条件与相关权利，再决定提供适用选项或提示人工核实。
+        """先识别案件类型、文书份数、主体类型、担保物权、破产移送与参与分配条件，再决定提供适用选项或提示人工核实。
 
         不允许在缺少适用条件判断时让用户随意自选法定清偿顺序。
         """
-        assess = self.controller.assess_distribution_options(
-            cases=cases,
-            participation_status=participation_status,
-        )
+        prereqs = self._current_rule_prereqs(scope)
+        assess = self.controller.assess_distribution_options(cases=cases, **prereqs)
         mode_to_label = {
             "proportional": "按债权比例分配",
             "sequential": "按执行措施先后顺序受偿",
         }
         allowed_labels = {mode_to_label[m] for m in assess["allowed_modes"] if m in mode_to_label}
 
-        # 适用条件不明确时：禁止随意选择法定清偿顺序，弹出明确的人工核实提示
+        # 适用条件不明确时：禁止随意选择法定清偿顺序，弹出明确的人工核实提示并提供前置核实入口
         if not allowed_labels:
+            box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+            scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
+            body = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+            body.bind(minimum_height=body.setter("height"))
+            scroll.add_widget(body)
             lines = [
                 f"识别结果：{assess['summary']}",
-                "",
-                f"为什么暂不提供自选清偿顺序：{assess['lock_reason']}",
-                "",
-                f"请先核实：{assess['verify_hint']}",
+                f"参考依据：{assess.get('rule_ref') or '须人工核实'}",
+                f"暂不提供自选顺序原因：{assess['lock_reason']}",
             ]
-            if assess.get("needs_participation_check"):
-                lines.append("")
-                lines.append("操作指引：请返回页面在「参与分配条件」中选择「符合参与分配」或「未进入参与分配」；若仍不确定，请人工核实后再确定方案。")
-            self._text_popup("适用分配条件待核实（不自动下结论）", "\n".join(lines))
+            body.add_widget(InfoRow(text="\n".join(lines)))
+            if assess.get("missing_prerequisites"):
+                body.add_widget(
+                    InfoRow(
+                        text="尚待核实条件：\n" + "\n".join(f"· {m}" for m in assess["missing_prerequisites"])
+                    )
+                )
+            elif assess.get("verify_hint"):
+                body.add_widget(InfoRow(text=f"核实指引：{assess['verify_hint']}"))
+            body.add_widget(
+                InfoRow(text="说明：条件不全时不自动确定法定分配方式，但仍可先生成带「草稿／待核实」标记的试算草稿供参考。")
+            )
+            btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+            popup = Popup(title="适用分配条件待核实（不自动下结论）", content=box, size_hint=(0.95, 0.86), title_size=dp(15))
+            if assess.get("needs_prereq_check") and not assess.get("is_same_judgment_multi_creditor"):
+                prereq_btn = PrimaryButton(text="去核实前置条件", height=dp(44))
+                prereq_btn.bind(on_release=lambda *_: (popup.dismiss(), self.open_rule_prereq_popup(scope=scope)))
+                btns.add_widget(prereq_btn)
+            close_btn = GhostButton(text="关闭", height=dp(44))
+            close_btn.bind(on_release=lambda *_: popup.dismiss())
+            btns.add_widget(close_btn)
+            box.add_widget(scroll)
+            box.add_widget(btns)
+            popup.open()
             return
 
         # 已识别出唯一适用模式时：仅展示符合已识别条件的选项，不提供与主体/程序条件冲突的随意切换
@@ -443,7 +636,6 @@ class PickerMixin:
         screen = self.sm.get_screen("quick_calc")
         active_ids = list(getattr(self, "_quick_active_case_ids", []) or [])
         cases = [c for c in self.controller.cases if c.id in set(active_ids)] if active_ids else []
-        part_status = getattr(self, "_quick_part_status", "unknown")
 
         def _picked(val: str) -> None:
             screen.ids.quick_mode.text = val
@@ -452,7 +644,7 @@ class PickerMixin:
         self._open_guided_mode_picker(
             cases=cases,
             current_label=screen.ids.quick_mode.text,
-            participation_status=part_status,
+            scope="quick",
             on_pick=_picked,
             allow_override=False,
         )
@@ -519,12 +711,10 @@ class PickerMixin:
             screen.ids.fund_mode.text = val
             self.on_mode_change(val)
 
-        # 第 3 步先按已纳入案件识别主体类型与相关权利
-        part_status = getattr(self, "_fund_part_status", "unknown")
         self._open_guided_mode_picker(
             cases=cases,
             current_label=screen.ids.fund_mode.text,
-            participation_status=part_status,
+            scope="full",
             on_pick=_picked,
             allow_override=False,
         )
@@ -764,15 +954,12 @@ class PickerMixin:
             alerts.append(f"【规则未确定·暂停自动确认】存在无法自动确定的规则（{titles}），须人工核实后再确定分配方案。")
             severe = True
 
-        # 2b) 分配适用前提尚未核实（如参与分配条件/执行措施日期未明确）
-        part_status = (
-            getattr(self, "_quick_part_status", "unknown")
-            if (self.controller.task is not None and self.controller.task.entry_mode == "quick")
-            else getattr(self, "_fund_part_status", "unknown")
-        )
-        assess = self.controller.assess_distribution_options(participation_status=part_status)
+        # 2b) 分配适用前提尚未核实（如多份文书/同一主体/担保物权/破产移送/参与分配条件未明确）
+        scope = "quick" if (self.controller.task is not None and self.controller.task.entry_mode == "quick") else "full"
+        prereqs = self._current_rule_prereqs(scope)
+        assess = self.controller.assess_distribution_options(**prereqs)
         if assess.get("status") == "undetermined" and assess.get("verify_hint"):
-            alerts.append(f"【适用条件未核实·不自动下法律结论】{assess['verify_hint']}")
+            alerts.append(f"【适用条件未核实·已拦截自动确定】{assess['verify_hint']}")
 
         # 3) 特殊优先权提醒
         prio_cases = [r.case_no for r in self.controller.result_rows() if r.priority and "普通" not in r.priority]

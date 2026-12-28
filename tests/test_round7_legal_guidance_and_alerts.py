@@ -68,11 +68,13 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         assert a_single["needs_participation_check"] is False
         assert a_single["recommended_mode"] == "proportional"
 
-        # 2) 企业法人多笔普通债权（缺少执行措施日期）→ 无法确定，禁止随意自选顺序
+        # 2) 企业法人多笔普通债权（未核实全部 5 项条件）→ 无法确定，禁止自动锁定或自选顺序
         c_corp1 = mc.new_case("（2026）执702号", "甲公司", debtor_type=DEBTOR_LEGAL_PERSON)
+        c_corp1.judgment_no = "（2025）民初702号"
         c_corp1.claims.append(Claim(id="cl-c1", creditor="供货商1", principal=Decimal("80000")))
         mc.save_case(c_corp1)
         c_corp2 = mc.new_case("（2026）执703号", "甲公司", debtor_type=DEBTOR_LEGAL_PERSON)
+        c_corp2.judgment_no = "（2025）民初703号"
         c_corp2.claims.append(Claim(id="cl-c2", creditor="供货商2", principal=Decimal("60000")))
         mc.save_case(c_corp2)
         a_corp_missing = mc.assess_distribution_options(cases=[c_corp1, c_corp2])
@@ -81,12 +83,24 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         assert a_corp_missing["recommended_mode"] is None
         assert "执行措施日期" in a_corp_missing["verify_hint"]
 
-        # 补齐执行措施日期后 → 依据 R-02 自动锁定按执行措施先后顺序，不提供按比例误选
+        # 补齐执行措施日期但未核实担保物权/破产移送/同一主体/日期准确 → 仍拦截自动确定
         c_corp1.measure_date = date(2025, 2, 1)
         c_corp2.measure_date = date(2025, 5, 1)
         mc.save_case(c_corp1)
         mc.save_case(c_corp2)
-        a_corp_ready = mc.assess_distribution_options(cases=[c_corp1, c_corp2])
+        a_corp_unverified = mc.assess_distribution_options(cases=[c_corp1, c_corp2])
+        assert a_corp_unverified["status"] == "undetermined"
+        assert a_corp_unverified["auto_determined"] is False
+
+        # 全部 5 项法定条件核实齐全后 → 依据 R-02 确定按执行措施先后顺序，不提供按比例误选
+        a_corp_ready = mc.assess_distribution_options(
+            cases=[c_corp1, c_corp2],
+            same_debtor_verified=True,
+            security_interest_status="no",
+            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            measure_dates_verified=True,
+            facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
+        )
         assert a_corp_ready["status"] == "guided_sequential"
         assert a_corp_ready["auto_determined"] is True
         assert a_corp_ready["recommended_mode"] == "sequential"
@@ -95,10 +109,12 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
 
         # 3) 自然人多笔普通债权：未核实参与分配条件（unknown）→ 不自动下法律结论
         c_nat1 = mc.new_case("（2026）执704号", "张某", debtor_type=DEBTOR_NATURAL)
+        c_nat1.judgment_no = "（2025）民初704号"
         c_nat1.measure_date = date(2025, 3, 1)
         c_nat1.claims.append(Claim(id="cl-n1", creditor="债权人1", principal=Decimal("100000")))
         mc.save_case(c_nat1)
         c_nat2 = mc.new_case("（2026）执705号", "张某", debtor_type=DEBTOR_NATURAL)
+        c_nat2.judgment_no = "（2025）民初705号"
         c_nat2.measure_date = date(2025, 4, 1)
         c_nat2.claims.append(Claim(id="cl-n2", creditor="债权人2", principal=Decimal("50000")))
         mc.save_case(c_nat2)
@@ -109,15 +125,30 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         assert a_nat_unk["allowed_modes"] == []
         assert a_nat_unk["recommended_mode"] is None
 
-        # 明确符合参与分配 → R-01 比例试算
-        a_nat_yes = mc.assess_distribution_options(cases=[c_nat1, c_nat2], participation_status="yes")
+        # 明确符合参与分配 + 核实同一主体与无担保物权 → R-01 比例试算
+        a_nat_yes = mc.assess_distribution_options(
+            cases=[c_nat1, c_nat2],
+            participation_status="yes",
+            same_debtor_verified=True,
+            security_interest_status="no",
+        )
         assert a_nat_yes["status"] == "guided_proportional"
         assert a_nat_yes["recommended_mode"] == "proportional"
         assert a_nat_yes["allowed_modes"] == ["proportional"]
         assert "R-01" in a_nat_yes["rule_ref"]
 
-        # 明确未进入参与分配（且措施日期齐全）→ 顺序试算
-        a_nat_no = mc.assess_distribution_options(cases=[c_nat1, c_nat2], participation_status="no")
+        # 仅选「未进入参与分配」不自动认定顺序受偿；全部前置条件核实后才按顺序试算
+        a_nat_no_raw = mc.assess_distribution_options(cases=[c_nat1, c_nat2], participation_status="no")
+        assert a_nat_no_raw["status"] == "undetermined"
+        assert a_nat_no_raw["auto_determined"] is False
+        a_nat_no = mc.assess_distribution_options(
+            cases=[c_nat1, c_nat2],
+            participation_status="no",
+            same_debtor_verified=True,
+            security_interest_status="no",
+            no_participation_verified=True,
+            measure_dates_verified=True,
+        )
         assert a_nat_no["status"] == "guided_sequential"
         assert a_nat_no["recommended_mode"] == "sequential"
         assert a_nat_no["allowed_modes"] == ["sequential"]
@@ -180,7 +211,7 @@ def test_complex_cases_return_four_part_structured_risk_issues(tmp_path):
 
 
 def test_round7_kivy_simplified_quick_calc_corporate_lock_and_four_part_alerts(tmp_path):
-    """验证普通单债权精简操作、企业法人自动按 R-02 锁定顺序并与完整计算一致、复杂案件展示四要素提醒。"""
+    """验证普通单债权精简操作、企业法人全部条件核实后按 R-02 锁定顺序并与完整计算一致、复杂案件展示四要素提醒。"""
     pytest.importorskip("kivy")
     from kivy.clock import Clock
     from kivy.core.window import Window
@@ -224,8 +255,9 @@ def test_round7_kivy_simplified_quick_calc_corporate_lock_and_four_part_alerts(t
         tick()
         assert "50,000.00" in s_quick.ids.quick_result_head.text
 
-        # 场景 B：企业法人多笔普通债权（已填查封日期）→ 自动锁定 R-02 顺序受偿，且快速与完整结果一致
+        # 场景 B：企业法人多份文书多笔普通债权 → 未核实 5 项条件前拦截自动锁定，核实齐全后按 R-02 锁定顺序并与完整一致
         cc1 = mc.new_case("（2026）执722号", "宏达公司", debtor_type=DEBTOR_LEGAL_PERSON)
+        cc1.judgment_no = "（2025）民初722号"
         cc1.measure_date = date(2025, 2, 10)
         cc1.claims.append(
             Claim(
@@ -238,6 +270,7 @@ def test_round7_kivy_simplified_quick_calc_corporate_lock_and_four_part_alerts(t
         )
         mc.save_case(cc1)
         cc2 = mc.new_case("（2026）执723号", "宏达公司", debtor_type=DEBTOR_LEGAL_PERSON)
+        cc2.judgment_no = "（2025）民初723号"
         cc2.measure_date = date(2025, 6, 10)
         cc2.claims.append(
             Claim(
@@ -254,9 +287,25 @@ def test_round7_kivy_simplified_quick_calc_corporate_lock_and_four_part_alerts(t
         app.refresh_quick_cases(preferred_debtor="宏达公司")
         tick()
         assert s_quick.part_open is False
+        # 未核实 5 项前提前必须拦截自动确定
+        assert app._quick_assessment["auto_determined"] is False
+        assert s_quick.ids.quick_mode.disabled is True
+        # 先运行生成草稿以创建任务，再核实 5 项 R-02 前提
+        s_quick.ids.quick_amount.text = "50000"
+        app.run_quick_calc()
+        tick()
+        assert "未自动确定分配方式" in s_quick.ids.quick_result_head.text
+        app.set_rule_prerequisites(
+            "quick",
+            same_debtor_verified=True,
+            security_interest_status="no",
+            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_accepted="no",
+            measure_dates_verified=True,
+        )
+        tick()
         assert s_quick.ids.quick_mode.text == "按执行措施先后顺序受偿"
         assert s_quick.ids.quick_mode.disabled is True
-        s_quick.ids.quick_amount.text = "50000"
         app.run_quick_calc()
         tick()
         quick_lines = [(r.case_no, r.creditor, r.total, r.remaining_after) for r in mc.distribution_rows()]

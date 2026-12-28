@@ -37,6 +37,7 @@ class QuickMixin:
         self._quick_active_case_ids: list[str] = []
         self._quick_special_state: str = "unknown"
         self._quick_part_status: str = "unknown"
+        self._reset_rule_prereqs("quick")
         self._quick_assessment: dict = {}
         self._quick_syncing = True
         try:
@@ -84,20 +85,18 @@ class QuickMixin:
             return ""
         return label
 
-    # ---------- 先识别案件类型、参与分配条件与相关权利 ----------
+    # ---------- 先识别案件类型、文书份数、参与分配条件、担保物权与破产移送 ----------
     def _sync_quick_mode_guidance(self, cases: list) -> dict:
         if self.sm is None or self.controller is None or not self.sm.has_screen("quick_calc"):
             return {}
         screen = self.sm.get_screen("quick_calc")
-        part_status = getattr(self, "_quick_part_status", "unknown")
-        assess = self.controller.assess_distribution_options(
-            cases=cases,
-            participation_status=part_status,
-        )
+        prereqs = self._current_rule_prereqs("quick")
+        part_status = prereqs["participation_status"]
+        assess = self.controller.assess_distribution_options(cases=cases, **prereqs)
         self._quick_assessment = assess
         screen.ids.quick_mode_guide.text = assess["summary"]
 
-        # 仅在自然人/其他组织多笔普通债权时展开「是否符合参与分配条件」三态选择
+        # 仅在自然人/其他组织多份文书多笔普通债权时展开「是否符合参与分配条件」三态选择
         needs_part = bool(assess.get("needs_participation_check"))
         screen.part_open = needs_part
         screen.ids.quick_part_yes.active = part_status == "yes"
@@ -106,7 +105,7 @@ class QuickMixin:
         if needs_part and assess.get("status") == "undetermined":
             screen.ids.quick_part_banner.level = "warn"
             screen.ids.quick_part_banner.text = (
-                "【程序条件待核实 · 不自动下法律结论】\n"
+                "【程序条件待核实 · 已拦截自动确定】\n"
                 f"{assess.get('verify_hint', '')}"
             )
         elif needs_part and assess.get("verify_hint"):
@@ -115,7 +114,7 @@ class QuickMixin:
         else:
             screen.ids.quick_part_banner.text = ""
 
-        # 根据已识别规则自动同步「更多设置」内的分配方式，且禁止在缺少条件判断时自行切换
+        # 根据已识别规则自动同步「更多设置」内的分配方式，条件不全时禁止自动确定或自行切换
         allowed_labels = tuple(_MODE_TO_LABEL[m] for m in assess["allowed_modes"] if m in _MODE_TO_LABEL)
         prev_sync = getattr(self, "_quick_syncing", False)
         self._quick_syncing = True
@@ -133,7 +132,7 @@ class QuickMixin:
         finally:
             self._quick_syncing = prev_sync
 
-        hint_parts = [assess.get("lock_reason") or "法定清偿顺序由主体类型、参与分配条件与相关权利决定。"]
+        hint_parts = [assess.get("lock_reason") or "法定清偿顺序由主体类型、文书份数、担保物权、破产移送与参与分配条件决定。"]
         if assess.get("rule_ref"):
             hint_parts.insert(0, f"参考规则：{assess['rule_ref']}")
         screen.ids.quick_mode_hint.text = " ".join(hint_parts)
@@ -148,9 +147,9 @@ class QuickMixin:
         cases = [c for c in self.controller.cases if c.id in active_ids]
         assess = self._sync_quick_mode_guidance(cases)
         if assess.get("status") == "undetermined":
-            self.toast("适用条件尚未明确，请先人工核实后再确定方案")
+            self.toast("适用条件尚未核实齐全，已拦截自动确定（可先生成草稿参考）")
         else:
-            self.toast(f"已按识别规则确定：{assess.get('rule_ref', '')}")
+            self.toast(f"已按核实条件同步：{assess.get('rule_ref', '')}")
             self._schedule_quick_auto_calc(delay=0.05)
 
     # ---------- 渐进式特殊情况判断（「没有 / 有 / 不清楚」） ----------
@@ -259,6 +258,7 @@ class QuickMixin:
             return
         self._quick_custom_case_ids = list(case_ids)
         self._quick_part_status = "unknown"
+        self._reset_rule_prereqs("quick")
         cutoff = self._quick_cutoff_date()
         self._render_quick_case_preview("", cutoff, case_ids=self._quick_custom_case_ids)
         self.toast(f"已选定 {len(case_ids)} 个案件参与本次核算")
@@ -317,6 +317,7 @@ class QuickMixin:
             return
         self._quick_custom_case_ids = None
         self._quick_part_status = "unknown"
+        self._reset_rule_prereqs("quick")
         debtor = self._quick_selected_debtor()
         if not debtor:
             return
@@ -404,6 +405,7 @@ class QuickMixin:
         basis = "total" if "总额" in screen.ids.quick_basis.text else "principal"
         custom_ids = getattr(self, "_quick_custom_case_ids", None)
         self._fund_part_status = getattr(self, "_quick_part_status", "unknown")
+        self._fund_rule_prereqs = dict(getattr(self, "_quick_rule_prereqs", self._default_rule_prereqs()))
 
         if self.controller.task is None and (debtor or custom_ids):
             loaded = self.controller.quick_read_cases(debtor=debtor, case_ids=custom_ids, cutoff=cutoff)
@@ -473,7 +475,7 @@ class QuickMixin:
                 self.toast(str(exc))
             return
 
-        # 优先采用规则引擎识别出的适用模式（企业法人不让误算成比例，单债权自动确定）
+        # 仅在全部前置条件已核实时才按识别规则自动确定分配方式；条件不全时拦截自动确定，仅生成明确标记的草稿
         active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
         cases = [c for c in self.controller.cases if c.id in active_ids]
         assess = self._sync_quick_mode_guidance(cases) if cases else {}
@@ -511,16 +513,25 @@ class QuickMixin:
 
         screen.ids.quick_alert.text = ""
         self._update_quick_net_preview()
-        self._render_quick_results(outcome)
+        self._render_quick_results(outcome, assess=assess)
         if not silent:
-            self.toast("快速计算完成（草稿），请核对并复核后正式导出")
+            if assess.get("status") == "undetermined":
+                self.toast("适用条件尚未核实齐全：已拦截自动确定，当前仅生成参考草稿")
+            else:
+                self.toast("快速计算完成（草稿），请核对并复核后正式导出")
 
-    def _render_quick_results(self, outcome: dict) -> None:
+    def _render_quick_results(self, outcome: dict, *, assess: dict | None = None) -> None:
         screen = self.sm.get_screen("quick_calc")
         dist = outcome["distribution"]
         wf = outcome["workflow"]
+        assess_info = assess if assess is not None else getattr(self, "_quick_assessment", {})
         closed_tag = "资金闭合通过" if outcome["closure_ok"] else "资金闭合异常"
-        draft_tag = "【草稿／待核实】" if outcome["draft"] else "【已复核】"
+        if assess_info.get("status") == "undetermined":
+            draft_tag = "【草稿／适用条件待核实·未自动确定分配方式】"
+        elif outcome["draft"]:
+            draft_tag = "【草稿／待核实】"
+        else:
+            draft_tag = "【已复核】"
         screen.ids.quick_result_head.text = (
             f"{draft_tag}本次可分配 {format_money(dist.distributable)} 元\n"
             f"已分配 {format_money(dist.allocated_total)} 元 · 未分配 {format_money(dist.unallocated)} 元"
