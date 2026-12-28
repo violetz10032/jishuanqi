@@ -98,6 +98,13 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     ws = wb.create_sheet("基本信息")
     ws["A1"] = "执行款核算与分配明细"
     ws["A1"].font = TITLE_FONT
+    dist_top = snapshot.get("distribution") or {}
+    rec_top = dist_top.get("reconciliation") or {}
+    gross_amount_top = (
+        rec_top.get("gross_funds", "0")
+        if dist_top.get("asset_mode") and rec_top
+        else (dist_top.get("request") or {}).get("amount", "0")
+    )
     info = [
         ("快照编号", snapshot.get("snapshot_id", "")),
         ("生成时间", snapshot.get("created_at", "")),
@@ -105,7 +112,7 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         ("引擎版本", snapshot.get("engine_version", "")),
         ("规则版本", snapshot.get("rules_version", "")),
         ("程序版本", snapshot.get("app_version", "")),
-        ("到位款项", _num((snapshot.get("distribution") or {}).get("request", {}).get("amount", "0"))),
+        ("到位款项", _num(gross_amount_top)),
         ("执行费（先扣除）", _num((snapshot.get("fee_summary") or {}).get("execution_fee", "0"))),
         ("诉讼费（先扣除）", _num((snapshot.get("fee_summary") or {}).get("court_costs", "0"))),
         ("可分配金额", _num(snapshot.get("distributable", "0"))),
@@ -188,7 +195,8 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
             "尚未清偿本金（元）", "诉讼费（元）", "执行费（元）", "分配金额（元）",
         ]
         rows = []
-        for row in detail_rows(snapshot):
+        d_rows = detail_rows(snapshot)
+        for row in d_rows:
             rows.append([
                 row["no"], row["case_no"], row["creditor"], row["debtor"],
                 _num(row["principal"]),
@@ -196,7 +204,16 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
                 _num(row["execution_fee"]) if row["execution_fee"] else None,
                 _num(row["amount"]),
             ])
-        rows.append(["合计", "", "", "", None, None, None, _num(dist["allocated_total"])])
+        total_p = sum((row["principal"] for row in d_rows), D("0"))
+        total_c = sum((row["court_costs"] for row in d_rows), D("0"))
+        total_f = sum((row["execution_fee"] for row in d_rows), D("0"))
+        rows.append([
+            "合计", "", "", "",
+            _num(total_p),
+            _num(total_c) if total_c else None,
+            _num(total_f) if total_f else None,
+            _num(dist["allocated_total"]),
+        ])
         ws = _sheet(wb, "分配结果", headers, [8, 22, 18, 22, 18, 14, 14, 16], rows)
         last = ws.max_row
         for c in range(1, 9):
@@ -206,10 +223,12 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         start = last + 3
         ws.cell(row=start, column=1, value="分配口径").font = Font(name="微软雅黑", size=10, bold=True)
         req = dist.get("request", {})
+        rec_dist = dist.get("reconciliation") or {}
+        gross_dist = rec_dist.get("gross_funds", "0") if dist.get("asset_mode") and rec_dist else req.get("amount", "0")
         detail = [
             ("分配方式", req.get("mode_label", "")),
             ("分配基数", req.get("basis_label", "")),
-            ("到位款项", _num(req.get("amount", "0"))),
+            ("到位款项", _num(gross_dist)),
             ("执行费（先扣除）", _num(req.get("execution_fee", "0"))),
             ("诉讼费（先扣除）", _num(req.get("court_costs", "0"))),
             ("费用合计", _num(req.get("fee_total", "0"))),
@@ -268,18 +287,26 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     summary_rows: list[tuple[str, Any, str]] = []
     if dist:
         if dist.get("asset_mode"):
+            funds_snap = snapshot.get("funds") or []
+            common_gross_val = (
+                rec.get("common_gross")
+                if "common_gross" in rec
+                else str(sum((D(f.get("amount", "0")) for f in funds_snap if f.get("source_type") == "common"), D("0")))
+            )
             summary_rows = [
-                ("到位资金合计", _num(rec.get("gross_funds", "0")), "标的物处置到账 + 其他明确款项 + 来源不明款项"),
+                ("到位资金合计", _num(rec.get("gross_funds", "0")), "普通到账款 + 标的物处置到账 + 来源不明款项"),
+                ("普通到账款合计", _num(common_gross_val), "权属明确的普通到账/扣划款项"),
                 ("标的物处置到账合计", _num(rec.get("asset_gross", "0")), ""),
+                ("来源不明款项", _num(rec.get("unknown_source_amount", "0")), "未参与分配，待核实"),
                 ("标的物处置费用", _num(rec.get("asset_expenses", "0")), "在标的物层面优先扣除"),
                 ("执行费、诉讼费（实际扣除）", _num(rec.get("fee_deducted", "0")), "从可分配资金池优先扣除"),
                 ("优先受偿合计", _num(rec.get("priority_paid", "0")), "各标的物分别按顺位计算"),
+                ("普通债权分配合计", _num(rec.get("ordinary_allocated", dist.get("ordinary_allocated", "0"))), ""),
                 ("可分配合计", _num(rec.get("distributable", "0")), "含优先受偿部分"),
                 ("已分配合计", _num(rec.get("allocated_total", "0")), ""),
                 ("未分配余额", _num(rec.get("unallocated", "0")), "可分配 − 已分配"),
-                ("暂不分配余额（标的物剩余）", _num(rec.get("held_remainder", "0")), "归属未确认或经确认不并入"),
-                ("来源不明款项", _num(rec.get("unknown_source_amount", "0")), "未参与分配，待核实"),
-                ("归属未定滞留款", _num(rec.get("unattributed_total", "0")), "责任关系未确认或归属主体不明"),
+                ("暂不分配余额（标的物剩余）", _num(rec.get("held_remainder", "0")), "归属未确认、经确认不并入或第三人担保余额"),
+                ("归属未定滞留款", _num(rec.get("unattributed_total", "0")), "责任关系未确认、权属/份额未核实或归属主体不明"),
                 ("资金闭合差异", _num(rec.get("delta", "0")), "应为 0.00"),
             ]
         else:
@@ -309,6 +336,30 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     ws_sum.column_dimensions["B"].width = 18
     ws_sum.column_dimensions["C"].width = 48
 
+    # ---- 资金来源明细 ----
+    fund_rows = []
+    for idx, f in enumerate(snapshot.get("funds") or [], start=1):
+        fund_rows.append(
+            [
+                idx,
+                f.get("source_id", ""),
+                f.get("source_type_label", f.get("source_type", "")),
+                f.get("source_name", ""),
+                _num(f.get("amount", "0")),
+                f.get("debtor", ""),
+                f.get("asset_id", ""),
+                f.get("verify_status_label") or ("已核实" if f.get("verified") else "待核实"),
+                f.get("note", ""),
+            ]
+        )
+    _sheet(
+        wb,
+        "资金来源明细",
+        ["序号", "来源编号", "来源类型", "具体来源", "金额", "对应被执行人", "关联标的物", "核实状态", "说明"],
+        [6, 18, 22, 22, 16, 16, 20, 14, 30],
+        fund_rows,
+    )
+
     # ---- 执行标的物明细 ----
     asset_meta = {a.get("asset_id"): a for a in snapshot.get("assets") or []}
     asset_rows = []
@@ -318,6 +369,9 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
             "common_pool": "已确认并入普通分配",
             "held_unconfirmed": "归属未确认，暂不分配",
             "held_declined": "经确认不并入普通分配",
+            "held_co_owned_unconfirmed": "共同财产份额未核实，暂不分配",
+            "held_third_party": "第三人担保剩余款项归物保人所有",
+            "held_unattributed": "归属或权属未核实，暂不分配",
             "none": "无剩余款项",
         }.get(a.get("remainder_destination", "none"), "")
         asset_rows.append(
@@ -374,6 +428,7 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         lines = dist.get("lines") or []
         sum_lines = sum((_num(l.get("total", "0")) for l in lines), 0.0)
         sum_before = sum((_num(l.get("remaining_before", "0")) for l in lines), 0.0)
+        sum_offset = sum((_num(l.get("fee_offset", "0")) for l in lines), 0.0)
         sum_after = sum((_num(l.get("remaining_after", "0")) for l in lines), 0.0)
         allocated_total = _num(dist.get("allocated_total", "0"))
         distributable = _num(dist.get("distributable", "0"))
@@ -381,12 +436,28 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         def _res(ok: bool) -> str:
             return "一致" if ok else "不一致"
         checks = [
-            ["分配合计", allocated_total, sum_lines, round(sum_lines - allocated_total, 2), _res(abs(sum_lines - allocated_total) < 0.005)],
+            ["分配合计", allocated_total, round(sum_lines, 2), round(sum_lines - allocated_total, 2), _res(abs(sum_lines - allocated_total) < 0.005)],
             ["可分配闭合", distributable, round(allocated_total + unallocated, 2), round(allocated_total + unallocated - distributable, 2), _res(abs(allocated_total + unallocated - distributable) < 0.005)],
-            ["债权余额闭合", sum_before, round(allocated_total + sum_after, 2), round(allocated_total + sum_after - sum_before, 2), _res(abs(allocated_total + sum_after - sum_before) < 0.005)],
+            ["债权余额闭合", round(sum_before, 2), round(allocated_total + sum_offset + sum_after, 2), round(allocated_total + sum_offset + sum_after - sum_before, 2), _res(abs(allocated_total + sum_offset + sum_after - sum_before) < 0.005)],
         ]
         if dist.get("asset_mode"):
+            gross_val = _num(rec.get("gross_funds", "0"))
+            funds_snap = snapshot.get("funds") or []
+            common_val = _num(rec.get("common_gross")) if "common_gross" in rec else sum((_num(f.get("amount", "0")) for f in funds_snap if f.get("source_type") == "common"), 0.0)
+            src_sum = round(common_val + _num(rec.get("asset_gross", "0")) + _num(rec.get("unknown_source_amount", "0")), 2)
+            uses_sum = round(
+                _num(rec.get("asset_expenses", "0"))
+                + _num(rec.get("fee_deducted", "0"))
+                + allocated_total
+                + unallocated
+                + _num(rec.get("held_remainder", "0"))
+                + _num(rec.get("unknown_source_amount", "0"))
+                + _num(rec.get("unattributed_total", "0")),
+                2,
+            )
             delta = _num(rec.get("delta", "0"))
+            checks.append(["资金来源闭合", gross_val, src_sum, round(src_sum - gross_val, 2), _res(abs(src_sum - gross_val) < 0.005)])
+            checks.append(["资金去向闭合", gross_val, uses_sum, round(uses_sum - gross_val, 2), _res(abs(uses_sum - gross_val) < 0.005)])
             checks.append(["资金闭合差异", 0.0, delta, delta, _res(abs(delta) < 0.005)])
         check_ws = _sheet(
             wb,

@@ -113,10 +113,18 @@ def run_workflow(
         if name and name not in debtors:
             debtors.append(name)
     for a in asset_list:
+        if (
+            getattr(a, "ownership_type", "") == "third_party"
+            and getattr(a, "verified", False)
+            and getattr(a, "share_confirmed", False)
+        ):
+            continue
         name = (getattr(a, "debtor", "") or "").strip()
         if name and name not in debtors:
             debtors.append(name)
     for f in fund_list:
+        if getattr(f, "source_type", "") == "unknown":
+            continue
         name = (getattr(f, "debtor", "") or "").strip()
         if name and name not in debtors:
             debtors.append(name)

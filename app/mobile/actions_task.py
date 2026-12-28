@@ -110,7 +110,17 @@ class TaskMixin:
             return
         if self.controller.task is None:
             return
-        allowed = {"name", "debtor", "amount", "execution_fee", "other_fees", "cutoff", "note", "fee_case_no"}
+        allowed = {
+            "name",
+            "debtor",
+            "amount",
+            "unknown_fund_amount",
+            "execution_fee",
+            "other_fees",
+            "cutoff",
+            "note",
+            "fee_case_no",
+        }
         if field not in allowed:
             return
         try:
@@ -157,15 +167,15 @@ class TaskMixin:
             if not debtor:
                 raise ValueError("请填写被执行人")
             amount = parse_money(amount_text or "0", "到位执行款")
-            if amount <= 0:
-                raise ValueError("到位执行款必须大于 0")
+            if amount < 0:
+                raise ValueError("到位执行款不能为负数")
             cutoff = parse_date(cutoff_text, "核算截止日") or date.today()
         except ValueError as exc:
             self.toast(str(exc))
             screen.ids.status.text = str(exc)
             return
         task = self.controller.new_task(
-            name=name, debtor=debtor, cutoff=cutoff, amount=amount_text, note=screen.ids.note.text
+            name=name, debtor=debtor, cutoff=cutoff, amount=str(amount), note=screen.ids.note.text
         )
         self.controller.save_task(step=2, amount=str(amount), cutoff=cutoff.isoformat())
         self.controller.repo.clear_draft("__new_task__")
@@ -389,6 +399,27 @@ class TaskMixin:
         popup.open()
 
     # ---------- 第 3 步：执行款 ----------
+    def _sync_priority_toggle(self) -> None:
+        """同步「优先债权先行受偿」开关：资产/标的物模式下依法不可关闭，禁用并说明原因。"""
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            return
+        if not self.sm.has_screen("task_fund"):
+            return
+        screen = self.sm.get_screen("task_fund")
+        in_asset_mode = self.controller.is_asset_mode()
+        if in_asset_mode:
+            screen.ids.priority_first.active = True
+            screen.ids.priority_first.disabled = True
+            screen.ids.priority_first_hint.text = (
+                "当前为标的物/多主体分配模式：依法须就对应标的物优先清偿有效优先权，该选项已锁定开启，不可关闭。"
+            )
+        else:
+            screen.ids.priority_first.disabled = False
+            screen.ids.priority_first.active = self.controller.task.priority_first
+            screen.ids.priority_first_hint.text = (
+                "单池分配模式下可按法律依据控制是否优先清偿；若存在优先债权却关闭，复核将报错阻断。"
+            )
+
     def sync_fund_form(self) -> None:
         if self.sm is None or self.controller is None or self.controller.task is None:
             return
@@ -400,9 +431,9 @@ class TaskMixin:
         screen.ids.fund_other.text = task.other_fees
         screen.ids.fund_mode.text = "按执行措施先后顺序受偿" if task.mode == "sequential" else "按债权比例分配"
         screen.ids.fund_basis.text = "按剩余债权总额" if task.basis == "total" else "按尚未清偿本金"
-        screen.ids.priority_first.active = task.priority_first
         screen.ids.fee_offsets.active = task.fee_offsets
         screen.ids.fee_case_no.text = task.fee_case_no
+        self._sync_priority_toggle()
 
     def on_mode_change(self, label: str) -> None:
         if self.controller is None or self.controller.task is None:
@@ -414,15 +445,23 @@ class TaskMixin:
 
     def _fund_values(self) -> dict:
         screen = self.sm.get_screen("task_fund")
-        amount = parse_money(screen.ids.fund_amount.text, "到位执行款")
-        if amount <= 0:
-            raise ValueError("到位执行款必须大于 0（如本次仅分配标的物处置款，请至少填写 0.01 或先在标的物中录入到账金额）")
+        amount = parse_money(screen.ids.fund_amount.text or "0", "普通到账执行款")
+        if amount < 0:
+            raise ValueError("普通到账执行款不能为负数")
         unknown_raw = screen.ids.fund_unknown.text.strip()
         unknown = parse_money(unknown_raw, "来源不明款项") if unknown_raw else Decimal("0")
-        fee = parse_money(screen.ids.fund_fee.text, "执行费用")
-        other = parse_money(screen.ids.fund_other.text, "其他扣除费用")
-        if fee + other > amount:
-            raise ValueError("执行费用与其他扣除合计不能超过到位款项")
+        fee = parse_money(screen.ids.fund_fee.text or "0", "执行费用")
+        other = parse_money(screen.ids.fund_other.text or "0", "其他扣除费用")
+        confirmed_available = self.controller.confirmed_available_funds(amount)
+        if confirmed_available <= 0:
+            raise ValueError(
+                "本次实际可分配资金总额必须大于 0（普通到账款、明确来源资金或标的物净处置款合计需大于 0；来源不明款项不计入可分配资金）"
+            )
+        if fee + other > confirmed_available:
+            raise ValueError(
+                f"执行费用与其他扣除合计（{fee + other} 元）不能超过本次已确认资金来源净额（{confirmed_available} 元）"
+            )
+        priority_first = True if self.controller.is_asset_mode() else screen.ids.priority_first.active
         return {
             "amount": amount,
             "unknown_fund_amount": unknown,
@@ -430,7 +469,7 @@ class TaskMixin:
             "court_costs": other,
             "mode": "sequential" if "顺序" in screen.ids.fund_mode.text else "proportional",
             "basis": "total" if "总额" in screen.ids.fund_basis.text else "principal",
-            "priority_first": screen.ids.priority_first.active,
+            "priority_first": priority_first,
             "fee_offsets": screen.ids.fee_offsets.active,
             "fee_case_no": screen.ids.fee_case_no.text.strip(),
         }

@@ -57,10 +57,10 @@ KV_TASK = """
                         id: amount
                         input_type: "number"
                         input_filter: "float"
-                        hint_text: "如 60000"
+                        hint_text: "如 60000；仅有标的物处置款可填 0"
                         on_text: app.on_task_field("amount", self.text)
                     FieldHint:
-                        text: "填法院实际到账或本次拟分配的金额；后面第 3 步可以再改。"
+                        text: "填普通到账或扣划款；如仅有房产、车辆等标的物处置款可填 0，在第 3 步录入标的物处置款。"
                     FieldLabel:
                         text: "核算截止日期"
                     BoxLayout:
@@ -193,15 +193,15 @@ KV_TASK = """
                 height: self.minimum_height
                 Card:
                     FieldLabel:
-                        text: "本次到位执行款（元）"
+                        text: "本次普通到账执行款（元）"
                     FormInput:
                         id: fund_amount
                         input_type: "number"
                         input_filter: "float"
-                        hint_text: "如 60000"
+                        hint_text: "如 60000；仅有标的物处置款可填 0"
                         on_text: app.on_task_field("amount", self.text)
                     FieldHint:
-                        text: "填除标的物处置款以外、归属明确的到账或扣划款项；标的物处置款在下方「执行标的物」中逐项录入，二者合计为本次到位总额。"
+                        text: "填除标的物处置款以外的普通到账/扣划款（可填 0）；标的物处置款与多被执行人逐笔资金在下方录入，保证总可分配资金大于 0 即可。"
                     FieldLabel:
                         text: "来源或归属尚未明确的款项（元）"
                     FormInput:
@@ -229,7 +229,7 @@ KV_TASK = """
                         hint_text: "没有就保留 0"
                         on_text: app.on_task_field("other_fees", self.text)
                     FieldHint:
-                        text: "诉讼费等评估、拍卖费用可填在「其他扣除」；执行费先进先扣。"
+                        text: "诉讼费等评估、拍卖费用可填在「其他扣除」；费用按全部已确认资金来源核验，执行费先行扣除。"
                     FieldLabel:
                         text: "分配计算模式"
                     FormSpinner:
@@ -241,7 +241,7 @@ KV_TASK = """
                         text: "同一被执行人多个债权人、财产不足清偿全部债务时按比例；法律或判决要求按顺序的选顺序受偿。"
                 Card:
                     SectionHead:
-                        text: "执行标的物与剩余款项（多个标的物分别核算）"
+                        text: "执行标的物与资金来源（多标的物 / 多被执行人分别核算）"
                     Label:
                         id: asset_summary
                         text: "尚未录入执行标的物；如有房产、车辆、股权等处置款，请逐项添加。"
@@ -268,6 +268,10 @@ KV_TASK = """
                         GhostButton:
                             text: "责任关系（多被执行人）"
                             on_release: app.open_liability_form()
+                    GhostButton:
+                        text: "资金来源明细（多被执行人 / 逐笔核实）"
+                        height: dp(42)
+                        on_release: app.open_fund_source_form()
                     Label:
                         id: asset_msg
                         text: ""
@@ -279,7 +283,7 @@ KV_TASK = """
                         text_size: self.width, None
                         halign: "left"
                     FieldHint:
-                        text: "标的物的剩余款项须逐项确认是否并入普通分配；优先权在债权编辑页关联到具体标的物。"
+                        text: "标的物的剩余款项须逐项确认是否并入普通分配；多被执行人不同资金须逐笔登记归属与核实状态。"
                 Card:
                     GhostButton:
                         id: adv_toggle
@@ -319,6 +323,9 @@ KV_TASK = """
                                 color: app.c_text
                                 halign: "left"
                                 text_size: self.size
+                        FieldHint:
+                            id: priority_first_hint
+                            text: "标的物模式下依法须就对应标的物优先清偿有效优先权，不可关闭。"
                         BoxLayout:
                             size_hint_y: None
                             height: dp(40)

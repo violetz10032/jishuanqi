@@ -30,13 +30,21 @@ REMAINDER_DEST_LABELS = {
     "common_pool": "已确认并入普通分配资金池",
     "held_unconfirmed": "归属未确认，暂不分配（待复核）",
     "held_declined": "经确认不并入本次普通分配，暂不分配",
+    "held_co_owned_unconfirmed": "共同财产份额未核实，暂不分配（待复核）",
+    "held_third_party": "第三人担保剩余款项归物保人所有，不并入普通分配",
+    "held_unattributed": "归属或权属未核实，暂不分配（待复核）",
     "none": "无剩余款项",
 }
 
 
 def _is_enhanced(snapshot: dict[str, Any]) -> bool:
     """是否使用「多标的物/多被执行人」增强版方案结构（旧单池快照保持原版式）。"""
-    return bool(snapshot.get("asset_mode") or snapshot.get("assets") or snapshot.get("liabilities"))
+    return bool(
+        snapshot.get("asset_mode")
+        or snapshot.get("assets")
+        or snapshot.get("liabilities")
+        or snapshot.get("funds")
+    )
 
 
 def _snapshot_parts(snapshot: dict[str, Any], court: str, debtor: str) -> dict[str, Any]:
@@ -348,15 +356,19 @@ def _asset_table(snapshot: dict[str, Any]) -> dict[str, Any]:
     ]
     from ..core.models import ASSET_TYPE_LABELS
 
+    asset_meta = {a.get("asset_id"): a for a in snapshot.get("assets") or []}
     body: list[list[str]] = []
     for idx, a in enumerate((snapshot.get("distribution") or {}).get("asset_results") or [], start=1):
+        meta = asset_meta.get(a.get("asset_id"), {})
+        disposal_raw = meta.get("disposal_amount")
+        disposal_text = fmt(disposal_raw) if disposal_raw not in (None, "") else "—"
         body.append(
             [
                 str(idx),
                 str(a.get("asset_name", "")),
                 ASSET_TYPE_LABELS.get(a.get("asset_type", ""), str(a.get("asset_type", ""))),
                 str(a.get("debtor", "")),
-                fmt(a.get("gross_received", "0")),
+                disposal_text,
                 fmt(a.get("gross_received", "0")),
                 _money_or_blank(a.get("expense_total", "0")),
                 fmt(a.get("net_proceeds", "0")),
@@ -370,6 +382,35 @@ def _asset_table(snapshot: dict[str, Any]) -> dict[str, Any]:
         "headers": headers,
         "rows": body,
         "widths": [0.5, 1.8, 1.15, 1.2, 1.8, 1.8, 1.4, 1.8, 1.5, 1.5, 1.9],
+        "align": "center",
+    }
+
+
+def _fund_source_table(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    """资金来源明细表（逐笔列示普通到账、来源不明及登记的标的物来源）。"""
+    funds = snapshot.get("funds") or []
+    if not funds:
+        return None
+    headers = ["序号", "来源编号", "来源类型/说明", "对应被执行人", "关联标的物", "金额（元）", "核实状态"]
+    rows: list[list[str]] = []
+    for idx, f in enumerate(funds, start=1):
+        label = f.get("source_name") or f.get("source_type_label") or f.get("source_type", "")
+        rows.append(
+            [
+                str(idx),
+                str(f.get("source_id", "")),
+                str(label),
+                str(f.get("debtor", "") or "—"),
+                str(f.get("asset_id", "") or "—"),
+                fmt(f.get("amount", "0")),
+                str(f.get("verify_status_label") or ("已核实" if f.get("verified") else "待核实")),
+            ]
+        )
+    return {
+        "kind": "table",
+        "headers": headers,
+        "rows": rows,
+        "widths": [0.7, 2.0, 2.8, 1.7, 1.9, 2.0, 1.5],
         "align": "center",
     }
 
@@ -461,21 +502,38 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
     else:
         blocks.append({"kind": "para", "text": "（尚未录入债权）"})
 
+    rec = dist.get("reconciliation") or {}
     funds = snapshot.get("funds") or []
-    asset_gross = sum((D(a.get("gross_received", "0")) for a in (dist.get("asset_results") or [])), D("0"))
-    common_total = sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "common"), D("0"))
-    unknown_total = sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "unknown"), D("0"))
+    asset_gross = (
+        D(rec.get("asset_gross", "0"))
+        if rec
+        else sum((D(a.get("gross_received", "0")) for a in (dist.get("asset_results") or [])), D("0"))
+    )
+    common_total = (
+        D(rec.get("common_gross", "0"))
+        if "common_gross" in rec
+        else sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "common"), D("0"))
+    )
+    unknown_total = (
+        D(rec.get("unknown_source_amount", "0"))
+        if rec
+        else sum((D(f.get("amount", "0")) for f in funds if f.get("source_type") == "unknown"), D("0"))
+    )
+    gross_funds = D(rec.get("gross_funds", "0")) if rec else (asset_gross + common_total + unknown_total)
     blocks.append(
         {
             "kind": "para",
             "text": (
-                f"（二）本次执行到位款项合计{fmt(asset_gross + common_total + unknown_total)}元，其中："
-                f"执行标的物处置款{fmt(asset_gross)}元，其他权属明确的到账款项{fmt(common_total)}元"
+                f"（二）本次执行到位款项合计{fmt(gross_funds)}元，其中："
+                f"执行标的物处置款{fmt(asset_gross)}元，普通到账款项{fmt(common_total)}元"
                 + (f"，来源或归属尚未明确的款项{fmt(unknown_total)}元（暂不参与分配，待核实）" if unknown_total > 0 else "")
                 + "。"
             ),
         }
     )
+    fund_table = _fund_source_table(snapshot)
+    if fund_table is not None:
+        blocks.append(fund_table)
 
     # 二、执行标的物及处置情况
     blocks.append({"kind": "head", "text": "二、执行标的物及处置情况"})
@@ -505,7 +563,7 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
         blocks.append(
             {
                 "kind": "para",
-                "text": "本次执行到位款项不涉及处置执行标的物，全部为权属明确的到账款项。",
+                "text": "本次执行到位款项不涉及处置执行标的物，全部按资金来源明细分别核算。",
             }
         )
 
@@ -522,7 +580,11 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
         blocks.append(prio_table)
     else:
         blocks.append({"kind": "para", "text": "经审查，本次执行的标的物上未登记优先权，或不涉及优先受偿。"})
-    priority_total = sum((D(a.get("priority_paid_total", "0")) for a in asset_results), D("0"))
+    priority_total = (
+        D(rec.get("priority_paid", "0"))
+        if rec
+        else sum((D(a.get("priority_paid_total", "0")) for a in asset_results), D("0"))
+    )
     blocks.append({"kind": "para", "text": f"本次优先受偿合计{fmt(priority_total)}元。"})
 
     # 四、分配原则与可分配金额
@@ -549,12 +611,28 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
                 ),
             }
         )
+        asset_expenses = D(rec.get("asset_expenses", "0")) if rec else D("0")
+        fee_deducted = D(rec.get("fee_deducted", "0")) if rec else D(req.get("fee_total", "0"))
+        held_remainder = D(rec.get("held_remainder", "0")) if rec else D(dist.get("held_remainder", "0"))
+        unattributed = D(rec.get("unattributed_total", "0")) if rec else D(dist.get("unattributed_total", "0"))
+        extra_hold = ""
+        if held_remainder > 0 or unattributed > 0 or unknown_total > 0:
+            parts = []
+            if held_remainder > 0:
+                parts.append(f"暂不分配余额{fmt(held_remainder)}元")
+            if unknown_total > 0:
+                parts.append(f"来源不明款项{fmt(unknown_total)}元")
+            if unattributed > 0:
+                parts.append(f"归属未定滞留款{fmt(unattributed)}元")
+            extra_hold = "；另有" + "、".join(parts)
         blocks.append(
             {
                 "kind": "para",
                 "text": (
-                    f"本次可分配金额合计{fmt(dist.get('distributable', '0'))}元（含优先受偿{fmt(priority_total)}元），"
-                    f"已分配合计{fmt(dist.get('allocated_total', '0'))}元，未分配余额{fmt(dist.get('unallocated', '0'))}元。"
+                    f"本次扣除标的物处置费用{fmt(asset_expenses)}元、执行费及诉讼费{fmt(fee_deducted)}元；"
+                    f"可分配金额合计{fmt(dist.get('distributable', '0'))}元（含优先受偿{fmt(priority_total)}元），"
+                    f"已分配合计{fmt(dist.get('allocated_total', '0'))}元，未分配余额{fmt(dist.get('unallocated', '0'))}元"
+                    f"{extra_hold}。"
                 ),
             }
         )

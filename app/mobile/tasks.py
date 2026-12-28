@@ -91,6 +91,8 @@ class MobileTask:
     asset_ids: list[str] = field(default_factory=list)          # 本次任务关联的执行标的物
     liabilities: list[dict[str, Any]] = field(default_factory=list)  # 多被执行人责任关系（LiabilityRelation.to_dict）
     unknown_fund_amount: str = "0"                              # 来源/归属尚未明确的到位款
+    # ---- 第三阶段新增 ----
+    fund_sources: list[dict[str, Any]] = field(default_factory=list)  # 逐笔资金来源明细（FundSource.to_dict）
 
     # ---------- 展示 ----------
     @property
@@ -159,6 +161,7 @@ class MobileTask:
             "asset_ids": list(self.asset_ids),
             "liabilities": [dict(x) for x in (self.liabilities or [])],
             "unknown_fund_amount": str(self.unknown_fund_amount or "0"),
+            "fund_sources": [dict(x) for x in (self.fund_sources or [])],
         }
 
     @classmethod
@@ -192,4 +195,5 @@ class MobileTask:
             asset_ids=list(data.get("asset_ids") or []),
             liabilities=[dict(x) for x in (data.get("liabilities") or []) if isinstance(x, dict)],
             unknown_fund_amount=str(data.get("unknown_fund_amount", "0") or "0"),
+            fund_sources=[dict(x) for x in (data.get("fund_sources") or []) if isinstance(x, dict)],
         )

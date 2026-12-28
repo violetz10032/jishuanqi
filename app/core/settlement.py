@@ -169,6 +169,8 @@ class ClaimResult:
     priority_registration_date: date | None = None
     priority_scope: str = ""
     priority_subject: str = ""
+    priority_holder: str = ""
+    priority_third_party_security: bool = False
 
     @property
     def total_outstanding(self) -> Decimal:
@@ -215,6 +217,8 @@ class ClaimResult:
             "priority_registration_date": d2s(self.priority_registration_date),
             "priority_scope": self.priority_scope,
             "priority_subject": self.priority_subject,
+            "priority_holder": self.priority_holder,
+            "priority_third_party_security": self.priority_third_party_security,
         }
 
     @classmethod
@@ -251,6 +255,8 @@ class ClaimResult:
             ),
             priority_scope=data.get("priority_scope", ""),
             priority_subject=data.get("priority_subject", ""),
+            priority_holder=data.get("priority_holder", ""),
+            priority_third_party_security=bool(data.get("priority_third_party_security", False)),
         )
         r.intervals = [
             AccrualInterval(
@@ -503,6 +509,8 @@ def compute_claim(
         priority_registration_date=claim.priority.registration_date,
         priority_scope=claim.priority.scope,
         priority_subject=claim.priority.subject,
+        priority_holder=claim.priority.holder,
+        priority_third_party_security=bool(claim.priority.third_party_security),
     )
 
     # 内部一致性（仅作提示，不掩盖问题）

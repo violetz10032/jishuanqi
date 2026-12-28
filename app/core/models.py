@@ -245,10 +245,23 @@ FUND_SOURCE_LABELS = {
 }
 
 
+# ---- 执行款核实状态 ----
+FUND_VERIFY_VERIFIED = "verified"        # 已人工核实
+FUND_VERIFY_UNVERIFIED = "unverified"    # 待人工核实
+FUND_VERIFY_UNKNOWN = "unknown"          # 来源/归属不明
+
+FUND_VERIFY_LABELS = {
+    FUND_VERIFY_VERIFIED: "已核实",
+    FUND_VERIFY_UNVERIFIED: "待核实",
+    FUND_VERIFY_UNKNOWN: "来源/归属不明",
+}
+
+
 @dataclass
 class FundSource:
     """本次到位执行款的来源明细。
 
+    每笔资金至少记录：金额、来源、对应被执行人、对应执行标的物（如有）、核实状态。
     来源不明的款项不进入任何分配池，只计入"待核实"，并由复核阻断正式导出。
     """
 
@@ -258,6 +271,9 @@ class FundSource:
     asset_id: str = ""
     debtor: str = ""
     note: str = ""
+    source_name: str = ""
+    verified: bool = False
+    verification: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.source_type not in FUND_SOURCE_LABELS:
@@ -267,19 +283,39 @@ class FundSource:
             raise ValueError("执行款来源金额不能为负数")
         self.asset_id = (self.asset_id or "").strip()
         self.debtor = (self.debtor or "").strip()
+        self.source_name = (self.source_name or "").strip()
+        self.verification = dict(self.verification or {})
+        if self.source_type == FUND_SOURCE_UNKNOWN:
+            # 来源或归属不明的款项不得标记为已核实
+            self.verified = False
 
     @property
     def type_label(self) -> str:
         return FUND_SOURCE_LABELS.get(self.source_type, self.source_type)
+
+    @property
+    def verify_status(self) -> str:
+        if self.source_type == FUND_SOURCE_UNKNOWN:
+            return FUND_VERIFY_UNKNOWN
+        return FUND_VERIFY_VERIFIED if self.verified else FUND_VERIFY_UNVERIFIED
+
+    @property
+    def verify_status_label(self) -> str:
+        return FUND_VERIFY_LABELS.get(self.verify_status, self.verify_status)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "source_id": self.source_id,
             "source_type": self.source_type,
             "source_type_label": self.type_label,
+            "source_name": self.source_name,
             "amount": str(self.amount),
             "asset_id": self.asset_id,
             "debtor": self.debtor,
+            "verified": self.verified,
+            "verify_status": self.verify_status,
+            "verify_status_label": self.verify_status_label,
+            "verification": dict(self.verification),
             "note": self.note,
         }
 
@@ -292,6 +328,9 @@ class FundSource:
             asset_id=data.get("asset_id", ""),
             debtor=data.get("debtor", ""),
             note=data.get("note", ""),
+            source_name=data.get("source_name", ""),
+            verified=bool(data.get("verified", False)),
+            verification=dict(data.get("verification") or {}),
         )
 
 
@@ -314,6 +353,20 @@ class AssetExpense:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AssetExpense":
         return cls(name=data.get("name", ""), amount=_num(data.get("amount", "0")), note=data.get("note", ""))
+
+
+# ---- 标的物权属情形（共同财产 / 第三人担保不得自动推断）----
+ASSET_OWNER_DEBTOR = "debtor"             # 被执行人单独财产
+ASSET_OWNER_CO_OWNED = "co_owned"         # 共同财产 / 共有财产（须人工核实份额）
+ASSET_OWNER_THIRD_PARTY = "third_party"   # 第三人提供担保财产（须人工核实担保范围）
+ASSET_OWNER_UNKNOWN = "unknown"           # 权属不明（待核实）
+
+ASSET_OWNER_LABELS = {
+    ASSET_OWNER_DEBTOR: "被执行人单独财产",
+    ASSET_OWNER_CO_OWNED: "共同财产/共有财产（需核实份额）",
+    ASSET_OWNER_THIRD_PARTY: "第三人提供担保财产（需核实担保关系）",
+    ASSET_OWNER_UNKNOWN: "权属不明（待核实）",
+}
 
 
 @dataclass
@@ -343,6 +396,10 @@ class EnforcementAsset:
     verified: bool = False                        # 标的物及处置款信息是否经人工核对
     verification: dict[str, str] = field(default_factory=dict)
     note: str = ""
+    ownership_type: str = ASSET_OWNER_DEBTOR      # 权属情形：单独 / 共同财产 / 第三人担保 / 权属不明
+    owner_name: str = ""                          # 共有权人或第三人物保人名称
+    share_confirmed: bool = False                 # 共有份额或第三人担保关系是否经人工核实确认
+    ownership_note: str = ""                      # 权属及份额/担保核实说明
 
     def __post_init__(self) -> None:
         for name in ("appraisal_amount", "disposal_amount", "actual_received_amount"):
@@ -355,6 +412,11 @@ class EnforcementAsset:
             self.asset_type = ASSET_OTHER
         if self.status not in ASSET_STATUS_LABELS:
             self.status = ASSET_STATUS_UNKNOWN
+        if self.ownership_type not in ASSET_OWNER_LABELS:
+            self.ownership_type = ASSET_OWNER_UNKNOWN
+        self.debtor = (self.debtor or "").strip()
+        self.owner_name = (self.owner_name or "").strip()
+        self.ownership_note = (self.ownership_note or "").strip()
         self.execution_case_ids = list(self.execution_case_ids or [])
         self.expense_items = [
             item if isinstance(item, AssetExpense) else AssetExpense.from_dict(item)
@@ -368,6 +430,10 @@ class EnforcementAsset:
     @property
     def status_label(self) -> str:
         return ASSET_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def ownership_label(self) -> str:
+        return ASSET_OWNER_LABELS.get(self.ownership_type, self.ownership_type)
 
     @property
     def expense_total(self) -> Decimal:
@@ -401,6 +467,11 @@ class EnforcementAsset:
             "verified": self.verified,
             "verification": dict(self.verification),
             "note": self.note,
+            "ownership_type": self.ownership_type,
+            "ownership_label": self.ownership_label,
+            "owner_name": self.owner_name,
+            "share_confirmed": self.share_confirmed,
+            "ownership_note": self.ownership_note,
         }
 
     @classmethod
@@ -424,6 +495,10 @@ class EnforcementAsset:
             verified=bool(data.get("verified", False)),
             verification=dict(data.get("verification") or {}),
             note=data.get("note", ""),
+            ownership_type=data.get("ownership_type", ASSET_OWNER_DEBTOR),
+            owner_name=data.get("owner_name", ""),
+            share_confirmed=bool(data.get("share_confirmed", False)),
+            ownership_note=data.get("ownership_note", ""),
         )
 
 
@@ -516,6 +591,8 @@ class Priority:
     scope: str = ""            # 权利范围（担保合同/判决主文确定的范围）
     verified: bool = False     # 优先权类型、标的物、顺位、登记及限额是否经人工核对
     verification: dict[str, str] = field(default_factory=dict)
+    holder: str = ""           # 优先权主体（留空默认与债权人一致；若不一致须人工核实）
+    third_party_security: bool = False  # 是否涉及第三人提供担保（不得自动推断，须人工核实）
 
     def __post_init__(self) -> None:
         if self.secured_amount is not None:
@@ -524,6 +601,8 @@ class Priority:
                 raise ValueError("优先受偿限额不能为负数")
         self.asset_id = (self.asset_id or "").strip()
         self.scope = self.scope or ""
+        self.holder = (self.holder or "").strip()
+        self.third_party_security = bool(self.third_party_security)
         self.verification = dict(self.verification or {})
 
     @property
@@ -547,6 +626,8 @@ class Priority:
             "scope": self.scope,
             "verified": self.verified,
             "verification": dict(self.verification),
+            "holder": self.holder,
+            "third_party_security": self.third_party_security,
         }
 
     @classmethod
@@ -563,6 +644,8 @@ class Priority:
             scope=data.get("scope", ""),
             verified=bool(data.get("verified", False)),
             verification=dict(data.get("verification") or {}),
+            holder=data.get("holder", ""),
+            third_party_security=bool(data.get("third_party_security", False)),
         )
 
 

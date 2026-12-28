@@ -21,10 +21,15 @@ from kivy.uix.scrollview import ScrollView
 
 from ..core.models import (
     ASSET_OTHER,
+    ASSET_OWNER_DEBTOR,
+    ASSET_OWNER_LABELS,
     ASSET_STATUS_LABELS,
     ASSET_STATUS_RECEIVED,
     ASSET_STATUS_UNKNOWN,
     ASSET_TYPE_LABELS,
+    FUND_SOURCE_COMMON,
+    FUND_SOURCE_LABELS,
+    FUND_SOURCE_UNKNOWN,
     LIABILITY_GUARANTEE,
     LIABILITY_JOINT,
     LIABILITY_JOINT_SEVERAL,
@@ -38,6 +43,7 @@ from .ui_util import parse_date, parse_money
 
 POLICY_LABELS = ["未确认（暂不分配）", "并入普通分配资金池", "不并入（另行处理）"]
 POLICY_VALUES: list[bool | None] = [None, True, False]
+SHARE_CONFIRM_LABELS = ["未人工核实确认", "已人工核实确认"]
 
 
 class AssetsMixin:
@@ -152,19 +158,26 @@ class AssetsMixin:
             return
         screen = self.sm.get_screen("task_fund")
         assets = self.controller.task_assets()
+        fund_sources = self.controller.task_fund_sources()
         grid = screen.ids.asset_list
         grid.clear_widgets()
+        self._sync_priority_toggle()
+        extra_src = (
+            f"；资金来源明细 {len(fund_sources)} 笔（未核实 {sum(1 for f in fund_sources if not f.verified)} 笔）"
+            if fund_sources
+            else ""
+        )
         if not assets:
             screen.ids.asset_summary.text = (
-                "尚未录入执行标的物；本次到位款按第 3 步填写金额进入普通分配。"
-                "如有房产、车辆、股权等处置款，请逐项添加并分别核算。"
+                "尚未录入执行标的物；本次到位款按第 3 步填写金额或逐笔资金来源进入分配"
+                f"{extra_src}。如有房产、车辆、股权等处置款，请逐项添加并分别核算。"
             )
             screen.ids.asset_msg.text = ""
             return
         gross = sum((a.actual_received_amount or Decimal("0") for a in assets), Decimal("0"))
         unverified = sum(1 for a in assets if not a.verified)
         screen.ids.asset_summary.text = (
-            f"已录入 {len(assets)} 项标的物，到账合计 {gross} 元；未核对 {unverified} 项。"
+            f"已录入 {len(assets)} 项标的物，到账合计 {gross} 元；未核对 {unverified} 项{extra_src}。"
             "各标的物的优先权、剩余款项分别计算，未经确认不合并。"
         )
         for asset in assets:
@@ -180,7 +193,7 @@ class AssetsMixin:
             btn = RowButton(
                 text=(
                     f"{asset.asset_name}（{asset.type_label}）· {state}\n"
-                    f"归属 {asset.debtor or '未填'} · {asset.status_label} · {received}\n"
+                    f"归属 {asset.debtor or '未填'}（{asset.ownership_label}）· {asset.status_label} · {received}\n"
                     f"{policy} · 点此修改 / 核对 / 删除"
                 )
             )
@@ -198,6 +211,8 @@ class AssetsMixin:
         type_labels = [ASSET_TYPE_LABELS[k] for k in type_keys]
         status_keys = list(ASSET_STATUS_LABELS.keys())
         status_labels = [ASSET_STATUS_LABELS[k] for k in status_keys]
+        owner_keys = list(ASSET_OWNER_LABELS.keys())
+        owner_labels = [ASSET_OWNER_LABELS[k] for k in owner_keys]
 
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(4))
         scroll = ScrollView(do_scroll_x=False)
@@ -218,6 +233,24 @@ class AssetsMixin:
             height=dp(42),
         )
         debtor_in = FormInput(text=asset.debtor if asset else (self.controller.task.debtor or ""), hint_text="财产归属的被执行人", size_hint_y=None, height=dp(42))
+        owner_type_sp = FormSpinner(
+            text=ASSET_OWNER_LABELS.get(asset.ownership_type, ASSET_OWNER_LABELS[ASSET_OWNER_DEBTOR]) if asset else ASSET_OWNER_LABELS[ASSET_OWNER_DEBTOR],
+            values=owner_labels,
+            size_hint_y=None,
+            height=dp(42),
+        )
+        owner_name_in = FormInput(
+            text=asset.owner_name if asset else "",
+            hint_text="共有权人或第三人物保人名称（单独财产可留空）",
+            size_hint_y=None,
+            height=dp(42),
+        )
+        share_sp = FormSpinner(
+            text=SHARE_CONFIRM_LABELS[1] if (asset and asset.share_confirmed) else SHARE_CONFIRM_LABELS[0],
+            values=SHARE_CONFIRM_LABELS,
+            size_hint_y=None,
+            height=dp(42),
+        )
         status_sp = FormSpinner(
             text=ASSET_STATUS_LABELS.get(asset.status, ASSET_STATUS_LABELS["unknown"]) if asset else ASSET_STATUS_LABELS[ASSET_STATUS_RECEIVED],
             values=status_labels,
@@ -265,6 +298,9 @@ class AssetsMixin:
             ("标的物名称（必填）", name_in),
             ("标的物类型", type_sp),
             ("归属被执行人（必填）", debtor_in),
+            ("权属情形（共同财产/第三人担保须人工核实）", owner_type_sp),
+            ("共有权人 / 第三人物保人（特殊情形填写）", owner_name_in),
+            ("共有份额 / 第三人担保核实状态", share_sp),
             ("处置状态", status_sp),
             ("成交 / 变价金额（元）", disposal_in),
             ("实际到账金额（元）", received_in),
@@ -300,6 +336,8 @@ class AssetsMixin:
                 raise ValueError("请填写标的物名称")
             atype = type_keys[type_labels.index(type_sp.text)] if type_sp.text in type_labels else ASSET_OTHER
             status = status_keys[status_labels.index(status_sp.text)] if status_sp.text in status_labels else ASSET_STATUS_UNKNOWN
+            otype = owner_keys[owner_labels.index(owner_type_sp.text)] if owner_type_sp.text in owner_labels else ASSET_OWNER_DEBTOR
+            share_ok = share_sp.text == SHARE_CONFIRM_LABELS[1]
             disposal = parse_money(disposal_in.text, "成交金额") if disposal_in.text.strip() else None
             received = parse_money(received_in.text, "实际到账金额") if received_in.text.strip() else None
             expense = parse_money(expense_in.text, "处置费用") if expense_in.text.strip() else Decimal("0")
@@ -316,10 +354,16 @@ class AssetsMixin:
                     expense_items=[e.to_dict() for e in expenses],
                     remainder_to_common=policy,
                     note=note_in.text.strip(),
+                    ownership_type=otype,
+                    owner_name=owner_name_in.text.strip(),
+                    share_confirmed=share_ok,
                 )
             asset.asset_name = name
             asset.asset_type = atype
             asset.debtor = debtor_in.text.strip()
+            asset.ownership_type = otype
+            asset.owner_name = owner_name_in.text.strip()
+            asset.share_confirmed = share_ok
             asset.status = status
             asset.disposal_amount = disposal
             asset.actual_received_amount = received
@@ -499,7 +543,146 @@ class AssetsMixin:
             render_list()
             self.toast("责任关系已添加，请核对后点「确认已核对」")
 
+        def _close_lia(*_args) -> None:
+            popup.dismiss()
+            self.refresh_assets()
+
         add_btn.bind(on_release=add_relation)
-        close_btn.bind(on_release=lambda *_: popup.dismiss())
+        close_btn.bind(on_release=_close_lia)
+        render_list()
+        popup.open()
+
+    # ---------- 资金来源明细（多被执行人 / 逐笔核实） ----------
+    def open_fund_source_form(self) -> None:
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return
+        type_keys = list(FUND_SOURCE_LABELS.keys())
+        type_labels = [FUND_SOURCE_LABELS[k] for k in type_keys]
+        assets = self.controller.task_assets()
+        asset_map = {"无关联标的物": ""}
+        for a in assets:
+            asset_map[f"{a.asset_name}（{a.asset_id[-6:]}）"] = a.asset_id
+        asset_labels = list(asset_map.keys())
+
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(5))
+        hint = self._msg_label(
+            "多被执行人分别提供不同资金时，请逐笔登记金额、来源、对应被执行人、对应标的物（如有）并人工核实；"
+            "不同被执行人的资金不得自动混合分配。",
+            size=11,
+            color=self.c_muted,
+        )
+        box.add_widget(hint)
+        scroll = ScrollView(do_scroll_x=False)
+        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        form.bind(minimum_height=form.setter("height"))
+        scroll.add_widget(form)
+        box.add_widget(scroll)
+
+        form.add_widget(self._msg_label("已录入的资金来源明细", size=11.5, color=self.c_text))
+        existing_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        existing_box.bind(minimum_height=existing_box.setter("height"))
+        form.add_widget(existing_box)
+
+        type_sp = FormSpinner(text=FUND_SOURCE_LABELS[FUND_SOURCE_COMMON], values=type_labels, size_hint_y=None, height=dp(42))
+        amount_in = FormInput(hint_text="金额（元，须大于 0）", input_type="number", input_filter="float", size_hint_y=None, height=dp(42))
+        source_name_in = FormInput(hint_text="具体来源（如：银行扣划、主动履行、拍卖款）", size_hint_y=None, height=dp(42))
+        debtor_in = FormInput(text=self.controller.task.debtor or "", hint_text="对应被执行人（来源明确时必填）", size_hint_y=None, height=dp(42))
+        asset_sp = FormSpinner(text=asset_labels[0], values=asset_labels, size_hint_y=None, height=dp(42))
+        note_in = FormInput(hint_text="备注（选填）", size_hint_y=None, height=dp(42))
+        actor_in = FormInput(text=self.controller.repo.get_setting("operator", ""), hint_text="核对人（确认已核实时必填）", size_hint_y=None, height=dp(42))
+        for label, widget in (
+            ("资金来源类型", type_sp),
+            ("金额（元）", amount_in),
+            ("来源说明", source_name_in),
+            ("对应被执行人", debtor_in),
+            ("对应执行标的物（如有）", asset_sp),
+            ("备注", note_in),
+            ("核对人", actor_in),
+        ):
+            form.add_widget(self._msg_label(label, size=11, color=self.c_text))
+            form.add_widget(widget)
+        msg = self._msg_label("", color=self.c_danger, size=11)
+        box.add_widget(msg)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        add_btn = GhostButton(text="添加资金来源", height=dp(44))
+        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(60))
+        btns.add_widget(add_btn)
+        btns.add_widget(close_btn)
+        box.add_widget(btns)
+        popup = Popup(title="资金来源明细（多被执行人）", content=box, size_hint=(0.96, 0.94), title_size=dp(15))
+
+        def render_list() -> None:
+            existing_box.clear_widgets()
+            items = self.controller.task_fund_sources()
+            if not items:
+                existing_box.add_widget(self._msg_label("尚未录入逐笔资金来源；单被执行人可直接填普通到账款。", size=11, color=self.c_muted))
+                return
+            for item in items:
+                asset_tag = f" · 标的物 {item.asset_id}" if item.asset_id else ""
+                existing_box.add_widget(
+                    self._msg_label(
+                        f"{item.source_name or item.type_label}：{item.amount} 元 · 被执行人 {item.debtor or '未填'}{asset_tag}\n"
+                        f"核实状态：{item.verify_status_label}",
+                        size=11,
+                        color=self.c_text,
+                    )
+                )
+                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
+                verify_btn = GhostButton(text="确认已核实", height=dp(40))
+                del_btn = DangerButton(text="删除", height=dp(40), size_hint_x=None, width=dp(64))
+                row.add_widget(verify_btn)
+                row.add_widget(del_btn)
+                existing_box.add_widget(row)
+
+                def _verify(_b=None, sid=item.source_id) -> None:
+                    try:
+                        self.controller.verify_fund_source(sid, actor_in.text.strip(), note_in.text.strip())
+                    except Exception as exc:
+                        msg.text = str(exc)
+                        return
+                    msg.text = ""
+                    render_list()
+                    self.toast("资金来源已核实确认")
+
+                def _remove(_b=None, sid=item.source_id) -> None:
+                    self.controller.remove_fund_source(sid)
+                    render_list()
+                    self.toast("资金来源已删除")
+
+                verify_btn.bind(on_release=_verify)
+                del_btn.bind(on_release=_remove)
+
+        def add_source(*_args) -> None:
+            try:
+                stype = type_keys[type_labels.index(type_sp.text)] if type_sp.text in type_labels else FUND_SOURCE_UNKNOWN
+                amount = parse_money(amount_in.text, "资金金额")
+                if amount <= 0:
+                    raise ValueError("资金金额必须大于 0")
+                aid = asset_map.get(asset_sp.text, "")
+                self.controller.add_fund_source(
+                    amount,
+                    source_type=stype,
+                    debtor=debtor_in.text.strip(),
+                    asset_id=aid,
+                    source_name=source_name_in.text.strip(),
+                    note=note_in.text.strip(),
+                )
+            except Exception as exc:
+                msg.text = str(exc)
+                return
+            msg.text = ""
+            amount_in.text = ""
+            render_list()
+            self.toast("资金来源已添加，请核实后点「确认已核实」")
+
+        def _close_src(*_args) -> None:
+            popup.dismiss()
+            self.refresh_assets()
+
+        add_btn.bind(on_release=add_source)
+        close_btn.bind(on_release=_close_src)
         render_list()
         popup.open()
