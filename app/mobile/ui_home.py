@@ -517,7 +517,7 @@ KV_HOME = """
                             height: self.minimum_height
                             pos_hint: {"center_y": 0.5}
                             FieldLabel:
-                                text: "执行款核算与分配工具 · v1.2.0"
+                                text: "执行款核算与分配工具 · v1.2.1"
                             FieldHint:
                                 text: "完全离线 · 本机 AES-256-GCM 加密 · 与桌面端共用核心引擎"
                 Label:

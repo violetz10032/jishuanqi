@@ -10,7 +10,7 @@ source.include_patterns = app/rules/*.json
 source.exclude_dirs = tests,docs,tools,packaging,build,dist,.venv,.git,__pycache__
 source.exclude_patterns = *.pyc,*.spec,assets/icon-source.png,assets/android/*
 
-version = 1.2.0
+version = 1.2.1
 
 # 应用桌面启动图标（蓝金色司法天平＋计算器＋金币）：
 # - icon.filename：Android 7 (API 24-25) 旧式启动图标与回退图标；

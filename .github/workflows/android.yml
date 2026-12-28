@@ -87,11 +87,23 @@ jobs:
         run: |
           yes | buildozer -v android debug
 
+      - name: Prepare build metadata
+        id: meta
+        run: |
+          APP_VER=$(python3 -c 'import re, pathlib; m = re.search(r"^version\s*=\s*(\S+)", pathlib.Path("buildozer.spec").read_text(encoding="utf-8"), re.M); print(m.group(1) if m else "0.0.0")')
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u +%Y%m%d)"
+          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Build metadata: v${APP_VER} (${BUILD_DATE}, ${SHORT_SHA})"
+
       - name: Verify APK files and packaged launcher icons
         run: |
           ls -lh bin/ || true
           python - <<'PY'
           import io
+          import os
           import pathlib
           import zipfile
           from PIL import Image
@@ -124,11 +136,24 @@ jobs:
               r, g, b = bg_im.getpixel((256, 256))
               assert b > r + 80, f"Adaptive 背景色异常，非蓝金色基准: RGB=({r},{g},{b})"
               print("APK_LAUNCHER_ICONS_VERIFIED_OK")
+
+          ver = os.environ["APP_VER"]
+          bdate = os.environ["BUILD_DATE"]
+          sha = os.environ["SHORT_SHA"]
+          renamed = apk_path.with_name(f"execfund-v{ver}-{bdate}-{sha}-arm64-v8a-debug.apk")
+          if apk_path != renamed:
+              apk_path.rename(renamed)
+          print("Final APK:", renamed)
           PY
+          ls -lh bin/
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: execfund-android-apk
+          name: execfund-android-apk-v${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
           path: bin/*.apk
           if-no-files-found: error
