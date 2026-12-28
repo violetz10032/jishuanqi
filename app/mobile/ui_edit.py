@@ -357,6 +357,38 @@ KV_EDIT = """
                             on_text: app.on_claim_field("double_exclusions", self.text)
                         FieldHint:
                             text: "闭区间，依据法释〔2014〕8号第3条（非因被执行人申请的中止、暂缓执行期间等），仅排除加倍利息。"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(4)
+                            CheckBox:
+                                id: is_guarantee_claim
+                                active: False
+                                size_hint_x: None
+                                width: dp(34)
+                                color: app.a_main
+                            Label:
+                                text: "属担保债务（内部参考：主债务人破产受理后停息）"
+                                font_name: app.font_name
+                                font_size: dp(11.5)
+                                color: app.c_text
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.size
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: pd_bankruptcy_date
+                                hint_text: "主债务人破产受理日 YYYY-MM-DD"
+                                on_text: app.on_claim_field("pd_bankruptcy_date", self.text)
+                            GhostButton:
+                                text: "选日期"
+                                size_hint_x: None
+                                width: dp(72)
+                                height: dp(46)
+                                on_release: app.open_date_picker(pd_bankruptcy_date)
                         FieldLabel:
                             text: "优先权类型"
                         BoxLayout:

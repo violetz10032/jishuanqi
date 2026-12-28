@@ -700,6 +700,8 @@ class Claim:
     interest_base_fixed: bool = False
     double_exclusions: list[ExclusionPeriod] = field(default_factory=list)
     interest_stop_date: date | None = None  # 全部利息停止日（不含当日，自该日起停止计息）
+    is_guarantee_claim: bool = False        # 是否属担保债务（内部办案参考：主债务人破产受理后停息）
+    principal_debtor_bankruptcy_date: date | None = None  # 主债务人破产受理日（不含当日）
 
     def __post_init__(self) -> None:
         for name in ("principal", "court_costs", "fixed_interest"):
@@ -729,6 +731,10 @@ class Claim:
             "interest_base_fixed": self.interest_base_fixed,
             "double_exclusions": [e.to_dict() for e in self.double_exclusions],
             "interest_stop_date": self.interest_stop_date.isoformat() if self.interest_stop_date else None,
+            "is_guarantee_claim": bool(self.is_guarantee_claim),
+            "principal_debtor_bankruptcy_date": (
+                self.principal_debtor_bankruptcy_date.isoformat() if self.principal_debtor_bankruptcy_date else None
+            ),
         }
 
     @classmethod
@@ -749,6 +755,12 @@ class Claim:
             interest_base_fixed=bool(data.get("interest_base_fixed", False)),
             double_exclusions=[ExclusionPeriod.from_dict(e) for e in (data.get("double_exclusions") or [])],
             interest_stop_date=date.fromisoformat(data["interest_stop_date"]) if data.get("interest_stop_date") else None,
+            is_guarantee_claim=bool(data.get("is_guarantee_claim", False)),
+            principal_debtor_bankruptcy_date=(
+                date.fromisoformat(data["principal_debtor_bankruptcy_date"])
+                if data.get("principal_debtor_bankruptcy_date")
+                else None
+            ),
         )
 
 

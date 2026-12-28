@@ -421,6 +421,14 @@ def compute_claim(
 
     # ---- 全部利息停止日（口径 A1：不含当日，自该日起停息，仅计至前一日） ----
     effective_stop_date = claim.interest_stop_date
+    if getattr(claim, "is_guarantee_claim", False) and getattr(claim, "principal_debtor_bankruptcy_date", None) is not None:
+        pd_stop = claim.principal_debtor_bankruptcy_date
+        if effective_stop_date is None or pd_stop < effective_stop_date:
+            effective_stop_date = pd_stop
+        warnings.append(
+            f"担保债务按主债务人破产受理日 {pd_stop.isoformat()} 停止计息（不含当日）；"
+            "属内部办案参考（须核对破产受理裁定及正式下发原文，不得作为法律依据写入分配方案）。"
+        )
     accrual_cap = (
         min(cutoff, effective_stop_date - timedelta(days=1))
         if effective_stop_date is not None

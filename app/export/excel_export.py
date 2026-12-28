@@ -291,7 +291,10 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     headers = ["规则编号", "版本", "规则名称", "审查状态", "待确认项数", "法律依据"]
     rows = []
     for ev in snapshot.get("rule_evaluations", []):
-        basis = "；".join(f"{b['source']}{b['article']}" for b in ev.get("legal_basis", []))
+        if ev.get("authority") == "internal_reference":
+            basis = "（内部办案参考，不得作为法律依据写入分配方案）"
+        else:
+            basis = "；".join(f"{b['source']}{b['article']}" for b in ev.get("legal_basis", []))
         rows.append([
             ev["rule_id"], ev["rule_version"], ev["title"], ev["status"],
             len(ev.get("pending_confirmations", [])), basis,

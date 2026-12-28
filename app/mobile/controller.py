@@ -2839,16 +2839,23 @@ class MobileController:
         rows = []
         current_conf = self.repo.get_confirmations(scope=self._confirm_scope)
         for ev in self.workflow.evaluations:
+            is_ref = getattr(ev.rule, "authority", "statutory") == "internal_reference"
+            basis_text = (
+                "【内部办案参考·非法律依据】" + "；".join(f"{b.source}{b.article}" for b in getattr(ev.rule, "reference_basis", []))
+                if is_ref
+                else "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis)
+            )
             rows.append(
                 {
                     "id": ev.rule.id,
                     "title": ev.rule.title,
+                    "authority": getattr(ev.rule, "authority", "statutory"),
                     "status": ev.status_label,
                     "status_code": ev.status,
                     "pending": len(ev.pending_confirmations),
                     "confirmations": list(ev.rule.manual_confirm),
                     "confirmed": list(current_conf.get(ev.rule.id, [])),
-                    "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
+                    "basis": basis_text,
                     "summary": ev.rule.summary,
                     "notes": ev.rule.notes,
                 }
@@ -2885,12 +2892,19 @@ class MobileController:
         conf = self.repo.get_confirmations(scope=self._confirm_scope)
         out: list[dict[str, Any]] = []
         for ev in self.workflow.evaluations:
+            is_ref = getattr(ev.rule, "authority", "statutory") == "internal_reference"
+            basis_text = (
+                "【内部办案参考·非法律依据】" + "；".join(f"{b.source}{b.article}" for b in getattr(ev.rule, "reference_basis", []))
+                if is_ref
+                else "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis)
+            )
             if ev.status == "undetermined":
                 out.append(
                     {
                         "rule_id": ev.rule.id,
                         "title": ev.rule.title,
-                        "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
+                        "authority": getattr(ev.rule, "authority", "statutory"),
+                        "basis": basis_text,
                         "status": "undetermined",
                         "status_label": "事实不足，无法判断（阻断正式导出）",
                         "items": [],
@@ -2910,7 +2924,8 @@ class MobileController:
                 {
                     "rule_id": ev.rule.id,
                     "title": ev.rule.title,
-                    "basis": "；".join(f"{b.source}{b.article}" for b in ev.rule.legal_basis),
+                    "authority": getattr(ev.rule, "authority", "statutory"),
+                    "basis": basis_text,
                     "status": "applicable",
                     "status_label": f"适用，尚有 {pending} 项待确认",
                     "items": items,

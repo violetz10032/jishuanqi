@@ -230,6 +230,12 @@ class EditMixin:
         screen.ids.interest_stop_date.text = (
             claim.interest_stop_date.isoformat() if claim and claim.interest_stop_date else ""
         )
+        screen.ids.is_guarantee_claim.active = bool(claim and claim.is_guarantee_claim)
+        screen.ids.pd_bankruptcy_date.text = (
+            claim.principal_debtor_bankruptcy_date.isoformat()
+            if claim and claim.principal_debtor_bankruptcy_date
+            else ""
+        )
         screen.ids.double_exclusions.text = (
             "\n".join(
                 f"{e.start.isoformat()},{e.end.isoformat()},{e.reason}" if e.reason else f"{e.start.isoformat()},{e.end.isoformat()}"
@@ -306,6 +312,7 @@ class EditMixin:
             "interest_start": screen.ids.interest_start,
             "interest_end": screen.ids.interest_end,
             "interest_stop_date": screen.ids.interest_stop_date,
+            "pd_bankruptcy_date": screen.ids.pd_bankruptcy_date,
             "double_exclusions": screen.ids.double_exclusions,
             "payments": screen.ids.payments,
             "secured_amount": screen.ids.secured,
@@ -621,6 +628,10 @@ class EditMixin:
                 interest_base_fixed=existing.interest_base_fixed if existing else False,
                 double_exclusions=double_exclusions,
                 interest_stop_date=interest_stop_date,
+                is_guarantee_claim=screen.ids.is_guarantee_claim.active,
+                principal_debtor_bankruptcy_date=parse_date(
+                    screen.ids.pd_bankruptcy_date.text, "主债务人破产受理日"
+                ),
             )
             if ptype != "none" and not claim.priority.asset_id:
                 self.sm.get_screen("claim_edit").ids.claim_msg.text = (

@@ -248,6 +248,12 @@ class ClaimDialog(QDialog):
         row2.addWidget(QLabel("一般利息止算日")); row2.addWidget(self.ed_iend)
         form.addRow("计息期间：", self._wrap(row2))
         form.addRow("全部利息停止日：", self.ed_stop_date)
+        row_g = QHBoxLayout()
+        self.chk_guarantee = QCheckBox("属担保债务（内部参考：主债务人破产受理后停息）")
+        self.ed_pd_bk_date = QLineEdit()
+        self.ed_pd_bk_date.setPlaceholderText("主债务人破产受理日 YYYY-MM-DD（不含当日）")
+        row_g.addWidget(self.chk_guarantee); row_g.addWidget(self.ed_pd_bk_date)
+        form.addRow("担保破产停息：", self._wrap(row_g))
 
         self.cb_base_fixed = QCheckBox("以判决本金固定为计息基数（不随清偿减少）")
         form.addRow("", self.cb_base_fixed)
@@ -387,6 +393,10 @@ class ClaimDialog(QDialog):
         self.ed_istart.setText(claim.interest_start.isoformat() if claim.interest_start else "")
         self.ed_iend.setText(claim.interest_end.isoformat() if claim.interest_end else "")
         self.ed_stop_date.setText(claim.interest_stop_date.isoformat() if claim.interest_stop_date else "")
+        self.chk_guarantee.setChecked(bool(claim.is_guarantee_claim))
+        self.ed_pd_bk_date.setText(
+            claim.principal_debtor_bankruptcy_date.isoformat() if claim.principal_debtor_bankruptcy_date else ""
+        )
         self.cb_base_fixed.setChecked(claim.interest_base_fixed)
 
         for seg in claim.rate_segments:
@@ -509,6 +519,8 @@ class ClaimDialog(QDialog):
             interest_base_fixed=self.cb_base_fixed.isChecked(),
             double_exclusions=double_exclusions,
             interest_stop_date=parse_date(self.ed_stop_date.text(), "全部利息停止日"),
+            is_guarantee_claim=self.chk_guarantee.isChecked(),
+            principal_debtor_bankruptcy_date=parse_date(self.ed_pd_bk_date.text(), "主债务人破产受理日"),
         )
 
     @staticmethod

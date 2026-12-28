@@ -748,16 +748,24 @@ class MainWindow(QMainWindow):
             return
         ev = self.workflow.evaluations[row]
         rule = ev.rule
+        is_ref = getattr(rule, "authority", "statutory") == "internal_reference"
+        ref_tag = " <span style='color:#B45309'>【内部办案参考·非法律依据】</span>" if is_ref else ""
         html = [
-            f"<h3>{rule.id} {rule.title}</h3>",
+            f"<h3>{rule.id} {rule.title}{ref_tag}</h3>",
             f"<p><b>审查状态：</b>{ev.status_label}<br/><b>规则版本：</b>{rule.version}"
             f"　<b>生效日：</b>{rule.effective_date}</p>",
             f"<p><b>规则摘要：</b>{rule.summary}</p>",
-            "<p><b>法律依据：</b></p><ul>",
         ]
-        for b in rule.legal_basis:
-            html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
-        html.append("</ul>")
+        if is_ref:
+            html.append("<p><b>内部办案参考（不得作为法律依据写入分配方案）：</b></p><ul>")
+            for b in getattr(rule, "reference_basis", []):
+                html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
+            html.append("</ul>")
+        else:
+            html.append("<p><b>法律依据：</b></p><ul>")
+            for b in rule.legal_basis:
+                html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
+            html.append("</ul>")
         if rule.notes:
             html.append(f"<p><b>注意事项：</b>{rule.notes}</p>")
         html.append(
