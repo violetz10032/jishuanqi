@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from kivy.clock import Clock
 from kivy.metrics import dp
@@ -19,6 +19,7 @@ from kivy.uix.scrollview import ScrollView
 
 from ..core.models import (
     DEBTOR_TYPE_LABELS,
+    LENDING_TYPE_LABELS,
     PRIORITY_LABELS,
     Claim,
     ExclusionPeriod,
@@ -32,6 +33,14 @@ from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, Gh
 from .ui_util import parse_date, parse_money
 
 DEBTOR_LABELS = list(DEBTOR_TYPE_LABELS.values())
+
+
+def _fmt_pct(rate: Decimal | None) -> str:
+    """将小数年利率格式化为百分数字符串（纯 Decimal，不用 float）。"""
+    if rate is None:
+        return ""
+    text = format(rate * Decimal("100"), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 class EditMixin:
@@ -236,6 +245,15 @@ class EditMixin:
             if claim and claim.principal_debtor_bankruptcy_date
             else ""
         )
+        screen.ids.lending_type.text = (
+            LENDING_TYPE_LABELS.get(claim.lending_type, "不适用/普通案件") if claim else "不适用/普通案件"
+        )
+        screen.ids.interest_cap_rate.text = _fmt_pct(claim.interest_cap_annual_rate) if claim else ""
+        screen.ids.interest_cap_day_basis.text = (
+            str(claim.interest_cap_day_basis)
+            if claim and claim.interest_cap_day_basis in (360, 365)
+            else "沿用全局"
+        )
         screen.ids.double_exclusions.text = (
             "\n".join(
                 f"{e.start.isoformat()},{e.end.isoformat()},{e.reason}" if e.reason else f"{e.start.isoformat()},{e.end.isoformat()}"
@@ -313,6 +331,7 @@ class EditMixin:
             "interest_end": screen.ids.interest_end,
             "interest_stop_date": screen.ids.interest_stop_date,
             "pd_bankruptcy_date": screen.ids.pd_bankruptcy_date,
+            "interest_cap_rate": screen.ids.interest_cap_rate,
             "double_exclusions": screen.ids.double_exclusions,
             "payments": screen.ids.payments,
             "secured_amount": screen.ids.secured,
@@ -320,6 +339,12 @@ class EditMixin:
         for key, widget in mapping.items():
             if key in draft:
                 widget.text = str(draft[key] or "")
+        lt_label = draft.get("lending_type_label")
+        if lt_label in LENDING_TYPE_LABELS.values():
+            screen.ids.lending_type.text = lt_label
+        cb_label = draft.get("interest_cap_day_basis_label")
+        if cb_label in ("沿用全局", "365", "360"):
+            screen.ids.interest_cap_day_basis.text = cb_label
         label = draft.get("priority_label")
         if label in PRIORITY_LABELS.values():
             screen.ids.priority_type.text = label
@@ -600,6 +625,17 @@ class EditMixin:
             registered = True if reg_label == "已登记" else (False if reg_label == "未登记" else None)
             reg_text = screen.ids.priority_reg_date.text.strip()
             reg_date = parse_date(reg_text, "登记日期") if reg_text else None
+            lt_label = screen.ids.lending_type.text
+            lending_type = next((k for k, v in LENDING_TYPE_LABELS.items() if v == lt_label), "")
+            cap_rate_text = screen.ids.interest_cap_rate.text.strip()
+            cap_rate: Decimal | None = None
+            if cap_rate_text:
+                try:
+                    cap_rate = Decimal(cap_rate_text) / Decimal("100")
+                except InvalidOperation as exc:
+                    raise ValueError("利率上限年利率格式不正确") from exc
+            cap_basis_text = screen.ids.interest_cap_day_basis.text.strip()
+            cap_day_basis = 360 if cap_basis_text == "360" else (365 if cap_basis_text == "365" else None)
             claim = Claim(
                 id=existing.id if existing is not None else new_entity_id("CL"),
                 creditor=screen.ids.creditor.text.strip() or "未命名债权人",
@@ -632,6 +668,9 @@ class EditMixin:
                 principal_debtor_bankruptcy_date=parse_date(
                     screen.ids.pd_bankruptcy_date.text, "主债务人破产受理日"
                 ),
+                lending_type=lending_type,
+                interest_cap_annual_rate=cap_rate,
+                interest_cap_day_basis=cap_day_basis,
             )
             if ptype != "none" and not claim.priority.asset_id:
                 self.sm.get_screen("claim_edit").ids.claim_msg.text = (

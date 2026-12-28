@@ -515,6 +515,18 @@ def compute_claim(
         batch_raw_gen.clear()
         batch_raw_dbl.clear()
 
+    cap_enabled = (
+        claim.lending_type in ("private_lending", "financial_loan")
+        and claim.interest_cap_annual_rate is not None
+    )
+    if claim.lending_type in ("private_lending", "financial_loan") and claim.interest_cap_annual_rate is None:
+        warnings.append(
+            "已选择民间借贷/金融借款类型，但未录入利率上限年利率，未执行上限截断（内部办案参考）。"
+        )
+    cap_day_basis = claim.interest_cap_day_basis or params.day_basis
+    cap_truncated_raw = ZERO
+    cap_truncated_days = 0
+
     for a, b in zip(ordered, ordered[1:]):
         days = (b - a).days
         if days <= 0:
@@ -549,6 +561,17 @@ def compute_claim(
                 double_base += state["fixed_interest"]
             if double_base > ZERO:
                 raw_dbl = double_base * params.double_rate_daily * days
+                if cap_enabled and claim.interest_cap_annual_rate is not None:
+                    # 内部办案参考（第16条）：一般利息 + 加倍利息超过支持上限的部分不纳入加倍利息；不调减一般利息
+                    cap_base = claim.principal if claim.interest_base_fixed else state["principal"]
+                    interval_cap = cap_base * claim.interest_cap_annual_rate / Decimal(cap_day_basis) * days
+                    allowed_dbl = interval_cap - raw_gen
+                    if allowed_dbl < ZERO:
+                        allowed_dbl = ZERO
+                    if raw_dbl > allowed_dbl:
+                        cap_truncated_raw += raw_dbl - allowed_dbl
+                        cap_truncated_days += days
+                        raw_dbl = allowed_dbl
 
         intervals.append(
             AccrualInterval(
@@ -575,6 +598,12 @@ def compute_claim(
 
     _settle_batch()
 
+    if cap_truncated_raw > ZERO:
+        warnings.append(
+            f"已按借贷利率上限（年 {q2(claim.interest_cap_annual_rate * Decimal('100'))}% / {cap_day_basis} 日基准）"
+            f"截断 {cap_truncated_days} 天加倍部分债务利息约 {q2(cap_truncated_raw)} 元（未调减一般债务利息）；"
+            "属内部办案参考（须核对法〔执〕明传〔2026〕3号正式下发原文，不得作为法律依据写入分配方案）。"
+        )
     if missing_rate_days:
         warnings.append(
             f"有 {missing_rate_days} 天处于计息区间但未配置适用利率分段（或 LPR 缺数），该期间一般债务利息按 0 计算。"

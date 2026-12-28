@@ -303,6 +303,7 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
     has_tax = False
     has_payment = False
     has_guarantee_bankruptcy_stop = False
+    has_lending_interest_cap = False
 
     for case in cases:
         if case.debtor_type not in debtor_types:
@@ -327,6 +328,11 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
                 has_payment = True
             if getattr(claim, "is_guarantee_claim", False) and getattr(claim, "principal_debtor_bankruptcy_date", None):
                 has_guarantee_bankruptcy_stop = True
+            if (
+                getattr(claim, "lending_type", "") in ("private_lending", "financial_loan")
+                and getattr(claim, "interest_cap_annual_rate", None) is not None
+            ):
+                has_lending_interest_cap = True
 
     facts: dict[str, Any] = {
         "debtor_type": debtor_types[0] if len(debtor_types) == 1 else "mixed",
@@ -343,6 +349,7 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
         "has_tax": has_tax,
         "has_payment": has_payment,
         "has_guarantee_bankruptcy_stop": has_guarantee_bankruptcy_stop,
+        "has_lending_interest_cap": has_lending_interest_cap,
         # 关键法律事实一律默认「未核实」（None），不得默认为不存在：
         # 未核实时规则引擎会给出「事实不足，无法判断」，复核阶段阻断正式文书。
         "bankruptcy_accepted": None,

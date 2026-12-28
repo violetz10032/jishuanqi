@@ -390,6 +390,32 @@ KV_EDIT = """
                                 height: dp(46)
                                 on_release: app.open_date_picker(pd_bankruptcy_date)
                         FieldLabel:
+                            text: "借贷利率上限截断（内部办案参考，可留空）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormSpinner:
+                                id: lending_type
+                                text: "不适用/普通案件"
+                                values: ("不适用/普通案件", "民间借贷", "金融借款")
+                                on_text: app.on_claim_field("lending_type_label", self.text)
+                            FormInput:
+                                id: interest_cap_rate
+                                input_type: "number"
+                                input_filter: "float"
+                                hint_text: "上限年利率%"
+                                on_text: app.on_claim_field("interest_cap_rate", self.text)
+                            FormSpinner:
+                                id: interest_cap_day_basis
+                                text: "沿用全局"
+                                values: ("沿用全局", "365", "360")
+                                size_hint_x: None
+                                width: dp(92)
+                                on_text: app.on_claim_field("interest_cap_day_basis_label", self.text)
+                        FieldHint:
+                            text: "一般利息+加倍利息超上限部分不计加倍利息（不调减一般利息）；仅作内部参考，不得作为法律依据写入方案。"
+                        FieldLabel:
                             text: "优先权类型"
                         BoxLayout:
                             size_hint_y: None

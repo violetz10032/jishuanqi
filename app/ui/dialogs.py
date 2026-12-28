@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import (
+    LENDING_TYPE_LABELS,
     PRIORITY_LABELS,
     Claim,
     ExclusionPeriod,
@@ -255,6 +256,25 @@ class ClaimDialog(QDialog):
         row_g.addWidget(self.chk_guarantee); row_g.addWidget(self.ed_pd_bk_date)
         form.addRow("担保破产停息：", self._wrap(row_g))
 
+        row_cap = QHBoxLayout()
+        self.cb_lending_type = QComboBox()
+        for key, label in LENDING_TYPE_LABELS.items():
+            self.cb_lending_type.addItem(label, key)
+        self.ed_cap_rate = QLineEdit()
+        self.ed_cap_rate.setPlaceholderText("上限年利率%（如 24）")
+        self.cb_cap_day_basis = QComboBox()
+        self.cb_cap_day_basis.addItem("沿用全局", None)
+        self.cb_cap_day_basis.addItem("365日", 365)
+        self.cb_cap_day_basis.addItem("360日", 360)
+        cap_tip = "内部办案参考：一般利息+加倍利息超上限部分不计加倍利息（不调减一般利息），不得作为法律依据写入分配方案"
+        self.cb_lending_type.setToolTip(cap_tip)
+        self.ed_cap_rate.setToolTip(cap_tip)
+        self.cb_cap_day_basis.setToolTip(cap_tip)
+        row_cap.addWidget(self.cb_lending_type)
+        row_cap.addWidget(self.ed_cap_rate)
+        row_cap.addWidget(self.cb_cap_day_basis)
+        form.addRow("借贷利率上限：", self._wrap(row_cap))
+
         self.cb_base_fixed = QCheckBox("以判决本金固定为计息基数（不随清偿减少）")
         form.addRow("", self.cb_base_fixed)
         root.addWidget(info_box)
@@ -397,6 +417,18 @@ class ClaimDialog(QDialog):
         self.ed_pd_bk_date.setText(
             claim.principal_debtor_bankruptcy_date.isoformat() if claim.principal_debtor_bankruptcy_date else ""
         )
+        lt_idx = self.cb_lending_type.findData(claim.lending_type)
+        if lt_idx >= 0:
+            self.cb_lending_type.setCurrentIndex(lt_idx)
+        if claim.interest_cap_annual_rate is not None:
+            pct = format(claim.interest_cap_annual_rate * Decimal("100"), "f")
+            pct = pct.rstrip("0").rstrip(".") if "." in pct else pct
+            self.ed_cap_rate.setText(pct)
+        else:
+            self.ed_cap_rate.setText("")
+        cb_idx = self.cb_cap_day_basis.findData(claim.interest_cap_day_basis)
+        if cb_idx >= 0:
+            self.cb_cap_day_basis.setCurrentIndex(cb_idx)
         self.cb_base_fixed.setChecked(claim.interest_base_fixed)
 
         for seg in claim.rate_segments:
@@ -521,6 +553,9 @@ class ClaimDialog(QDialog):
             interest_stop_date=parse_date(self.ed_stop_date.text(), "全部利息停止日"),
             is_guarantee_claim=self.chk_guarantee.isChecked(),
             principal_debtor_bankruptcy_date=parse_date(self.ed_pd_bk_date.text(), "主债务人破产受理日"),
+            lending_type=self.cb_lending_type.currentData() or "",
+            interest_cap_annual_rate=parse_rate_percent(self.ed_cap_rate.text(), "利率上限年利率"),
+            interest_cap_day_basis=self.cb_cap_day_basis.currentData(),
         )
 
     @staticmethod

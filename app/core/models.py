@@ -681,6 +681,17 @@ class ExclusionPeriod:
         )
 
 
+# ---- 借贷类型（内部办案参考：法〔执〕明传〔2026〕3号 第16条利率上限截断） ----
+LENDING_NONE = ""
+LENDING_PRIVATE = "private_lending"
+LENDING_FINANCIAL = "financial_loan"
+LENDING_TYPE_LABELS = {
+    LENDING_NONE: "不适用/普通案件",
+    LENDING_PRIVATE: "民间借贷",
+    LENDING_FINANCIAL: "金融借款",
+}
+
+
 @dataclass
 class Claim:
     """一条债权（对应一个申请执行人 / 一份执行依据中的一项给付）。"""
@@ -702,6 +713,9 @@ class Claim:
     interest_stop_date: date | None = None  # 全部利息停止日（不含当日，自该日起停止计息）
     is_guarantee_claim: bool = False        # 是否属担保债务（内部办案参考：主债务人破产受理后停息）
     principal_debtor_bankruptcy_date: date | None = None  # 主债务人破产受理日（不含当日）
+    lending_type: str = LENDING_NONE        # 民间借贷 / 金融借款（内部办案参考：利率上限截断）
+    interest_cap_annual_rate: Decimal | None = None  # 一般利息+加倍利息年化上限（小数，如 0.24 表示 24%）
+    interest_cap_day_basis: int | None = None        # 上限折算日基数（None 沿用全局 / 360 / 365）
 
     def __post_init__(self) -> None:
         for name in ("principal", "court_costs", "fixed_interest"):
@@ -710,6 +724,15 @@ class Claim:
             e if isinstance(e, ExclusionPeriod) else ExclusionPeriod.from_dict(e)
             for e in (self.double_exclusions or [])
         ]
+        self.lending_type = (self.lending_type or "").strip()
+        if self.lending_type not in LENDING_TYPE_LABELS:
+            raise ValueError(f"未知的借贷类型：{self.lending_type}")
+        if self.interest_cap_annual_rate is not None:
+            self.interest_cap_annual_rate = _num(self.interest_cap_annual_rate)
+            if self.interest_cap_annual_rate < 0:
+                raise ValueError("利率上限年利率不能为负数")
+        if self.interest_cap_day_basis not in (None, 360, 365):
+            raise ValueError(f"未知的上限折算日基数：{self.interest_cap_day_basis}（仅支持 360 / 365 或留空）")
 
     def sorted_payments(self) -> list[Payment]:
         return sorted(self.payments, key=lambda p: p.date)
@@ -735,10 +758,18 @@ class Claim:
             "principal_debtor_bankruptcy_date": (
                 self.principal_debtor_bankruptcy_date.isoformat() if self.principal_debtor_bankruptcy_date else None
             ),
+            "lending_type": self.lending_type,
+            "interest_cap_annual_rate": (
+                str(self.interest_cap_annual_rate) if self.interest_cap_annual_rate is not None else None
+            ),
+            "interest_cap_day_basis": self.interest_cap_day_basis,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Claim":
+        cap_basis_raw = data.get("interest_cap_day_basis")
+        cap_basis = int(cap_basis_raw) if cap_basis_raw not in (None, "") else None
+        cap_rate_raw = data.get("interest_cap_annual_rate")
         return cls(
             id=data["id"],
             creditor=data.get("creditor", ""),
@@ -761,6 +792,9 @@ class Claim:
                 if data.get("principal_debtor_bankruptcy_date")
                 else None
             ),
+            lending_type=data.get("lending_type", LENDING_NONE) or LENDING_NONE,
+            interest_cap_annual_rate=_num(cap_rate_raw) if cap_rate_raw not in (None, "") else None,
+            interest_cap_day_basis=cap_basis,
         )
 
 
