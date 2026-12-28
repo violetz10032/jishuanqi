@@ -172,8 +172,25 @@ KV = KV_STYLES + KV_HOME + KV_QUICK + KV_TASK + KV_EDIT
 _KV_LOADED = False
 
 
+def resolve_app_icon_path() -> str:
+    """定位应用内统一品牌标识图标（蓝金色司法天平＋计算器＋金币），缺失时安全回退为空字符串。"""
+    candidates = [
+        Path(__file__).resolve().parents[2] / "assets" / "app_icon.png",
+        Path.cwd() / "assets" / "app_icon.png",
+        Path(__file__).resolve().parents[2] / "assets" / "android" / "icon.png",
+    ]
+    for path in candidates:
+        try:
+            if path.is_file():
+                return str(path)
+        except OSError:
+            continue
+    return ""
+
+
 class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, PickerMixin, App):
     font_name = StringProperty("Roboto")
+    app_icon_path = StringProperty(resolve_app_icon_path())
     debtor_display = ListProperty(DEBTOR_DISPLAY)
     priority_display = ListProperty(PRIORITY_DISPLAY)
     priority_asset_display = ListProperty(["未关联标的物"])
@@ -230,6 +247,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         App._running_app = self
         self._reset_kv_app_proxy()
         self.font_name = register_cjk_font()
+        self.app_icon_path = resolve_app_icon_path()
+        if self.app_icon_path:
+            self.icon = self.app_icon_path
         self.title = "执行款核算与分配工具"
         self._setup_window()
         load_kv()

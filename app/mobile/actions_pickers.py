@@ -383,6 +383,8 @@ class PickerMixin:
     # ---------- 规则适用前置条件状态与核实弹窗 ----------
     def _default_rule_prereqs(self) -> dict[str, Any]:
         return {
+            "enforcement_basis_verified": False,
+            "participation_conditions_verified": False,
             "security_interest_status": "unknown",
             "bankruptcy_transfer_status": "unknown",
             "measure_dates_verified": False,
@@ -399,6 +401,8 @@ class PickerMixin:
         part_attr = "_quick_part_status" if scope == "quick" else "_fund_part_status"
         return {
             "participation_status": getattr(self, part_attr, "unknown"),
+            "participation_conditions_verified": bool(stored.get("participation_conditions_verified", False)),
+            "enforcement_basis_verified": bool(stored.get("enforcement_basis_verified", False)),
             "security_interest_status": stored.get("security_interest_status", "unknown"),
             "bankruptcy_transfer_status": stored.get("bankruptcy_transfer_status", "unknown"),
             "measure_dates_verified": bool(stored.get("measure_dates_verified", False)),
@@ -418,6 +422,8 @@ class PickerMixin:
             stored = self._default_rule_prereqs()
             setattr(self, attr, stored)
         for key in (
+            "enforcement_basis_verified",
+            "participation_conditions_verified",
             "security_interest_status",
             "bankruptcy_transfer_status",
             "measure_dates_verified",
@@ -431,9 +437,18 @@ class PickerMixin:
                 self._quick_part_status = updates["participation_status"]
             else:
                 self._fund_part_status = updates["participation_status"]
-        # 若用户在企业法人前置弹窗明确核实了「未受理破产」，同步更新当前任务的 bankruptcy_accepted 事实
-        if updates.get("bankruptcy_accepted") in ("yes", "no", "unknown") and self.controller and self.controller.task:
-            self.controller.set_key_fact("bankruptcy_accepted", updates["bankruptcy_accepted"])
+        # 同步破产移送区分状态到任务关键事实，防止状态矛盾
+        if self.controller and self.controller.task:
+            if updates.get("bankruptcy_accepted") in ("yes", "no", "unknown"):
+                self.controller.set_key_fact("bankruptcy_accepted", updates["bankruptcy_accepted"])
+            elif "bankruptcy_transfer_status" in updates:
+                bk_val = updates["bankruptcy_transfer_status"]
+                if bk_val == "bankruptcy_accepted":
+                    self.controller.set_key_fact("bankruptcy_accepted", "yes")
+                elif bk_val in ("parties_refused", "court_declined"):
+                    self.controller.set_key_fact("bankruptcy_accepted", "no")
+                else:
+                    self.controller.set_key_fact("bankruptcy_accepted", "unknown")
         if scope == "quick" and self.sm and self.sm.has_screen("quick_calc") and self.controller:
             active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
             cases = [c for c in self.controller.cases if c.id in active_ids]
@@ -445,7 +460,7 @@ class PickerMixin:
         return {}
 
     def open_rule_prereq_popup(self, scope: str = "quick") -> None:
-        """打开规则适用前置条件核实弹窗（覆盖担保物权、同一主体、破产移送、措施日期与参与分配排除）。"""
+        """打开规则适用前置条件核实弹窗（覆盖生效法律文书效力、同一主体、担保物权、破产移送四态、措施日期与参与分配核查）。"""
         if not self.require_login() or self.controller is None:
             return
         from .ui_base import ChoicePill
@@ -460,6 +475,8 @@ class PickerMixin:
         assess = self.controller.assess_distribution_options(cases=cases, **prereqs)
         is_corp = "legal_person" in assess.get("debtor_types", [])
         state: dict[str, Any] = {
+            "enforcement_basis_verified": bool(prereqs["enforcement_basis_verified"]),
+            "participation_conditions_verified": bool(prereqs["participation_conditions_verified"]),
             "security_interest_status": prereqs["security_interest_status"],
             "bankruptcy_transfer_status": prereqs["bankruptcy_transfer_status"],
             "measure_dates_verified": bool(prereqs["measure_dates_verified"]),
@@ -481,9 +498,8 @@ class PickerMixin:
                 )
             )
 
-        def _add_choice_group(title: str, key: str, options: list[tuple[Any, str]]) -> None:
+        def _add_choice_group(title: str, key: str, options: list[tuple[Any, str]], *, per_row: int = 3) -> None:
             content.add_widget(self._picker_label(title, bold=True, size=12))
-            row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
             pills: list[tuple[Any, ChoicePill]] = []
 
             def _select(val: Any) -> None:
@@ -491,44 +507,71 @@ class PickerMixin:
                 for v, p in pills:
                     p.active = v == val
 
-            for val, cap in options:
-                pill = ChoicePill(text=cap, active=(state[key] == val), height=dp(40))
-                pill.bind(on_release=lambda _b, v=val: _select(v))
-                pills.append((val, pill))
-                row.add_widget(pill)
-            content.add_widget(row)
+            for i in range(0, len(options), per_row):
+                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+                for val, cap in options[i : i + per_row]:
+                    pill = ChoicePill(text=cap, active=(state[key] == val), height=dp(40))
+                    pill.bind(on_release=lambda _b, v=val: _select(v))
+                    pills.append((val, pill))
+                    row.add_widget(pill)
+                content.add_widget(row)
 
+        _add_choice_group(
+            "1. 各案生效法律文书及强制执行效力是否已核实？（非仅核对编号）",
+            "enforcement_basis_verified",
+            [(True, "已核实生效及执行效力"), (False, "未核实")],
+            per_row=2,
+        )
         if assess.get("case_count", 0) > 1:
             _add_choice_group(
-                "1. 各案是否确属同一被执行人？（核对身份证号/统一社会信用代码）",
+                "2. 各案是否确属同一被执行人？（核对身份证号/统一社会信用代码）",
                 "same_debtor_verified",
                 [(True, "已核实同一主体"), (False, "未核实")],
+                per_row=2,
             )
         _add_choice_group(
-            "2. 执行标的物是否存在抵押、质押等担保物权？",
+            "3. 执行标的物是否存在抵押、质押等担保物权？",
             "security_interest_status",
             [("no", "已核实无担保"), ("yes", "存在担保物权"), ("unknown", "不清楚")],
-        )
-        _add_choice_group(
-            "3. 各案查封/扣押/冻结措施日期是否已核实准确？",
-            "measure_dates_verified",
-            [(True, "已核实准确"), (False, "未核实")],
+            per_row=3,
         )
         if is_corp:
             _add_choice_group(
-                "4. 破产移送与受理情况（《民诉法解释》第514条）",
+                "4. 破产移送与受理状态（《民诉法解释》第514条）",
                 "bankruptcy_transfer_status",
                 [
-                    ("no_transfer_or_unaccepted", "不同意移送/不受理"),
-                    ("yes_or_pending", "涉及破产移送"),
-                    ("unknown", "不清楚"),
+                    ("parties_refused", "当事人不同意移送"),
+                    ("court_declined", "住所地法院不受理"),
+                    ("bankruptcy_accepted", "已受理破产"),
+                    ("unknown", "未知／待核实"),
                 ],
+                per_row=2,
+            )
+            _add_choice_group(
+                "5. 各案查封/扣押/冻结措施日期是否已核实准确？",
+                "measure_dates_verified",
+                [(True, "已核实准确"), (False, "未核实")],
+                per_row=2,
+            )
+        elif prereqs["participation_status"] == "yes":
+            _add_choice_group(
+                "4. 是否已逐项核实参与分配法定条件？（财产不足且在执行终结前申请）",
+                "participation_conditions_verified",
+                [(True, "已核实符合条件"), (False, "未核实")],
+                per_row=2,
             )
         elif prereqs["participation_status"] == "no":
             _add_choice_group(
-                "4. 是否已人工核实确不适用参与分配（无合格参与分配申请）？",
+                "4. 是否已人工核实确不适用参与分配？（无合格参与分配申请）",
                 "no_participation_verified",
                 [(True, "已核实确不适用"), (False, "未核实")],
+                per_row=2,
+            )
+            _add_choice_group(
+                "5. 各案查封/扣押/冻结措施日期是否已核实准确？",
+                "measure_dates_verified",
+                [(True, "已核实准确"), (False, "未核实")],
+                per_row=2,
             )
 
         btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
@@ -546,7 +589,7 @@ class PickerMixin:
             if res.get("auto_determined"):
                 self.toast(f"前提已核实：{res.get('rule_ref', '')}")
             else:
-                self.toast("仍有未核实前置条件，暂保持草稿状态")
+                self.toast("仍有未核实前置条件，暂保持待核实草稿状态")
 
         save_btn.bind(on_release=_save)
         close_btn.bind(on_release=lambda *_: popup.dismiss())

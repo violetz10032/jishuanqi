@@ -8,9 +8,18 @@ source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json,ttf,ttc,otf
 source.include_patterns = app/rules/*.json
 source.exclude_dirs = tests,docs,tools,packaging,build,dist,.venv,.git,__pycache__
-source.exclude_patterns = *.pyc,*.spec
+source.exclude_patterns = *.pyc,*.spec,assets/icon-source.png,assets/android/*
 
 version = 1.2.0
+
+# 应用桌面启动图标（蓝金色司法天平＋计算器＋金币）：
+# - icon.filename：Android 7 (API 24-25) 旧式启动图标与回退图标；
+# - icon.adaptive_*：Android 8-12 (API 26-32) Adaptive Icon（p4a 自动生成 mipmap-anydpi-v26/icon.xml）；
+# - android.add_resources：Android 13+ (API 33+) 单色主题图标（mipmap-anydpi-v33/icon.xml + icon_monochrome.png）。
+icon.filename = %(source.dir)s/assets/android/icon.png
+icon.adaptive_foreground.filename = %(source.dir)s/assets/android/icon_foreground.png
+icon.adaptive_background.filename = %(source.dir)s/assets/android/icon_background.png
+android.add_resources = assets/android/icon_monochrome.png:mipmap/icon_monochrome.png,assets/android/icon_v33.xml:mipmap-anydpi-v33/icon.xml
 
 # 说明：
 # - 不打包 python-docx（其依赖 lxml 需交叉编译，失败率高），

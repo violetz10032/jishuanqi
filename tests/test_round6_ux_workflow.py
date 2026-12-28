@@ -182,6 +182,8 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         assert app._quick_assessment["auto_determined"] is False
         app.set_rule_prerequisites(
             "quick",
+            enforcement_basis_verified=True,
+            participation_conditions_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
             no_participation_verified=True,
@@ -191,7 +193,7 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         tick()
         assert s_quick.ids.quick_mode.text == "按执行措施先后顺序受偿"
         assert "按执行措施先后顺序受偿" in s_quick.ids.quick_review_hint.text
-        # 标记「符合参与分配」（已核实同一主体与无担保物权）→ 按 R-01 比例试算，用于与完整计算比对
+        # 标记「符合参与分配」（已核实执行依据效力、参与分配条件、同一主体与无担保物权）→ 按 R-01 比例试算
         app.set_quick_participation_status("yes")
         app._auto_quick_recalc()
         tick()

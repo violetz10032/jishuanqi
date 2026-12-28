@@ -79,9 +79,10 @@ def test_counterexample_same_judgment_multiple_creditors_blocked_for_corp_and_na
 
         res1 = mc.assess_distribution_options(
             cases=[c_one],
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             measure_dates_verified=True,
             facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
         )
@@ -108,6 +109,7 @@ def test_counterexample_same_judgment_multiple_creditors_blocked_for_corp_and_na
         res2 = mc.assess_distribution_options(
             cases=[ca, cb],
             participation_status="no",
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
             no_participation_verified=True,
@@ -126,21 +128,22 @@ def test_counterexample_same_judgment_multiple_creditors_blocked_for_corp_and_na
 
 
 def test_counterexample_legal_person_r02_requires_all_five_prerequisites(tmp_path):
-    """多份生效法律文书下多个债权人（企业法人）：5 项法定条件缺任一项均拦截自动确定。"""
+    """多份生效法律文书下多个债权人（企业法人）：生效执行效力及各项法定条件缺任一项均拦截自动确定。"""
     session = open_session(tmp_path / "r8_r02.db", "R8Pass-222")
     try:
         mc = session.controller
         c1, c2 = _corp_two_judgments(mc)
         full_kwargs = dict(
             cases=[c1, c2],
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             measure_dates_verified=True,
             facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
         )
 
-        # 全部 5 项齐全时允许确定 R-02 顺序受偿
+        # 全部条件齐全时允许确定 R-02 顺序受偿
         ok = mc.assess_distribution_options(**full_kwargs)
         assert ok["status"] == "guided_sequential"
         assert ok["auto_determined"] is True
@@ -157,12 +160,12 @@ def test_counterexample_legal_person_r02_requires_all_five_prerequisites(tmp_pat
         assert r_sec_unk["status"] == "undetermined" and r_sec_unk["auto_determined"] is False
         assert any("担保物权" in m for m in r_sec_unk["missing_prerequisites"])
 
-        # 缺 3：破产移送条件不明确（unknown）或涉及破产移送（yes_or_pending）或未核实是否受理破产
-        for bk_state in ("unknown", "yes_or_pending"):
+        # 缺 3：破产移送条件不明确（unknown）或涉及破产移送（yes_or_pending）或已受理破产或未核实是否受理破产
+        for bk_state in ("unknown", "yes_or_pending", "bankruptcy_accepted"):
             r_bk = mc.assess_distribution_options(**{**full_kwargs, "bankruptcy_transfer_status": bk_state})
             assert r_bk["status"] == "undetermined" and r_bk["auto_determined"] is False
             assert r_bk["allow_draft"] is True
-            assert any("破产移送" in m for m in r_bk["missing_prerequisites"])
+            assert any("破产" in m for m in r_bk["missing_prerequisites"])
         r_bk_acc = mc.assess_distribution_options(**{**full_kwargs, "facts": {"bankruptcy_accepted": "unknown"}})
         assert r_bk_acc["status"] == "undetermined" and r_bk_acc["auto_determined"] is False
 
@@ -194,9 +197,10 @@ def test_counterexample_security_interest_blocks_auto_determination(tmp_path):
         # 3a. 标的物层标记存在担保物权
         r_sec = mc.assess_distribution_options(
             cases=[c1, c2],
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="yes",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             measure_dates_verified=True,
             facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
         )
@@ -211,9 +215,10 @@ def test_counterexample_security_interest_blocks_auto_determination(tmp_path):
         mc.save_case(c1)
         r_prio = mc.assess_distribution_options(
             cases=[c1, c2],
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             measure_dates_verified=True,
             facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
         )
@@ -250,10 +255,11 @@ def test_counterexample_natural_and_other_org_non_participation_never_auto_seque
         assert r_no_only["allow_draft"] is True
         assert any("不能仅凭选择「未进入参与分配」" in m for m in r_no_only["missing_prerequisites"])
 
-        # 4c. 即使核实了同一主体、无担保、措施日期，但未核实「确不适用参与分配」→ 仍拦截
+        # 4c. 即使核实了生效效力、同一主体、无担保、措施日期，但未核实「确不适用参与分配」→ 仍拦截
         r_no_unverified = mc.assess_distribution_options(
             cases=[c1, c2],
             participation_status="no",
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
             measure_dates_verified=True,
@@ -266,6 +272,7 @@ def test_counterexample_natural_and_other_org_non_participation_never_auto_seque
         r_no_ready = mc.assess_distribution_options(
             cases=[c1, c2],
             participation_status="no",
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
             measure_dates_verified=True,

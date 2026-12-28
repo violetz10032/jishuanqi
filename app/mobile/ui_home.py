@@ -22,37 +22,58 @@ KV_HOME = """
                 size_hint_y: None
                 height: self.minimum_height
                 BrandCard:
-                    Label:
-                        text: "执行款核算与分配"
-                        font_name: app.font_name
-                        font_size: dp(22)
-                        bold: True
-                        color: 1, 1, 1, 1
+                    BoxLayout:
+                        orientation: "horizontal"
+                        spacing: dp(12)
                         size_hint_y: None
-                        height: self.texture_size[1] + dp(4)
-                        halign: "left"
-                        valign: "middle"
-                        text_size: self.width, None
-                    Label:
-                        text: "手机版 · 完全离线 · 数据本机加密"
-                        font_name: app.font_name
-                        font_size: dp(12.5)
-                        color: 1, 1, 1, 0.90
-                        size_hint_y: None
-                        height: self.texture_size[1] + dp(4)
-                        halign: "left"
-                        valign: "middle"
-                        text_size: self.width, None
-                    Label:
-                        text: "算清利息 → 按规则分配 → 复核后出文书"
-                        font_name: app.font_name
-                        font_size: dp(11.5)
-                        color: 1, 1, 1, 0.82
-                        size_hint_y: None
-                        height: self.texture_size[1] + dp(4)
-                        halign: "left"
-                        valign: "middle"
-                        text_size: self.width, None
+                        height: max(dp(72), login_title_box.height)
+                        AppIconBadge:
+                            id: login_app_icon
+                            source: app.app_icon_path
+                            size_hint: None, None
+                            size: (dp(60), dp(60)) if app.app_icon_path else (0, 0)
+                            pos_hint: {"center_y": 0.5}
+                            allow_stretch: True
+                            keep_ratio: True
+                            opacity: 1 if app.app_icon_path else 0
+                        BoxLayout:
+                            id: login_title_box
+                            orientation: "vertical"
+                            spacing: dp(4)
+                            size_hint_y: None
+                            height: self.minimum_height
+                            pos_hint: {"center_y": 0.5}
+                            Label:
+                                text: "执行款核算与分配"
+                                font_name: app.font_name
+                                font_size: dp(21)
+                                bold: True
+                                color: 1, 1, 1, 1
+                                size_hint_y: None
+                                height: self.texture_size[1] + dp(4)
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.width, None
+                            Label:
+                                text: "手机版 · 完全离线 · 数据本机加密"
+                                font_name: app.font_name
+                                font_size: dp(12)
+                                color: 1, 1, 1, 0.90
+                                size_hint_y: None
+                                height: self.texture_size[1] + dp(4)
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.width, None
+                            Label:
+                                text: "算清利息 → 按规则分配 → 复核后出文书"
+                                font_name: app.font_name
+                                font_size: dp(11)
+                                color: 1, 1, 1, 0.82
+                                size_hint_y: None
+                                height: self.texture_size[1] + dp(4)
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.width, None
                 Card:
                     FieldLabel:
                         text: "本机存储口令"
@@ -101,8 +122,18 @@ KV_HOME = """
     name: "home"
     ScreenRoot:
         HeaderBar:
+            AppIconBadge:
+                id: home_app_icon
+                source: app.app_icon_path
+                size_hint: None, None
+                size: (dp(34), dp(34)) if app.app_icon_path else (0, 0)
+                pos_hint: {"center_y": 0.5}
+                allow_stretch: True
+                keep_ratio: True
+                opacity: 1 if app.app_icon_path else 0
             HeaderLabel:
                 text: "执行款核算"
+                halign: "left"
             GhostButton:
                 text: "设置"
                 size_hint_x: None
@@ -455,6 +486,32 @@ KV_HOME = """
                     GhostButton:
                         text: "新手引导"
                         on_release: app.open_guide()
+                Card:
+                    BoxLayout:
+                        orientation: "horizontal"
+                        spacing: dp(10)
+                        size_hint_y: None
+                        height: max(dp(48), settings_brand_box.height)
+                        AppIconBadge:
+                            id: settings_app_icon
+                            source: app.app_icon_path
+                            size_hint: None, None
+                            size: (dp(44), dp(44)) if app.app_icon_path else (0, 0)
+                            pos_hint: {"center_y": 0.5}
+                            allow_stretch: True
+                            keep_ratio: True
+                            opacity: 1 if app.app_icon_path else 0
+                        BoxLayout:
+                            id: settings_brand_box
+                            orientation: "vertical"
+                            spacing: dp(2)
+                            size_hint_y: None
+                            height: self.minimum_height
+                            pos_hint: {"center_y": 0.5}
+                            FieldLabel:
+                                text: "执行款核算与分配工具 · v1.2.0"
+                            FieldHint:
+                                text: "完全离线 · 本机 AES-256-GCM 加密 · 与桌面端共用核心引擎"
                 Label:
                     id: settings_msg
                     text: ""

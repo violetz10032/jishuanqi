@@ -92,12 +92,13 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         assert a_corp_unverified["status"] == "undetermined"
         assert a_corp_unverified["auto_determined"] is False
 
-        # 全部 5 项法定条件核实齐全后 → 依据 R-02 确定按执行措施先后顺序，不提供按比例误选
+        # 全部法定条件核实齐全后 → 依据 R-02 确定按执行措施先后顺序，不提供按比例误选
         a_corp_ready = mc.assess_distribution_options(
             cases=[c_corp1, c_corp2],
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             measure_dates_verified=True,
             facts={"bankruptcy_accepted": "no", "cross_criminal": "no"},
         )
@@ -125,10 +126,12 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         assert a_nat_unk["allowed_modes"] == []
         assert a_nat_unk["recommended_mode"] is None
 
-        # 明确符合参与分配 + 核实同一主体与无担保物权 → R-01 比例试算
+        # 明确符合参与分配 + 核实执行依据效力、参与分配条件、同一主体与无担保物权 → R-01 比例试算
         a_nat_yes = mc.assess_distribution_options(
             cases=[c_nat1, c_nat2],
             participation_status="yes",
+            participation_conditions_verified=True,
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
         )
@@ -144,6 +147,7 @@ def test_assess_distribution_options_identifies_case_type_and_blocks_arbitrary_o
         a_nat_no = mc.assess_distribution_options(
             cases=[c_nat1, c_nat2],
             participation_status="no",
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
             no_participation_verified=True,
@@ -297,9 +301,10 @@ def test_round7_kivy_simplified_quick_calc_corporate_lock_and_four_part_alerts(t
         assert "未自动确定分配方式" in s_quick.ids.quick_result_head.text
         app.set_rule_prerequisites(
             "quick",
+            enforcement_basis_verified=True,
             same_debtor_verified=True,
             security_interest_status="no",
-            bankruptcy_transfer_status="no_transfer_or_unaccepted",
+            bankruptcy_transfer_status="parties_refused",
             bankruptcy_accepted="no",
             measure_dates_verified=True,
         )

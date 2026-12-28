@@ -21,6 +21,7 @@ from kivy.metrics import dp
 from kivy.properties import BooleanProperty, ListProperty, NumericProperty, ObjectProperty, StringProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen
@@ -705,6 +706,10 @@ class BaseScreen(Screen):
 
     def toggle_adv(self) -> None:
         self.adv_open = not self.adv_open
+
+
+class AppIconBadge(Image):
+    """统一应用品牌标识组件（登录页、首页标题栏、设置页共用新图标，缺失时自动隐藏）。"""
 
 
 class GuideScreen(Screen):
