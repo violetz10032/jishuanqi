@@ -10,11 +10,10 @@ from pathlib import Path
 
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 
 from . import file_picker
-from .ui_base import GhostButton, InfoRow
+from .ui_base import AppPopup as Popup, GhostButton, InfoRow
 
 
 class ExportMixin:

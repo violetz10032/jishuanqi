@@ -78,12 +78,8 @@ KV_EDIT = """
                         id: adv_toggle
                         text: "高级设置（执行依据、履行期限、查封日期、执行费用） ▾"
                         on_release: root.toggle_adv()
-                    BoxLayout:
-                        orientation: "vertical"
-                        size_hint_y: None
-                        height: self.minimum_height if root.adv_open else 0
-                        opacity: 1 if root.adv_open else 0
-                        spacing: dp(6)
+                    CollapsibleBox:
+                        open: root.adv_open
                         FieldLabel:
                             text: "执行依据（判决 / 调解书文号）"
                         FormInput:
@@ -280,12 +276,8 @@ KV_EDIT = """
                         id: adv_toggle
                         text: "高级设置（费用、利率、清偿记录、优先权） ▾"
                         on_release: root.toggle_adv()
-                    BoxLayout:
-                        orientation: "vertical"
-                        size_hint_y: None
-                        height: self.minimum_height if root.adv_open else 0
-                        opacity: 1 if root.adv_open else 0
-                        spacing: dp(6)
+                    CollapsibleBox:
+                        open: root.adv_open
                         FieldLabel:
                             text: "诉讼费等费用 / 固定利息（元）"
                         BoxLayout:

@@ -14,11 +14,10 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 
 from .tasks import KEY_FACTS
-from .ui_base import DangerButton, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, GhostButton, InfoRow, PrimaryButton, RowButton
 from .ui_util import format_money, parse_date
 
 
@@ -62,7 +61,7 @@ class HomeMixin:
         recent = c.recent_task()
         if recent is None:
             screen.ids.recent_text.text = "还没有核算记录"
-            screen.ids.recent_sub.text = "点下面「新建核算」开始，按 6 步走完就能出材料"
+            screen.ids.recent_sub.text = "常见案件点「快速计算」一页算完；复杂案件点「新建核算（完整计算）」"
         else:
             screen.ids.recent_text.text = f"最近一次：{recent.display_name}（{recent.status_label}）"
             screen.ids.recent_sub.text = (
@@ -214,7 +213,7 @@ class HomeMixin:
             ("liabilities", "复制多被执行人责任关系（须重新核对确认）"),
         ):
             line = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
-            cb = CheckBox(active=False, size_hint_x=None, width=dp(36))
+            cb = CheckBox(active=False, size_hint_x=None, width=dp(36), color=self.a_main)
             lbl = Label(
                 text=text,
                 font_name=self.font_name,

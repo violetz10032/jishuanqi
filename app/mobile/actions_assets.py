@@ -16,7 +16,6 @@ from decimal import Decimal
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 
 from ..core.models import (
@@ -38,7 +37,7 @@ from ..core.models import (
     LIABILITY_UNKNOWN,
     AssetExpense,
 )
-from .ui_base import DangerButton, FormInput, FormSpinner, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, InfoRow, PrimaryButton, RowButton
 from .ui_util import parse_date, parse_money
 
 POLICY_LABELS = ["未确认（暂不分配）", "并入普通分配资金池", "不并入（另行处理）"]

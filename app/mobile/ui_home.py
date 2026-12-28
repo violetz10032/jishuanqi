@@ -22,32 +22,37 @@ KV_HOME = """
                 size_hint_y: None
                 height: self.minimum_height
                 BrandCard:
-                    height: dp(132)
                     Label:
                         text: "执行款核算与分配"
                         font_name: app.font_name
-                        font_size: dp(23)
+                        font_size: dp(22)
                         bold: True
                         color: 1, 1, 1, 1
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                     Label:
                         text: "手机版 · 完全离线 · 数据本机加密"
                         font_name: app.font_name
                         font_size: dp(12.5)
-                        color: 1, 1, 1, 0.88
+                        color: 1, 1, 1, 0.90
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                     Label:
                         text: "算清利息 → 按规则分配 → 复核后出文书"
                         font_name: app.font_name
                         font_size: dp(11.5)
-                        color: 1, 1, 1, 0.8
+                        color: 1, 1, 1, 0.82
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                 Card:
                     FieldLabel:
                         text: "本机存储口令"
@@ -86,11 +91,11 @@ KV_HOME = """
                     font_size: dp(10.5)
                     color: app.c_muted
                     size_hint_y: None
-                    height: dp(34)
+                    height: self.texture_size[1] + dp(12)
                     text_size: self.width, None
                     halign: "center"
 
-# ==================== 首页（只有三个入口） ====================
+# ==================== 首页（主要入口） ====================
 
 <HomeScreen>:
     name: "home"
@@ -114,73 +119,84 @@ KV_HOME = """
                 size_hint_y: None
                 height: self.minimum_height
                 BrandCard:
-                    height: dp(120)
                     Label:
                         text: "本次要做哪一步？"
                         font_name: app.font_name
                         font_size: dp(18)
                         bold: True
                         color: 1, 1, 1, 1
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                     Label:
                         id: recent_text
                         text: "还没有核算记录"
                         font_name: app.font_name
-                        font_size: dp(11.5)
-                        color: 1, 1, 1, 0.88
+                        font_size: dp(12)
+                        color: 1, 1, 1, 0.92
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                     Label:
                         id: recent_sub
-                        text: "点下面「新建核算」开始，按 6 步走完就能出材料"
+                        text: "常见案件点「快速计算」一页算完；复杂案件点「新建核算（完整计算）」"
                         font_name: app.font_name
-                        font_size: dp(10.5)
-                        color: 1, 1, 1, 0.78
+                        font_size: dp(11)
+                        color: 1, 1, 1, 0.82
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
                         halign: "left"
                         valign: "middle"
-                        text_size: self.size
+                        text_size: self.width, None
                 Card:
                     SectionHead:
                         text: "待办"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(58)
+                        height: dp(64)
                         spacing: dp(8)
                         BoxLayout:
                             orientation: "vertical"
+                            spacing: dp(2)
                             Label:
                                 id: open_count
                                 text: "0"
                                 font_name: app.font_name
-                                font_size: dp(20)
+                                font_size: dp(22)
                                 bold: True
                                 color: app.a_main
+                                size_hint_y: None
+                                height: dp(36)
                                 halign: "center"
                                 valign: "middle"
                                 text_size: self.size
                             TinyHint:
                                 text: "未完成任务"
                                 halign: "center"
-                                text_size: self.size
+                                valign: "middle"
                         BoxLayout:
                             orientation: "vertical"
+                            spacing: dp(2)
                             Label:
                                 id: review_count
                                 text: "0"
                                 font_name: app.font_name
-                                font_size: dp(20)
+                                font_size: dp(22)
                                 bold: True
                                 color: app.c_warn
+                                size_hint_y: None
+                                height: dp(36)
                                 halign: "center"
                                 valign: "middle"
                                 text_size: self.size
                             TinyHint:
                                 text: "待人工复核"
                                 halign: "center"
-                                text_size: self.size
+                                valign: "middle"
                     GhostButton:
                         text: "继续上次未完成的核算 →"
                         on_release: app.resume_last_task()
@@ -396,6 +412,7 @@ KV_HOME = """
                             id: lpr_verified
                             size_hint_x: None
                             width: dp(34)
+                            color: app.a_main
                         Label:
                             text: "LPR 参数已与官方公布值核对"
                             font_name: app.font_name

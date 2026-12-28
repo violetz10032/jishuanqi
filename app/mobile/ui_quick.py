@@ -96,7 +96,7 @@ KV_QUICK = """
                         hint_text: "如 60000"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(68)
+                        height: dp(76)
                         spacing: dp(6)
                         BoxLayout:
                             orientation: "vertical"

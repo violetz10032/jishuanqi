@@ -51,7 +51,7 @@ from .actions_quick import QuickMixin
 from .actions_task import TaskMixin
 from .controller import MobileController, open_session
 from .store import VaultError
-from .ui_base import KV_STYLES
+from .ui_base import KV_STYLES, AppPopup
 from .ui_edit import KV_EDIT, CaseEditScreen, ClaimEditScreen
 from .ui_home import (
     KV_HOME,
@@ -168,6 +168,7 @@ PRIORITY_DISPLAY = [PRIORITY_LABELS[k] for k in PRIORITY_VALUES]
 _PALETTE = theme.palette(theme.DEFAULT_ACCENT)
 
 KV = KV_STYLES + KV_HOME + KV_QUICK + KV_TASK + KV_EDIT
+_KV_LOADED = False
 
 
 class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, App):
@@ -217,7 +218,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.font_name = register_cjk_font()
         self.title = "执行款核算与分配工具"
         self._setup_window()
-        Builder.load_string(KV)
+        load_kv()
         sm = ScreenManager(transition=NoTransition())
         for cls in (
             LoginScreen,
@@ -237,19 +238,121 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         ):
             sm.add_widget(cls())
         self.sm = sm
+        self.sm.bind(current=self._on_screen_change)
         self.apply_theme(theme.DEFAULT_ACCENT, persist=False)
         return sm
 
     def _setup_window(self) -> None:
-        """手机端细节：键盘弹出时把输入框顶到可视区，避免输入被遮挡。"""
+        """手机端细节：键盘弹出时把输入框顶到可视区，监听安卓返回键，防止切屏/恢复出现黑屏残影。"""
         try:
             from kivy.core.window import Window
 
             if Window is not None:
                 Window.softinput_mode = "below_target"
                 Window.clearcolor = tuple(theme.rgba(theme.SCREEN_BG))
+                Window.bind(on_keyboard=self._on_keyboard)
         except Exception:
             pass
+
+    def _request_redraw(self, *_args) -> None:
+        """显式触发窗口重绘与背景色同步，避免 Android GLES2 切屏/关弹窗后残留黑块或残影。"""
+        try:
+            from kivy.core.window import Window
+
+            if Window is not None:
+                Window.clearcolor = tuple(self.c_bg)
+                Window.canvas.ask_update()
+        except Exception:
+            pass
+
+    def _dismiss_open_popups(self) -> int:
+        """关闭当前挂在 Window 上的全部弹窗（避免切屏、锁定或返回时弹窗滞留遮挡）。"""
+        closed = 0
+        try:
+            from kivy.core.window import Window
+
+            if Window is None:
+                return 0
+            for child in list(Window.children):
+                if isinstance(child, Popup):
+                    try:
+                        child.dismiss()
+                        closed += 1
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return closed
+
+    def _unfocus_inputs(self, widget) -> None:
+        """切屏时收起聚焦中的输入框与软键盘，避免软键盘遮挡新页面或留下光标残影。"""
+        from kivy.uix.textinput import TextInput
+
+        if isinstance(widget, TextInput) and widget.focus:
+            widget.focus = False
+            return
+        for child in getattr(widget, "children", ()):
+            self._unfocus_inputs(child)
+
+    def _reset_scrollviews(self, widget) -> None:
+        from kivy.uix.scrollview import ScrollView
+
+        if isinstance(widget, ScrollView):
+            widget.scroll_y = 1.0
+            widget.scroll_x = 0.0
+        for child in getattr(widget, "children", ()):
+            self._reset_scrollviews(child)
+
+    def _on_screen_change(self, sm, _current_name: str) -> None:
+        try:
+            for scr in sm.screens:
+                if scr is not sm.current_screen:
+                    self._unfocus_inputs(scr)
+            if sm.current_screen is not None:
+                self._reset_scrollviews(sm.current_screen)
+        except Exception:
+            pass
+        Clock.schedule_once(self._request_redraw, 0)
+
+    def _on_keyboard(self, _window, key: int, *_args) -> bool:
+        """处理 Android 返回键（keycode 27）：先关弹窗，再按流程逐级返回，避免误退应用。"""
+        if key != 27:
+            return False
+        try:
+            from kivy.core.window import Window
+
+            if Window is not None:
+                for child in list(Window.children):
+                    if isinstance(child, Popup):
+                        child.dismiss()
+                        self._request_redraw()
+                        return True
+        except Exception:
+            pass
+        if self.sm is None:
+            return False
+        cur = self.sm.current
+        if cur in ("login", "home"):
+            return False
+        back_map = {
+            "quick_calc": self.goto_home,
+            "history": self.goto_home,
+            "backup": self.goto_home,
+            "settings": self.goto_home,
+            "task_new": self.goto_home,
+            "task_cases": self.goto_task_new,
+            "task_fund": self.goto_task_cases,
+            "task_compute": self.goto_task_fund,
+            "task_review": self.goto_task_compute,
+            "task_export": self.goto_task_review,
+            "case_edit": self.back_to_task_cases,
+            "claim_edit": self.back_to_case,
+        }
+        handler = back_map.get(cur)
+        if handler is not None:
+            handler()
+            return True
+        return False
 
     def on_pause(self):
         # 切到后台不丢数据：输入已实时保存，返回时继续编辑
@@ -258,9 +361,18 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
     def on_resume(self):
         if self.sm is not None and self.sm.current == "home":
             self.refresh_home()
+        Clock.schedule_once(self._request_redraw, 0.05)
         return True
 
     def on_stop(self):
+        self._dismiss_open_popups()
+        try:
+            from kivy.core.window import Window
+
+            if Window is not None:
+                Window.unbind(on_keyboard=self._on_keyboard)
+        except Exception:
+            pass
         if self.session is not None:
             try:
                 self.session.store.close()
@@ -359,6 +471,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     def lock(self) -> None:
         """锁定并回到登录页：手机借出或离席时避免数据被看到。"""
+        self._dismiss_open_popups()
         if self.session is not None:
             try:
                 self.session.store.close()
@@ -379,6 +492,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     # ---------- 新手引导 ----------
     def open_guide(self, first_run: bool = False) -> None:
+        self._dismiss_open_popups()
         pages = guide_content.guide_pages()
         state = {"i": 0}
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
@@ -389,34 +503,29 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             bold=True,
             color=self.a_main,
             size_hint_y=None,
-            height=dp(26),
+            height=dp(28),
             halign="left",
             valign="middle",
         )
-        title.bind(size=lambda w, v: setattr(w, "text_size", v))
+        title.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(80)), None)))
+        title.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(28), ts[1] + dp(4))))
         from kivy.uix.scrollview import ScrollView
 
-        sv = ScrollView(do_scroll_x=False)
-        body = Label(
-            text="",
-            font_name=self.font_name,
-            font_size=dp(13),
-            color=self.c_text,
-            size_hint_y=None,
-            halign="left",
-            valign="top",
-        )
-        body.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-        body.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
-        sv.add_widget(body)
+        sv = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
+        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6), padding=[dp(2), dp(4), dp(6), dp(8)])
+        body_box.bind(minimum_height=body_box.setter("height"))
+        sv.add_widget(body_box)
         indicator = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(11),
+            font_size=dp(11.5),
             color=self.c_muted,
             size_hint_y=None,
-            height=dp(20),
+            height=dp(22),
+            halign="center",
+            valign="middle",
         )
+        indicator.bind(size=lambda w, v: setattr(w, "text_size", v))
         from .ui_base import GhostButton, PrimaryButton
 
         prev_btn = GhostButton(text="上一步", height=dp(44))
@@ -430,27 +539,55 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         nav.add_widget(close_btn)
         box.add_widget(nav)
         box.add_widget(next_btn)
-        popup = Popup(
+        popup = AppPopup(
             title="新手引导 · 3 分钟上手",
             content=box,
             size_hint=(0.95, 0.9),
-            title_size=dp(15),
-            separator_color=self.a_main,
         )
+
+        def _sync_widths(*_args) -> None:
+            avail = max(sv.width - dp(12), dp(120))
+            title.text_size = (max(box.width - dp(24), dp(120)), None)
+            for child in body_box.children:
+                if isinstance(child, Label):
+                    child.text_size = (avail, None)
+                    child.texture_update()
+                    child.height = max(dp(18), child.texture_size[1] + dp(4))
 
         def render() -> None:
             i = state["i"]
             page_title, page_body = pages[i]
             title.text = page_title
-            body.text = page_body
+            body_box.clear_widgets()
+            # 按段落拆分渲染：避免第 5 页长速查表在安卓高 DPI 下单张纹理超过 GL_MAX_TEXTURE_SIZE(4096px) 变黑/不显示
+            paragraphs = [p for p in page_body.split("\n") if p.strip()]
+            avail = max(sv.width - dp(12), dp(180))
+            for para in paragraphs:
+                lbl = Label(
+                    text=para,
+                    font_name=self.font_name,
+                    font_size=dp(13),
+                    color=self.c_text,
+                    size_hint_y=None,
+                    halign="left",
+                    valign="top",
+                    text_size=(avail, None),
+                )
+                lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
+                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+                lbl.texture_update()
+                lbl.height = max(dp(18), lbl.texture_size[1] + dp(4))
+                body_box.add_widget(lbl)
+            sv.scroll_y = 1.0
             indicator.text = f"第 {i + 1} / {len(pages)} 页"
             prev_btn.disabled = i == 0
-            prev_btn.opacity = 0.4 if i == 0 else 1
+            prev_btn.opacity = 0.45 if i == 0 else 1.0
             next_btn.text = (
                 "填入示例数据，带我走一遍" if i == len(pages) - 1 and self.controller else "我知道了"
                 if i == len(pages) - 1
                 else "下一步"
             )
+            Clock.schedule_once(_sync_widths, 0)
 
         def go(delta: int) -> None:
             state["i"] = min(max(state["i"] + delta, 0), len(pages) - 1)
@@ -464,10 +601,16 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 self.fill_sample_data()
             popup.dismiss()
 
+        def _on_dismiss(*_args) -> None:
+            self._mark_onboard_seen()
+            Clock.schedule_once(self._request_redraw, 0)
+
+        sv.bind(width=_sync_widths)
         prev_btn.bind(on_release=lambda *_: go(-1))
         next_btn.bind(on_release=on_next)
         close_btn.bind(on_release=lambda *_: popup.dismiss())
-        popup.bind(on_dismiss=lambda *_: self._mark_onboard_seen())
+        popup.bind(on_open=lambda *_: Clock.schedule_once(_sync_widths, 0))
+        popup.bind(on_dismiss=_on_dismiss)
         render()
         popup.open()
 
@@ -483,7 +626,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.controller.repo.save_case(case)
         self.controller.refresh()
         self.refresh_home()
-        self.toast("已填入示例案件，可点「新建核算」选它试一遍")
+        self.toast("已填入示例案件，可点「快速计算」或「新建核算」试一遍")
 
     # ---------- 日期选择器 ----------
     def open_date_picker(self, target) -> None:
@@ -523,7 +666,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         foot.add_widget(today_btn)
         foot.add_widget(close_btn)
         box.add_widget(foot)
-        popup = Popup(title="选择日期", content=box, size_hint=(0.95, 0.8), title_size=dp(15))
+        popup = AppPopup(title="选择日期", content=box, size_hint=(0.95, 0.8))
 
         def render() -> None:
             title.text = f"{state['year']} 年 {state['month']} 月"
@@ -568,6 +711,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         next_btn.bind(on_release=lambda *_: shift(1))
         today_btn.bind(on_release=lambda *_: choose(date.today()))
         close_btn.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
         render()
         popup.open()
 
@@ -576,26 +720,31 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
         from kivy.uix.scrollview import ScrollView
 
-        sv = ScrollView(do_scroll_x=False)
-        lbl = Label(
-            text=text,
-            font_name=self.font_name,
-            font_size=dp(12.5),
-            color=self.c_text,
-            size_hint_y=None,
-            halign="left",
-            valign="top",
-        )
-        lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
-        sv.add_widget(lbl)
+        sv = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        body_box.bind(minimum_height=body_box.setter("height"))
+        for line in (text or "").split("\n"):
+            lbl = Label(
+                text=line if line.strip() else " ",
+                font_name=self.font_name,
+                font_size=dp(12.5),
+                color=self.c_text,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(16), ts[1] + dp(2))))
+            body_box.add_widget(lbl)
+        sv.add_widget(body_box)
         box.add_widget(sv)
         from .ui_base import GhostButton
 
         close = GhostButton(text="关闭", height=dp(44))
         box.add_widget(close)
-        popup = Popup(title=title, content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        popup = AppPopup(title=title, content=box, size_hint=(0.95, 0.9))
         close.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
         popup.open()
 
     def confirm(self, title: str, text: str, on_yes) -> None:
@@ -621,7 +770,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         btns.add_widget(no)
         btns.add_widget(yes)
         box.add_widget(btns)
-        popup = Popup(title=title, content=box, size_hint=(0.92, 0.42), title_size=dp(15))
+        popup = AppPopup(title=title, content=box, size_hint=(0.92, 0.45))
 
         def _yes(*_args) -> None:
             popup.dismiss()
@@ -629,6 +778,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
         yes.bind(on_release=_yes)
         no.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
         popup.open()
 
     def toast(self, text: str) -> None:
@@ -652,8 +802,11 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
 
 def load_kv() -> None:
-    """加载 KV 模板（单独成函数，便于无图形环境做语法校验）。"""
-    Builder.load_string(KV)
+    """加载 KV 模板（幂等：避免重复加载导致同一页面叠加多套控件树）。"""
+    global _KV_LOADED
+    if not _KV_LOADED:
+        Builder.load_string(KV)
+        _KV_LOADED = True
 
 
 def main() -> None:

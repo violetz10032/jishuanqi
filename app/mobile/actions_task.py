@@ -14,11 +14,10 @@ from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 
 from .tasks import FACT_NO, FACT_OPTIONS, FACT_UNKNOWN, FACT_YES
-from .ui_base import DangerButton, FormSpinner, FormTextArea, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, FormSpinner, FormTextArea, GhostButton, InfoRow, PrimaryButton, RowButton
 from .ui_util import format_money, parse_date, parse_money
 
 STEP_SCREENS = ("task_new", "task_cases", "task_fund", "task_compute", "task_review", "task_export")
@@ -650,11 +649,12 @@ class TaskMixin:
                 bold=True,
                 color=self.c_text,
                 size_hint_y=None,
-                height=dp(22),
+                height=dp(24),
                 halign="left",
                 valign="middle",
-                text_size=(dp(290), dp(22)),
             )
+            label.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
+            label.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(22), ts[1] + dp(4))))
             why = Label(
                 text=f"为什么：{item['why']}\n怎么办：{item['how']}",
                 font_name=self.font_name,
@@ -663,9 +663,9 @@ class TaskMixin:
                 size_hint_y=None,
                 halign="left",
                 valign="top",
-                text_size=(dp(290), None),
             )
-            why.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(2)))
+            why.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
+            why.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
             spinner = FormSpinner(text=FACT_LABELS.get(item["value"], "未核实"), values=[label for _, label in FACT_OPTIONS])
             spinner.bind(on_text=lambda _w, value, field=item["field"]: self.on_fact_change(field, value))
             row.add_widget(label)

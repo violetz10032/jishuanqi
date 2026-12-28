@@ -290,12 +290,8 @@ KV_TASK = """
                         id: adv_toggle
                         text: "高级设置（分配基数、费用归属） ▾"
                         on_release: root.toggle_adv()
-                    BoxLayout:
-                        orientation: "vertical"
-                        size_hint_y: None
-                        height: self.minimum_height if root.adv_open else 0
-                        opacity: 1 if root.adv_open else 0
-                        spacing: dp(6)
+                    CollapsibleBox:
+                        open: root.adv_open
                         FieldLabel:
                             text: "分配基数"
                         FormSpinner:
@@ -317,12 +313,14 @@ KV_TASK = """
                                 active: True
                                 size_hint_x: None
                                 width: dp(34)
+                                color: app.a_main
                             Label:
                                 text: "优先债权先行受偿"
                                 font_name: app.font_name
                                 font_size: dp(12)
                                 color: app.c_text
                                 halign: "left"
+                                valign: "middle"
                                 text_size: self.size
                         FieldHint:
                             id: priority_first_hint
@@ -335,12 +333,14 @@ KV_TASK = """
                                 id: fee_offsets
                                 size_hint_x: None
                                 width: dp(34)
+                                color: app.a_main
                             Label:
                                 text: "费用冲抵对应债权"
                                 font_name: app.font_name
                                 font_size: dp(12)
                                 color: app.c_text
                                 halign: "left"
+                                valign: "middle"
                                 text_size: self.size
                 Label:
                     id: fund_msg

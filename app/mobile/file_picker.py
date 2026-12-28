@@ -254,7 +254,7 @@ def _desktop_open(on_ready, on_error, accept: str) -> None:
     from kivy.uix.boxlayout import BoxLayout
     from kivy.uix.button import Button
     from kivy.uix.filechooser import FileChooserListView
-    from kivy.uix.popup import Popup
+    from .ui_base import AppPopup as Popup
 
     box = BoxLayout(orientation="vertical", padding=8, spacing=6)
     chooser = FileChooserListView(filters=[f"*{accept}", "*"], path=str(Path.home()))
@@ -283,7 +283,7 @@ def _desktop_save(default_name, source: Path, on_done, on_error) -> None:
     from kivy.uix.boxlayout import BoxLayout
     from kivy.uix.button import Button
     from kivy.uix.filechooser import FileChooserListView
-    from kivy.uix.popup import Popup
+    from .ui_base import AppPopup as Popup
 
     box = BoxLayout(orientation="vertical", padding=8, spacing=6)
     chooser = FileChooserListView(path=str(Path.home()), dirselect=True)

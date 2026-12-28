@@ -15,12 +15,11 @@ from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 
 from ..core.models import DEBTOR_TYPE_LABELS, PRIORITY_LABELS, Claim, Payment, Priority, RateSegment, new_entity_id
 from . import guide as guide_content
-from .ui_base import DangerButton, FormInput, FormSpinner, GhostButton, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, PrimaryButton, RowButton
 from .ui_util import parse_date, parse_money
 
 DEBTOR_LABELS = list(DEBTOR_TYPE_LABELS.values())
