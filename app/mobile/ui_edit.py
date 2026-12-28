@@ -82,7 +82,7 @@ KV_EDIT = """
                             height: dp(46)
                             on_release: app.open_debtor_type_picker()
                     FieldHint:
-                        text: "自然人常见按顺序或参与分配；企业法人适用参与分配或破产审查。点「选类型」可看白话说明。"
+                        text: "自然人/其他组织财产不足且符合条件时可审查参与分配；企业法人原则上不适用参与分配（须核实是否涉破产及措施顺位）。"
                 Card:
                     GhostButton:
                         id: adv_toggle

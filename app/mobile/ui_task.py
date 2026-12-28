@@ -234,7 +234,34 @@ KV_TASK = """
                     FieldHint:
                         text: "如评估费、拍卖费、保管费等；费用按全部已确认资金来源核验，执行费先行扣除。"
                     FieldLabel:
-                        text: "分配计算模式"
+                        text: "分配计算模式（按已识别规则与程序条件确定）"
+                    InfoRow:
+                        id: fund_mode_guide
+                        text: "系统会先识别被执行人主体类型、参与分配条件与优先权，再提示适用方式。"
+                    CollapsibleBox:
+                        id: fund_part_box
+                        open: root.part_open
+                        FieldLabel:
+                            text: "是否符合参与分配条件？（自然人/其他组织多笔普通债权须先核实）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(6)
+                            ChoicePill:
+                                id: fund_part_yes
+                                text: "符合参与分配"
+                                active: False
+                                on_release: app.set_fund_participation_status("yes")
+                            ChoicePill:
+                                id: fund_part_no
+                                text: "未进入参与分配"
+                                active: False
+                                on_release: app.set_fund_participation_status("no")
+                            ChoicePill:
+                                id: fund_part_unknown
+                                text: "不清楚"
+                                active: True
+                                on_release: app.set_fund_participation_status("unknown")
                     BoxLayout:
                         size_hint_y: None
                         height: dp(46)
@@ -245,13 +272,14 @@ KV_TASK = """
                             values: ("按债权比例分配", "按执行措施先后顺序受偿")
                             on_text: app.on_mode_change(self.text)
                         GhostButton:
-                            text: "选方式"
+                            text: "查看依据"
                             size_hint_x: None
-                            width: dp(74)
+                            width: dp(84)
                             height: dp(46)
                             on_release: app.open_fund_mode_picker()
                     FieldHint:
-                        text: "钱不够清偿全部债务时一般按比例；法律或判决要求排先后时选顺序受偿。点「选方式」看通俗说明。"
+                        id: fund_mode_hint
+                        text: "法定清偿顺序由主体类型、参与分配条件与优先权决定；点「查看依据」核对适用条件。"
                 Card:
                     SectionHead:
                         text: "是否有特殊资金或复杂情况？"

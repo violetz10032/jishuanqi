@@ -697,10 +697,11 @@ class ChoicePill(RoundedButton):
 
 
 class BaseScreen(Screen):
-    """带「高级设置」与「特殊情况」折叠状态的页面基类。"""
+    """带「高级设置」「特殊情况」与「参与分配条件」折叠状态的页面基类。"""
 
     adv_open = BooleanProperty(False)
     special_open = BooleanProperty(False)
+    part_open = BooleanProperty(False)
 
     def toggle_adv(self) -> None:
         self.adv_open = not self.adv_open

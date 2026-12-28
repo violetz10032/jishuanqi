@@ -499,6 +499,53 @@ class TaskMixin:
         else:
             self.set_fund_special_state(getattr(self, "_fund_special_state", "unknown"))
 
+    def set_fund_participation_status(self, status: str) -> None:
+        """第 3 步自然人/其他组织多笔普通债权的参与分配条件三态判断（yes / no / unknown）。"""
+        self._fund_part_status = status if status in ("yes", "no", "unknown") else "unknown"
+        assess = self._sync_fund_mode_guide()
+        if assess.get("auto_determined") and assess.get("recommended_mode") and self.controller and self.controller.task:
+            self.controller.save_task(mode=assess["recommended_mode"])
+            self.toast(f"已按识别规则同步：{assess.get('rule_ref', '')}")
+        else:
+            self.toast("适用条件待核实，系统不自动下法律结论")
+
+    def _sync_fund_mode_guide(self) -> dict:
+        if self.sm is None or self.controller is None or not self.sm.has_screen("task_fund"):
+            return {}
+        screen = self.sm.get_screen("task_fund")
+        part_status = getattr(self, "_fund_part_status", "unknown")
+        assess = self.controller.assess_distribution_options(
+            cases=self.controller.task_cases(),
+            participation_status=part_status,
+        )
+        screen.ids.fund_mode_guide.text = assess["summary"]
+        screen.part_open = bool(assess.get("needs_participation_check"))
+        screen.ids.fund_part_yes.active = part_status == "yes"
+        screen.ids.fund_part_no.active = part_status == "no"
+        screen.ids.fund_part_unknown.active = part_status == "unknown"
+
+        mode_map = {"proportional": "按债权比例分配", "sequential": "按执行措施先后顺序受偿"}
+        allowed_labels = tuple(mode_map[m] for m in assess["allowed_modes"] if m in mode_map)
+        if assess.get("auto_determined") and assess.get("recommended_mode") in mode_map:
+            rec_label = mode_map[assess["recommended_mode"]]
+            screen.ids.fund_mode.values = allowed_labels or (rec_label,)
+            screen.ids.fund_mode.text = rec_label
+            screen.ids.fund_mode.disabled = len(screen.ids.fund_mode.values) <= 1
+        else:
+            # 复杂标的物/多主体模式或条件待核实：禁止随意切换法定顺序，提示按复核/规则核实
+            screen.ids.fund_mode.values = allowed_labels or ("按债权比例分配", "按执行措施先后顺序受偿")
+            screen.ids.fund_mode.disabled = not bool(allowed_labels)
+
+        parts = []
+        if assess.get("rule_ref"):
+            parts.append(f"参考规则：{assess['rule_ref']}")
+        if assess.get("verify_hint"):
+            parts.append(assess["verify_hint"])
+        elif assess.get("lock_reason"):
+            parts.append(assess["lock_reason"])
+        screen.ids.fund_mode_hint.text = "；".join(parts) or "法定清偿顺序须依据主体类型、参与分配条件与相关权利核实。"
+        return assess
+
     def sync_fund_form(self) -> None:
         if self.sm is None or self.controller is None or self.controller.task is None:
             return
@@ -516,6 +563,7 @@ class TaskMixin:
         self._sync_fund_input_mode()
         self._sync_priority_toggle()
         self._sync_fund_special_state()
+        self._sync_fund_mode_guide()
 
     def on_mode_change(self, label: str) -> None:
         if self.controller is None or self.controller.task is None:

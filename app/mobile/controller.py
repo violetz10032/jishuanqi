@@ -20,6 +20,7 @@ from typing import Any
 from ..core.distribution import (
     BASIS_PRINCIPAL,
     MODE_PROPORTIONAL,
+    MODE_SEQUENTIAL,
     TIE_LARGEST_REMAINDER,
     DistributionRequest,
     DistributionResult,
@@ -37,7 +38,10 @@ from ..core.models import (
     ASSET_STATUS_RECEIVED,
     ASSET_STATUS_UNKNOWN,
     ASSET_TYPE_LABELS,
+    DEBTOR_LEGAL_PERSON,
     DEBTOR_NATURAL,
+    DEBTOR_OTHER_ORG,
+    DEBTOR_TYPE_LABELS,
     FUND_SOURCE_ASSET,
     FUND_SOURCE_COMMON,
     FUND_SOURCE_LABELS,
@@ -48,6 +52,7 @@ from ..core.models import (
     LIABILITY_JOINT,
     LIABILITY_JOINT_SEVERAL,
     LIABILITY_SOLE,
+    PRIORITY_LABELS,
     AssetExpense,
     Case,
     Claim,
@@ -1864,6 +1869,236 @@ class MobileController:
             "eligibility": eligibility,
         }
 
+    def assess_distribution_options(
+        self,
+        *,
+        cases: list | None = None,
+        assets: list | None = None,
+        relations: list | None = None,
+        fund_sources: list | None = None,
+        unknown_amount: Decimal | str | None = None,
+        participation_status: str = "unknown",
+    ) -> dict[str, Any]:
+        """先识别案件类型、主体类型、参与分配条件与相关权利，再给出适用的分配计算选项。
+
+        设计约束（只读判断，不改动核心计算引擎，不自动下法律结论）：
+        - 单笔普通债权（无优先权/无复杂因素）：不存在多债权竞争顺序，自动确定计算方式，无需用户手动选择；
+        - 企业法人多笔普通债权：依据 R-02（《民诉法解释》第514条）原则上不适用参与分配，
+          若各案已填执行措施日期则对应按执行措施顺序试算，若缺措施日期则标记无法确定并提示先核实补录；
+        - 自然人/其他组织多笔普通债权：依据 R-01（《民诉法解释》第506–508条），先判断是否符合参与分配条件；
+          未核实（「不清楚」）时不擅自以默认值替代法律判断，明确提示人工核实；
+        - 存在优先权、标的物、多被执行人、混合主体、来源不明款或破产/刑民交叉已确认存在时，
+          不提供随意自选法定顺序，明确提示核实或转入完整计算。
+        """
+        case_list = list(cases) if cases is not None else self.task_cases()
+        asset_list = list(assets) if assets is not None else (self.task_assets() if self.task is not None else [])
+        rel_list = list(relations) if relations is not None else (self.liabilities() if self.task is not None else [])
+        src_list = list(fund_sources) if fund_sources is not None else (self.task_fund_sources() if self.task is not None else [])
+        unk = (
+            q2(D(unknown_amount))
+            if unknown_amount not in (None, "")
+            else (q2(D(self.task.unknown_fund_amount or "0")) if self.task is not None else ZERO)
+        )
+        part = participation_status if participation_status in ("yes", "no", "unknown") else "unknown"
+        facts = dict(self.task.facts) if self.task is not None else {}
+
+        claims = [cl for c in case_list for cl in c.claims]
+        debtor_types = sorted({(c.debtor_type or "").strip() for c in case_list if (c.debtor_type or "").strip()})
+        debtor_type_labels = [DEBTOR_TYPE_LABELS.get(dt, dt) for dt in debtor_types]
+        has_priority = any(not cl.priority.is_none for cl in claims)
+        debtors = sorted({(c.debtor or "").strip() for c in case_list if (c.debtor or "").strip()})
+        missing_measure_cases = [c.case_no for c in case_list if c.claims and c.measure_date is None]
+
+        base = {
+            "claim_count": len(claims),
+            "case_count": len(case_list),
+            "debtor_types": debtor_types,
+            "debtor_type_labels": debtor_type_labels,
+            "has_priority": has_priority,
+            "participation_status": part,
+            "needs_participation_check": False,
+            "auto_determined": False,
+            "can_user_choose_mode": False,
+            "allowed_modes": [],
+            "recommended_mode": None,
+            "rule_ref": "",
+            "summary": "",
+            "verify_hint": "",
+            "lock_reason": "",
+            "status": "undetermined",
+        }
+
+        if not claims:
+            base["summary"] = "尚未选择带债权的案件，无法识别适用分配规则。"
+            base["verify_hint"] = "请先勾选或新增案件与债权。"
+            base["lock_reason"] = "缺少案件与债权信息，不能选择分配顺序。"
+            return base
+
+        if facts.get("bankruptcy_accepted") == "yes" or facts.get("cross_criminal") == "yes":
+            base["summary"] = "已标记存在破产受理或刑事涉财产执行，普通民事执行分配顺序不再直接适用。"
+            base["verify_hint"] = "请先人工核实破产受理裁定或刑事涉案财物处置函件，暂停自动确定分配方式。"
+            base["lock_reason"] = "涉及破产受理或刑民交叉，禁止自行选择普通清偿顺序。"
+            return base
+
+        if len(debtors) > 1 or asset_list or rel_list or unk > ZERO or len(src_list) > 1:
+            base["summary"] = "当前涉及多被执行人、执行标的物、多笔/不明资金或复杂责任关系，须按完整流程分别核算。"
+            base["verify_hint"] = "请先核对标的物权属、优先权、各被执行人责任关系与逐笔资金来源。"
+            base["lock_reason"] = "存在复杂财产/主体情形，不能简单自选单一清偿顺序。"
+            return base
+
+        if len(debtor_types) != 1:
+            type_desc = "、".join(debtor_type_labels) if debtor_type_labels else "未填写"
+            base["summary"] = f"被执行人主体类型不唯一或未明确（当前：{type_desc}），无法确定法定分配方式。"
+            base["verify_hint"] = "请核对被执行人身份或营业执照，确认是自然人、其他组织还是企业法人，并避免混选不同主体案件。"
+            base["lock_reason"] = "主体类型不明确或混杂，禁止自行选择法定清偿顺序。"
+            return base
+
+        dtype = debtor_types[0]
+        dtype_label = DEBTOR_TYPE_LABELS.get(dtype, dtype)
+
+        if has_priority:
+            base["summary"] = f"当前包含优先受偿债权（被执行人：{dtype_label}），须先就对应标的物审查优先权顺位与限额。"
+            base["verify_hint"] = "请核对优先权对应的具体执行标的物、登记情况、法定顺位与最高受偿限额，不能当作普通债权直接分配。"
+            base["lock_reason"] = "存在优先受偿债权，须先关联标的物并由完整流程按法定优先顺序处理。"
+            return base
+
+        # 1) 单笔普通债权：无多债权清偿顺序冲突，系统自动确定，无需用户选择
+        if len(claims) == 1:
+            base.update(
+                {
+                    "status": "single_claim",
+                    "auto_determined": True,
+                    "can_user_choose_mode": False,
+                    "allowed_modes": [MODE_PROPORTIONAL],
+                    "recommended_mode": MODE_PROPORTIONAL,
+                    "rule_ref": "单一普通债权（无多债权顺位竞争）",
+                    "summary": f"已自动识别：被执行人为{dtype_label}，仅 1 笔普通债权（无优先权），无需选择多债权分配顺序，系统自动核算。",
+                    "verify_hint": "",
+                    "lock_reason": "单一普通债权不涉及多债权清偿顺序切换。",
+                }
+            )
+            return base
+
+        # 2) 企业法人多笔普通债权：依据 R-02，原则上不适用参与分配
+        if dtype == DEBTOR_LEGAL_PERSON:
+            if missing_measure_cases:
+                base.update(
+                    {
+                        "status": "undetermined",
+                        "auto_determined": False,
+                        "can_user_choose_mode": False,
+                        "allowed_modes": [],
+                        "recommended_mode": None,
+                        "rule_ref": "R-02（企业法人不适用参与分配）",
+                        "summary": (
+                            f"已识别：被执行人为企业法人（{len(claims)} 笔普通债权），原则上不适用参与分配；"
+                            f"但有 {len(missing_measure_cases)} 个案件未填查封/扣押/冻结日期，尚无法确定先后顺序。"
+                        ),
+                        "verify_hint": (
+                            f"请核实以下案件的执行措施日期：{', '.join(missing_measure_cases[:3])}"
+                            "；同时核实被执行人是否具备执转破条件或已被受理破产。"
+                        ),
+                        "lock_reason": "企业法人多笔债权缺少执行措施日期，须先核实补录，禁止随意选择分配方式。",
+                    }
+                )
+                return base
+            base.update(
+                {
+                    "status": "guided_sequential",
+                    "auto_determined": True,
+                    "can_user_choose_mode": False,
+                    "allowed_modes": [MODE_SEQUENTIAL],
+                    "recommended_mode": MODE_SEQUENTIAL,
+                    "rule_ref": "R-02（《民诉法解释》第514条、《执行规定》第55条）",
+                    "summary": (
+                        f"已自动识别：被执行人为企业法人（{len(claims)} 笔普通债权，已录措施日期），"
+                        "依据 R-02 原则上不适用参与分配，系统按执行措施先后顺序试算（不提供随意改为按比例分配）。"
+                    ),
+                    "verify_hint": "正式定案前须人工核实：被执行人确系企业法人、各案查封/扣押/冻结日期无误、且未被裁定受理破产。",
+                    "lock_reason": "企业法人原则上不适用参与分配，不可随意切换为按比例分配。",
+                }
+            )
+            return base
+
+        # 3) 自然人 / 其他组织多笔普通债权：先核实是否符合参与分配条件（R-01），绝不用默认值代替法律判断
+        base["needs_participation_check"] = True
+        if part == "yes":
+            base.update(
+                {
+                    "status": "guided_proportional",
+                    "auto_determined": True,
+                    "can_user_choose_mode": False,
+                    "allowed_modes": [MODE_PROPORTIONAL],
+                    "recommended_mode": MODE_PROPORTIONAL,
+                    "rule_ref": "R-01（《民诉法解释》第506–508条）",
+                    "summary": (
+                        f"已识别：被执行人为{dtype_label}（{len(claims)} 笔普通债权），且您已标记符合参与分配条件；"
+                        "参考 R-01 按债权比例试算。"
+                    ),
+                    "verify_hint": "正式定案前仍须核实：被执行人确无其他财产可供清偿、参与分配申请符合期限与执行依据要求。",
+                    "lock_reason": "已按参与分配条件确定比例试算；如不符合参与分配，请先修改参与分配条件判断。",
+                }
+            )
+            return base
+        if part == "no":
+            if missing_measure_cases:
+                base.update(
+                    {
+                        "status": "undetermined",
+                        "auto_determined": False,
+                        "can_user_choose_mode": False,
+                        "allowed_modes": [],
+                        "recommended_mode": None,
+                        "rule_ref": "未进入参与分配程序（须核对执行措施日期）",
+                        "summary": (
+                            f"您已标记未进入参与分配程序，但有 {len(missing_measure_cases)} 个案件未填写查封/扣押/冻结日期，"
+                            "尚无法确定清偿先后。"
+                        ),
+                        "verify_hint": f"请先核实并补填执行措施日期：{', '.join(missing_measure_cases[:3])}，或人工核实是否应启动参与分配。",
+                        "lock_reason": "缺少执行措施日期，不能自动确定顺序受偿结果。",
+                    }
+                )
+                return base
+            base.update(
+                {
+                    "status": "guided_sequential",
+                    "auto_determined": True,
+                    "can_user_choose_mode": False,
+                    "allowed_modes": [MODE_SEQUENTIAL],
+                    "recommended_mode": MODE_SEQUENTIAL,
+                    "rule_ref": "未进入参与分配程序（按执行措施先后顺序试算）",
+                    "summary": (
+                        f"已识别：被执行人为{dtype_label}（{len(claims)} 笔普通债权），您已标记未进入参与分配程序，"
+                        "按已录入的执行措施先后顺序试算。"
+                    ),
+                    "verify_hint": "正式定案前须人工核实：确未收到合格参与分配申请、各案查封/扣押/冻结日期准确且无优先权冲突。",
+                    "lock_reason": "已按未进入参与分配情形锁定顺序试算；如符合参与分配请先更正前置条件。",
+                }
+            )
+            return base
+
+        # part == "unknown"：未确认参与分配条件，明确提示人工核实，不自动下法律结论
+        base.update(
+            {
+                "status": "undetermined",
+                "auto_determined": False,
+                "can_user_choose_mode": False,
+                "allowed_modes": [],
+                "recommended_mode": None,
+                "rule_ref": "R-01 / 程序条件待核实",
+                "summary": (
+                    f"已识别：被执行人为{dtype_label}，涉及 {len(claims)} 笔普通债权；"
+                    "当前尚未核实是否符合参与分配条件，系统不会自动下法律结论。"
+                ),
+                "verify_hint": (
+                    "请先核实：被执行人财产是否不能清偿全部债务，且其他债权人是否已依法申请参与分配。"
+                    "确认后再点选对应条件；尚未核实时仅可生成草稿参考，不得直接作为正式分配方案。"
+                ),
+                "lock_reason": "缺少参与分配适用条件判断，不允许自行随意选择法定清偿顺序。",
+            }
+        )
+        return base
+
     def quick_mode_check(
         self,
         *,
@@ -1873,7 +2108,7 @@ class MobileController:
         fund_sources: list | None = None,
         unknown_amount: Decimal | str | None = None,
     ) -> dict[str, Any]:
-        """判断当前案件与资金是否符合「快速计算」边界；复杂情形一律提示转入完整计算。"""
+        """判断当前案件与资金是否符合「快速计算」边界；复杂情形一律返回四要素结构化风险说明并提示转入完整计算。"""
         case_list = list(cases) if cases is not None else self.task_cases()
         asset_list = list(assets) if assets is not None else (self.task_assets() if self.task is not None else [])
         rel_list = list(relations) if relations is not None else (self.liabilities() if self.task is not None else [])
@@ -1884,6 +2119,7 @@ class MobileController:
             else (q2(D(self.task.unknown_fund_amount or "0")) if self.task is not None else ZERO)
         )
         reasons: list[str] = []
+        issues: list[dict[str, str]] = []
         debtors: list[str] = []
         for c in case_list:
             d = (c.debtor or "").strip()
@@ -1899,25 +2135,105 @@ class MobileController:
                 if d and d not in debtors:
                     debtors.append(d)
 
-        if not case_list or not any(c.claims for c in case_list):
-            reasons.append("尚未找到可核算的案件与债权，请先添加案件或转入「完整计算」。")
-        elif len(debtors) == 0:
-            reasons.append("案件未填写被执行人，资金归属不明，请补充被执行人或转入「完整计算」。")
-        elif len(debtors) > 1:
-            reasons.append(
-                f"涉及多个被执行人（{'、'.join(debtors)}），须明确责任关系与各自资金归属，请转入「完整计算」。"
+        def _add_issue(code: str, reason: str, problem: str, why: str, verify: str, next_step: str) -> None:
+            reasons.append(reason)
+            issues.append(
+                {
+                    "code": code,
+                    "problem": problem,
+                    "why": why,
+                    "verify": verify,
+                    "next_step": next_step,
+                }
             )
+
+        if not case_list or not any(c.claims for c in case_list):
+            _add_issue(
+                "NO_CLAIMS",
+                "尚未找到可核算的案件与债权，请先添加案件或转入「完整计算」。",
+                "当前还没有带债权的执行案件。",
+                "缺少本金、计息起算日等基础债权信息，无法计算剩余债权与分配额。",
+                "请核对生效法律文书中的案号、债权人、本金与利息约定。",
+                "点击「新增 / 管理案件」录入案件与债权，或点击「勾选案件 / 看详情」选择已有案件。",
+            )
+        elif len(debtors) == 0:
+            _add_issue(
+                "MISSING_DEBTOR",
+                "案件未填写被执行人，资金归属不明，请补充被执行人或转入「完整计算」。",
+                "所选案件未填写被执行人姓名或单位全称。",
+                "无法确认到账款项归属主体，也无法判断应适用的主体分配规则。",
+                "请核对执行依据中的被执行人全称及主体类型（自然人/其他组织/企业法人）。",
+                "点击「新增 / 管理案件」补全被执行人信息后再计算。",
+            )
+        elif len(debtors) > 1:
+            joined = "、".join(debtors)
+            _add_issue(
+                "MULTI_DEBTOR",
+                f"涉及多个被执行人（{joined}），须明确责任关系与各自资金归属，请转入「完整计算」。",
+                f"同时涉及多个被执行人（{joined}）。",
+                "不同被执行人的财产不能仅因进入同一任务就混合分配，否则会导致错误串用资金。",
+                "请核实各被执行人是单独责任、连带责任、按份责任还是担保责任，以及每笔资金分别归属谁。",
+                "点击「转入完整计算」→ 第 3 步打开「责任关系（多被执行人）」与「资金来源明细」逐项登记并核实。",
+            )
+
+        debtor_types = sorted({(c.debtor_type or "").strip() for c in case_list if c.claims and (c.debtor_type or "").strip()})
+        if len(debtor_types) > 1:
+            t_labels = "、".join(DEBTOR_TYPE_LABELS.get(t, t) for t in debtor_types)
+            _add_issue(
+                "MIXED_DEBTOR_TYPES",
+                f"所选案件包含不同主体类型（{t_labels}），适用分配规则不同，请核实后转入「完整计算」。",
+                f"所选案件混杂了不同被执行人主体类型（{t_labels}）。",
+                "自然人/其他组织与企业法人适用的参与分配及清偿顺序规则不同，不能套用同一种简单计算方式。",
+                "请核对各案被执行人的真实身份或营业执照，确认是否错把不同主体的案件选在一起。",
+                "点击「勾选案件 / 看详情」核对拆分，或点击「转入完整计算」分别核实处理。",
+            )
+
         if asset_list:
-            reasons.append(f"已录入 {len(asset_list)} 项执行标的物，涉及标的物处置款与剩余款项处理，请转入「完整计算」。")
+            _add_issue(
+                "HAS_ASSETS",
+                f"已录入 {len(asset_list)} 项执行标的物，涉及标的物处置款与剩余款项处理，请转入「完整计算」。",
+                f"已录入 {len(asset_list)} 项房产/车辆/股权等执行标的物。",
+                "标的物处置款须单独扣除处置费用并优先清偿对应优先权，且剩余款项是否并入普通池需人工确认。",
+                "请核对每项标的物的权属、实际到账金额、处置费用以及剩余款项处理意见。",
+                "点击「转入完整计算」→ 第 3 步在「执行标的物与资金来源」中逐项核对确认。",
+            )
+
         if len(src_list) > 1 or any(s.source_type != FUND_SOURCE_COMMON for s in src_list) or unk > ZERO:
-            reasons.append("存在多笔资金来源、标的物资金或来源不明款项，请转入「完整计算」逐笔登记并核实。")
-        if any(not cl.priority.is_none for c in case_list for cl in c.claims):
-            reasons.append("存在优先权债权（抵押/质押/留置/工程款等），须关联标的物并核对顺位与限额，请转入「完整计算」。")
+            _add_issue(
+                "COMPLEX_FUNDS",
+                "存在多笔资金来源、标的物资金或来源不明款项，请转入「完整计算」逐笔登记并核实。",
+                "存在多笔不同资金来源、标的物处置款或来源/归属尚未明确的款项。",
+                "来源不明的款项依法不得参与任何分配；多笔不同归属的款项直接合并易造成重复计入或串户分配。",
+                "请核对银行回单或案款专户流水，逐笔确认金额、来源、对应被执行人及核实状态。",
+                "点击「转入完整计算」→ 第 3 步打开「资金来源明细」逐笔登记并完成核实。",
+            )
+
+        prio_claims = [cl for c in case_list for cl in c.claims if not cl.priority.is_none]
+        if prio_claims:
+            prio_names = "、".join(sorted({PRIORITY_LABELS.get(cl.priority.type, cl.priority.type) for cl in prio_claims}))
+            _add_issue(
+                "HAS_PRIORITY",
+                f"存在优先权债权（{prio_names}），须关联标的物并核对顺位与限额，请转入「完整计算」。",
+                f"检测到 {len(prio_claims)} 笔优先受偿债权（{prio_names}）。",
+                "优先债权依法仅就对应标的物按法定顺位与限额优先受偿，不能并入普通债权直接分摊。",
+                "请核对优先权对应的具体执行标的物、是否已办理登记、法定顺位及最高受偿限额。",
+                "点击「转入完整计算」→ 第 3 步录入对应标的物，并在第 2 步债权页关联标的物并核对确认。",
+            )
+
         if rel_list:
-            reasons.append("已录入多主体责任关系，请转入「完整计算」核对确认。")
+            _add_issue(
+                "HAS_LIABILITIES",
+                "已录入多主体责任关系，请转入「完整计算」核对确认。",
+                f"已录入 {len(rel_list)} 条多被执行人责任关系记录。",
+                "涉及连带、按份或担保责任时须按责任范围限制受偿对象与金额，不能按单一普通债务直接分配。",
+                "请核对各责任关系的执行依据、责任份额及人工核对状态。",
+                "点击「转入完整计算」→ 第 3 步打开「责任关系（多被执行人）」逐条核对后再核算。",
+            )
+
         return {
             "eligible": not reasons,
             "reasons": reasons,
+            "issues": issues,
             "recommend_full": bool(reasons),
             "debtors": debtors,
         }
@@ -1979,6 +2295,7 @@ class MobileController:
                 "ok": False,
                 "escalate_to_full": True,
                 "reasons": list(eligibility["reasons"]),
+                "issues": list(eligibility.get("issues", [])),
                 "workflow": None,
                 "distribution": None,
                 "draft": True,

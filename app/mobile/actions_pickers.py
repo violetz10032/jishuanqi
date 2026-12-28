@@ -25,15 +25,15 @@ from .ui_util import format_money
 MODE_OPTIONS: tuple[dict[str, str], ...] = (
     {
         "value": "按债权比例分配",
-        "title": "按债权比例分配",
-        "desc": "钱不够还清所有人时，按各债权所占比例公平分摊（最常见）。",
-        "badge": "推荐",
+        "title": "按债权比例分配（参与分配情形）",
+        "desc": "适用于自然人/其他组织财产不足且符合参与分配程序条件时，在扣除执行费用并清偿优先权后对普通债权按比例试算（是否准许参与分配须人工核实）。",
+        "badge": "参与分配",
     },
     {
         "value": "按执行措施先后顺序受偿",
-        "title": "按执行措施先后顺序受偿",
-        "desc": "按查封、扣押、冻结的先后顺序依次还清，先查封的先拿钱。",
-        "badge": "按顺序",
+        "title": "按执行措施先后顺序受偿（特定法定情形）",
+        "desc": "适用于企业法人不进入破产程序或依法不适用参与分配时，在扣除执行费用并清偿优先权后按查封、扣押、冻结措施先后顺序试算（须核对措施日期，不替代法定优先权或破产程序）。",
+        "badge": "按措施顺位",
     },
 )
 
@@ -41,21 +41,21 @@ BASIS_OPTIONS: tuple[dict[str, str], ...] = (
     {
         "value": "按尚未清偿本金",
         "title": "按尚未清偿本金",
-        "desc": "只按还没还清的本金比例来分（一般实践默认做法）。",
-        "badge": "默认",
+        "desc": "按尚未清偿本金数额计算比例基数；具体口径仍须结合法院实务及复核确认。",
+        "badge": "本金基数",
     },
     {
         "value": "按剩余债权总额",
         "title": "按剩余债权总额",
-        "desc": "把本金、一般利息、加倍利息等剩余总额合在一起算比例。",
-        "badge": "含利息",
+        "desc": "把本金、一般利息、加倍利息等剩余总额合计作为比例基数。",
+        "badge": "总额基数",
     },
 )
 
 DEBTOR_TYPE_DESCRIPTIONS: dict[str, str] = {
-    "自然人": "个人被执行人；多个普通债权时，常见按执行措施先后顺序或参与分配。",
-    "其他组织": "个体工商户、合伙企业等非法人组织；分配规则需结合实际核对。",
-    "企业法人": "公司等企业法人；财产不足时一般走参与分配或移送破产审查。",
+    "自然人": "个人被执行人：财产不足清偿全部债务且符合法定条件时，可审查适用参与分配（R-01）；未进入参与分配等情形须结合程序审查核实。",
+    "其他组织": "个体工商户、合伙企业等非法人组织：财产不足且符合法定条件时，可审查适用参与分配（R-01），具体须人工核实。",
+    "企业法人": "公司等企业法人：原则上不适用参与分配（R-02）；如不移送破产或法院不受理破产，普通债权须核对查封/扣押/冻结先后顺序并人工核实。",
 }
 
 PRIORITY_DESCRIPTIONS: dict[str, str] = {
@@ -361,22 +361,100 @@ class PickerMixin:
         _render()
         popup.open()
 
+    # ---------- 结构化复杂风险四要素格式化 ----------
+    @staticmethod
+    def format_complex_issues(issues: list[dict[str, str]], *, header: str = "") -> str:
+        """按「发现问题 / 为何不能直接计算 / 需要核实 / 下一步操作」四要素清晰呈现复杂风险。"""
+        if not issues:
+            return ""
+        blocks: list[str] = []
+        if header:
+            blocks.append(header)
+        for idx, item in enumerate(issues, start=1):
+            prefix = f"（{idx}）" if len(issues) > 1 else ""
+            blocks.append(
+                f"{prefix}【发现问题】{item.get('problem', '')}\n"
+                f"【为何不能直接计算】{item.get('why', '')}\n"
+                f"【需要核实】{item.get('verify', '')}\n"
+                f"【下一步操作】{item.get('next_step', '')}"
+            )
+        return "\n\n".join(blocks)
+
+    def _open_guided_mode_picker(
+        self,
+        *,
+        cases: list,
+        current_label: str,
+        participation_status: str,
+        on_pick: Callable[[str], None],
+        allow_override: bool = False,
+    ) -> None:
+        """先识别案件类型、主体类型、参与分配条件与相关权利，再决定提供适用选项或提示人工核实。
+
+        不允许在缺少适用条件判断时让用户随意自选法定清偿顺序。
+        """
+        assess = self.controller.assess_distribution_options(
+            cases=cases,
+            participation_status=participation_status,
+        )
+        mode_to_label = {
+            "proportional": "按债权比例分配",
+            "sequential": "按执行措施先后顺序受偿",
+        }
+        allowed_labels = {mode_to_label[m] for m in assess["allowed_modes"] if m in mode_to_label}
+
+        # 适用条件不明确时：禁止随意选择法定清偿顺序，弹出明确的人工核实提示
+        if not allowed_labels:
+            lines = [
+                f"识别结果：{assess['summary']}",
+                "",
+                f"为什么暂不提供自选清偿顺序：{assess['lock_reason']}",
+                "",
+                f"请先核实：{assess['verify_hint']}",
+            ]
+            if assess.get("needs_participation_check"):
+                lines.append("")
+                lines.append("操作指引：请返回页面在「参与分配条件」中选择「符合参与分配」或「未进入参与分配」；若仍不确定，请人工核实后再确定方案。")
+            self._text_popup("适用分配条件待核实（不自动下结论）", "\n".join(lines))
+            return
+
+        # 已识别出唯一适用模式时：仅展示符合已识别条件的选项，不提供与主体/程序条件冲突的随意切换
+        filtered = [opt for opt in MODE_OPTIONS if opt["value"] in allowed_labels]
+        subtitle_parts = [f"已识别条件：{assess['summary']}"]
+        if assess.get("rule_ref"):
+            subtitle_parts.append(f"参考规则：{assess['rule_ref']}")
+        if assess.get("verify_hint"):
+            subtitle_parts.append(f"核实提醒：{assess['verify_hint']}")
+        if not allow_override and assess.get("lock_reason"):
+            subtitle_parts.append(f"说明：{assess['lock_reason']}")
+
+        self.open_option_picker(
+            "当前适用的分配计算方式",
+            filtered,
+            current=current_label,
+            subtitle="\n".join(subtitle_parts),
+            on_pick=on_pick,
+        )
+
     # ---------- 快速计算：分配方式 & 分配基数弹窗 ----------
     def open_quick_mode_picker(self) -> None:
-        if self.sm is None or not self.sm.has_screen("quick_calc"):
+        if not self.require_login() or self.sm is None or not self.sm.has_screen("quick_calc"):
             return
         screen = self.sm.get_screen("quick_calc")
+        active_ids = list(getattr(self, "_quick_active_case_ids", []) or [])
+        cases = [c for c in self.controller.cases if c.id in set(active_ids)] if active_ids else []
+        part_status = getattr(self, "_quick_part_status", "unknown")
 
         def _picked(val: str) -> None:
             screen.ids.quick_mode.text = val
             self._schedule_quick_auto_calc(delay=0.05)
 
-        self.open_option_picker(
-            "选择分配方式",
-            list(MODE_OPTIONS),
-            current=screen.ids.quick_mode.text,
-            subtitle="选好后自动回填并更新结果；如不确定法律适用规则，请先人工核实。",
+        self._open_guided_mode_picker(
+            cases=cases,
+            current_label=screen.ids.quick_mode.text,
+            participation_status=part_status,
             on_pick=_picked,
+            allow_override=False,
         )
 
     def open_quick_basis_picker(self) -> None:
@@ -392,7 +470,7 @@ class PickerMixin:
             "选择分配基数",
             list(BASIS_OPTIONS),
             current=screen.ids.quick_basis.text,
-            subtitle="仅影响「按债权比例分配」时的计算分母，一般保持默认即可。",
+            subtitle="仅影响按比例试算时的基数口径，须结合生效文书及本地法院规范核对。",
             on_pick=_picked,
         )
 
@@ -432,20 +510,23 @@ class PickerMixin:
         )
 
     def open_fund_mode_picker(self) -> None:
-        if self.sm is None or not self.sm.has_screen("task_fund"):
+        if not self.require_login() or self.sm is None or not self.sm.has_screen("task_fund"):
             return
         screen = self.sm.get_screen("task_fund")
+        cases = self.controller.task_cases()
 
         def _picked(val: str) -> None:
             screen.ids.fund_mode.text = val
             self.on_mode_change(val)
 
-        self.open_option_picker(
-            "选择分配方式",
-            list(MODE_OPTIONS),
-            current=screen.ids.fund_mode.text,
-            subtitle="按执行款实际情况选择；如涉及多主体或标的物优先权，仍以法定顺序为准。",
+        # 第 3 步先按已纳入案件识别主体类型与相关权利
+        part_status = getattr(self, "_fund_part_status", "unknown")
+        self._open_guided_mode_picker(
+            cases=cases,
+            current_label=screen.ids.fund_mode.text,
+            participation_status=part_status,
             on_pick=_picked,
+            allow_override=False,
         )
 
     def open_fund_basis_picker(self) -> None:
@@ -456,7 +537,7 @@ class PickerMixin:
             "选择分配基数",
             list(BASIS_OPTIONS),
             current=screen.ids.fund_basis.text,
-            subtitle="按比例分配时的基数口径，一般选「按尚未清偿本金」。",
+            subtitle="按比例试算时的基数口径，须结合具体案件事实与法院口径核对。",
             on_pick=lambda val: setattr(screen.ids.fund_basis, "text", val),
         )
 
@@ -682,6 +763,16 @@ class PickerMixin:
             titles = "、".join(t.get("title", "") for t in undetermined[:3])
             alerts.append(f"【规则未确定·暂停自动确认】存在无法自动确定的规则（{titles}），须人工核实后再确定分配方案。")
             severe = True
+
+        # 2b) 分配适用前提尚未核实（如参与分配条件/执行措施日期未明确）
+        part_status = (
+            getattr(self, "_quick_part_status", "unknown")
+            if (self.controller.task is not None and self.controller.task.entry_mode == "quick")
+            else getattr(self, "_fund_part_status", "unknown")
+        )
+        assess = self.controller.assess_distribution_options(participation_status=part_status)
+        if assess.get("status") == "undetermined" and assess.get("verify_hint"):
+            alerts.append(f"【适用条件未核实·不自动下法律结论】{assess['verify_hint']}")
 
         # 3) 特殊优先权提醒
         prio_cases = [r.case_no for r in self.controller.result_rows() if r.priority and "普通" not in r.priority]

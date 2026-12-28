@@ -167,22 +167,25 @@ def test_round6_kivy_popups_progressive_auto_recalc_and_engine_consistency(tmp_p
         quick_allocs = [(r.case_no, r.creditor, r.total, r.remaining_after) for r in mc.distribution_rows()]
         quick_summary = (quick_dist.distributable, quick_dist.allocated_total, quick_dist.unallocated)
 
-        # ---- 3) 弹窗选择分配方式：点选即自动回填，无需二次确认 ----
+        # ---- 3) 分配方式受适用条件约束：参与分配条件未核实时禁止随意自选顺序，核实条件后按规则切换 ----
         app.open_quick_mode_picker()
         tick()
         popups = [w for w in Window.children if isinstance(w, AppPopup)]
         assert len(popups) == 1
-        mode_btns = [b for b in _find_all(popups[0], RowButton) if "按执行措施先后顺序受偿" in b.text]
-        assert mode_btns
-        mode_btns[0].trigger_action(duration=0)
+        assert "待核实" in popups[0].title
+        app._dismiss_open_popups()
         tick()
-        assert not [w for w in Window.children if isinstance(w, Popup)]
-        assert s_quick.ids.quick_mode.text == "按执行措施先后顺序受偿"
+        # 显式标记「未进入参与分配」（且两案均已填查封日期）→ 自动按执行措施先后顺序试算
+        app.set_quick_participation_status("no")
         app._auto_quick_recalc()
         tick()
+        assert s_quick.ids.quick_mode.text == "按执行措施先后顺序受偿"
         assert "按执行措施先后顺序受偿" in s_quick.ids.quick_review_hint.text
-        # 切回按比例，验证后续一致性
-        s_quick.ids.quick_mode.text = "按债权比例分配"
+        # 标记「符合参与分配」→ 按 R-01 比例试算，用于与完整计算比对
+        app.set_quick_participation_status("yes")
+        app._auto_quick_recalc()
+        tick()
+        assert s_quick.ids.quick_mode.text == "按债权比例分配"
 
         # ---- 4) 案件多选弹窗 + 详情查看：显式仅勾选 1 个案件，证明不强制盲目合并 ----
         app.open_quick_case_picker()

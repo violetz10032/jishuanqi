@@ -1,11 +1,11 @@
 """快速计算单页入口的交互逻辑。
 
-所有金额核算、复核阻断与边界判断全部委托 MobileController（与完整计算共用同一引擎），
+所有金额核算、复核阻断、规则识别与边界判断全部委托 MobileController（与完整计算共用同一引擎），
 界面负责：
-1. 弹窗优先选择被执行人、参与案件（支持搜索/多选/看详情）及分配方式；
-2. 渐进式特殊情况判断（「没有 / 有 / 不清楚」），选「有」才展开并引导转完整计算，选「不清楚」提示核实绝不自动当作没有；
-3. 自动读取已有案件余额，修改金额或费用后实时预览净额并自动触发同源引擎重算；
-4. 结果区首行突出可分配总额、各案件分配额、分配依据、清偿比例与余额，专业细节收在「查看详细计算过程」弹窗。
+1. 精简默认页面：单笔普通债权自动识别并确定计算方式，无需手动选方式、基数或截止日期；
+2. 先识别案件主体类型、参与分配条件与相关权利，再提供适用计算选项；缺少适用前提时禁止随意自选法定清偿顺序；
+3. 发现复杂情形时，按「发现问题 / 为何不能直接计算 / 需要核实 / 下一步操作」四要素明确提示并支持一键带入完整计算；
+4. 自动读取已有案件余额，修改金额或费用后实时预览净额并自动触发同源引擎重算。
 """
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ from .ui_util import format_money, parse_date, parse_money
 
 EMPTY_DEBTOR_LABEL = "暂无已有案件（请先添加案件）"
 
+_MODE_TO_LABEL = {
+    "proportional": "按债权比例分配",
+    "sequential": "按执行措施先后顺序受偿",
+}
+
 
 class QuickMixin:
     """快速计算相关页面逻辑（由 ExecFundApp 组装）。"""
@@ -31,11 +36,14 @@ class QuickMixin:
         self._quick_custom_case_ids: list[str] | None = None
         self._quick_active_case_ids: list[str] = []
         self._quick_special_state: str = "unknown"
+        self._quick_part_status: str = "unknown"
+        self._quick_assessment: dict = {}
         self._quick_syncing = True
         try:
             screen = self.sm.get_screen("quick_calc")
             screen.adv_open = False
             screen.special_open = False
+            screen.part_open = False
             if not screen.ids.quick_cutoff.text.strip():
                 cutoff_text = (
                     self.controller.task.cutoff
@@ -76,6 +84,75 @@ class QuickMixin:
             return ""
         return label
 
+    # ---------- 先识别案件类型、参与分配条件与相关权利 ----------
+    def _sync_quick_mode_guidance(self, cases: list) -> dict:
+        if self.sm is None or self.controller is None or not self.sm.has_screen("quick_calc"):
+            return {}
+        screen = self.sm.get_screen("quick_calc")
+        part_status = getattr(self, "_quick_part_status", "unknown")
+        assess = self.controller.assess_distribution_options(
+            cases=cases,
+            participation_status=part_status,
+        )
+        self._quick_assessment = assess
+        screen.ids.quick_mode_guide.text = assess["summary"]
+
+        # 仅在自然人/其他组织多笔普通债权时展开「是否符合参与分配条件」三态选择
+        needs_part = bool(assess.get("needs_participation_check"))
+        screen.part_open = needs_part
+        screen.ids.quick_part_yes.active = part_status == "yes"
+        screen.ids.quick_part_no.active = part_status == "no"
+        screen.ids.quick_part_unknown.active = part_status == "unknown"
+        if needs_part and assess.get("status") == "undetermined":
+            screen.ids.quick_part_banner.level = "warn"
+            screen.ids.quick_part_banner.text = (
+                "【程序条件待核实 · 不自动下法律结论】\n"
+                f"{assess.get('verify_hint', '')}"
+            )
+        elif needs_part and assess.get("verify_hint"):
+            screen.ids.quick_part_banner.level = "info"
+            screen.ids.quick_part_banner.text = f"核实提醒：{assess['verify_hint']}"
+        else:
+            screen.ids.quick_part_banner.text = ""
+
+        # 根据已识别规则自动同步「更多设置」内的分配方式，且禁止在缺少条件判断时自行切换
+        allowed_labels = tuple(_MODE_TO_LABEL[m] for m in assess["allowed_modes"] if m in _MODE_TO_LABEL)
+        prev_sync = getattr(self, "_quick_syncing", False)
+        self._quick_syncing = True
+        try:
+            if assess.get("auto_determined") and assess.get("recommended_mode") in _MODE_TO_LABEL:
+                rec_label = _MODE_TO_LABEL[assess["recommended_mode"]]
+                screen.ids.quick_mode.values = allowed_labels or (rec_label,)
+                screen.ids.quick_mode.text = rec_label
+                screen.ids.quick_mode.disabled = len(screen.ids.quick_mode.values) <= 1
+            else:
+                screen.ids.quick_mode.values = allowed_labels or ("待核实适用条件",)
+                if screen.ids.quick_mode.text not in ("按债权比例分配", "按执行措施先后顺序受偿"):
+                    screen.ids.quick_mode.text = "按债权比例分配"
+                screen.ids.quick_mode.disabled = True
+        finally:
+            self._quick_syncing = prev_sync
+
+        hint_parts = [assess.get("lock_reason") or "法定清偿顺序由主体类型、参与分配条件与相关权利决定。"]
+        if assess.get("rule_ref"):
+            hint_parts.insert(0, f"参考规则：{assess['rule_ref']}")
+        screen.ids.quick_mode_hint.text = " ".join(hint_parts)
+        return assess
+
+    def set_quick_participation_status(self, status: str) -> None:
+        """设置自然人/其他组织多笔普通债权的参与分配条件判断（yes / no / unknown）。"""
+        self._quick_part_status = status if status in ("yes", "no", "unknown") else "unknown"
+        if self.controller is None or self.sm is None:
+            return
+        active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
+        cases = [c for c in self.controller.cases if c.id in active_ids]
+        assess = self._sync_quick_mode_guidance(cases)
+        if assess.get("status") == "undetermined":
+            self.toast("适用条件尚未明确，请先人工核实后再确定方案")
+        else:
+            self.toast(f"已按识别规则确定：{assess.get('rule_ref', '')}")
+            self._schedule_quick_auto_calc(delay=0.05)
+
     # ---------- 渐进式特殊情况判断（「没有 / 有 / 不清楚」） ----------
     def _apply_quick_special_ui(self, state: str) -> None:
         if self.sm is None or not self.sm.has_screen("quick_calc"):
@@ -88,16 +165,29 @@ class QuickMixin:
         screen.special_open = self._quick_special_state == "yes"
         if self._quick_special_state == "no":
             screen.ids.quick_special_hint.text = (
-                "已选「没有」：按常见单笔普通到账继续快速计算（正式导出前仍须完成资金核实与人工复核）。"
+                "已选「没有」：按单笔普通到账继续快速计算（正式导出前仍须核实资金来源与人工复核）。"
             )
         elif self._quick_special_state == "yes":
             screen.ids.quick_special_hint.text = (
-                "已选「有特殊情况」：已暂停快速模式直接定案，请点击下方按钮带入当前数据转入「完整计算」。"
+                "已选「有特殊情况」：已暂停快速模式直接定案，请查看下方说明并转入「完整计算」。"
             )
         else:
             screen.ids.quick_special_hint.text = (
                 "当前选「不清楚」：系统不会自动当作“没有”，仅可试算草稿，请核实后再确定分配方案。"
             )
+
+    def _special_case_issue_text(self) -> str:
+        return self.format_complex_issues(
+            [
+                {
+                    "problem": "您已标记存在特殊情况（房产/车辆等标的物处置款、多被执行人、优先权、来源不明款或破产/刑事涉案）。",
+                    "why": "特殊情形涉及特定财产优先受偿、多主体责任隔离或程序移送，不能按单一普通到账款直接简单计算。",
+                    "verify": "请核对标的物权属与处置费用、优先权顺位与限额、各被执行人责任关系或破产/刑事裁定。",
+                    "next_step": "点击「带入当前数据，转入完整计算 →」进入完整流程第 3 步逐项登记核实。",
+                }
+            ],
+            header="已暂停快速计算，请转入「完整计算」：",
+        )
 
     def set_quick_special_state(self, state: str) -> None:
         self._apply_quick_special_ui(state)
@@ -105,14 +195,10 @@ class QuickMixin:
             return
         screen = self.sm.get_screen("quick_calc")
         if state == "yes":
-            screen.ids.quick_alert.text = (
-                "您已选择「存在特殊情况」：涉及标的物处置款、多被执行人、优先权、来源不明款项或破产/刑民交叉时，"
-                "已暂停自动确定结果，请点击上方按钮转入「完整计算」核实处理。"
-            )
+            screen.ids.quick_alert.text = self._special_case_issue_text()
             screen.ids.quick_alert.level = "warn"
-            self.toast("已展开特殊情况引导，请转入完整计算")
+            self.toast("已展开特殊情况四要素提示，请转入完整计算")
             return
-        # 从「有」切回「没有/不清楚」时，重新按当前案件检查真实边界
         debtor = self._quick_selected_debtor()
         custom_ids = getattr(self, "_quick_custom_case_ids", None)
         if debtor or custom_ids:
@@ -135,6 +221,7 @@ class QuickMixin:
                 "本机还没有已录入的案件与债权。请先点「新增 / 管理案件」或「完整计算」录入案件。"
             )
             screen.ids.quick_alert.text = ""
+            self._sync_quick_mode_guidance([])
             return
 
         labels: list[str] = []
@@ -167,10 +254,11 @@ class QuickMixin:
         )
 
     def apply_quick_selected_cases(self, case_ids: list[str]) -> None:
-        """应用弹窗多选勾选的案件并立即刷新预览与自动重算。"""
+        """应用弹窗多选勾选的案件并立即刷新预览、规则识别与自动重算。"""
         if self.sm is None or self.controller is None:
             return
         self._quick_custom_case_ids = list(case_ids)
+        self._quick_part_status = "unknown"
         cutoff = self._quick_cutoff_date()
         self._render_quick_case_preview("", cutoff, case_ids=self._quick_custom_case_ids)
         self.toast(f"已选定 {len(case_ids)} 个案件参与本次核算")
@@ -182,9 +270,15 @@ class QuickMixin:
         screen = self.sm.get_screen("quick_calc")
         loaded = self.controller.quick_read_cases(debtor=debtor, case_ids=case_ids, cutoff=cutoff)
         self._quick_active_case_ids = list(loaded["case_ids"])
+        self._sync_quick_mode_guidance(loaded["cases"])
         if not loaded["cases"]:
             screen.ids.quick_cases_summary.text = "当前暂无带债权的案件，请先勾选或新增案件。"
-            screen.ids.quick_alert.text = "；".join(loaded["eligibility"]["reasons"])
+            issues = loaded["eligibility"].get("issues") or []
+            screen.ids.quick_alert.text = (
+                self.format_complex_issues(issues, header="无法开始计算：")
+                if issues
+                else "；".join(loaded["eligibility"]["reasons"])
+            )
             screen.ids.quick_alert.level = "danger"
             return
         scope_note = "（已按您勾选的案件）" if case_ids is not None else "（已自动读取，可点下方「勾选案件」调整）"
@@ -205,14 +299,15 @@ class QuickMixin:
         screen.ids.quick_cases_summary.text = "\n".join(preview_lines)
         elig = loaded["eligibility"]
         if not elig["eligible"]:
-            screen.ids.quick_alert.text = "检测到超出快速计算边界，请转入「完整计算」：\n" + "\n".join(
-                f"· {r}" for r in elig["reasons"]
+            issues = elig.get("issues") or []
+            screen.ids.quick_alert.text = (
+                self.format_complex_issues(issues, header="检测到复杂情形，需转入「完整计算」：")
+                if issues
+                else "检测到超出快速计算边界，请转入「完整计算」：\n" + "\n".join(f"· {r}" for r in elig["reasons"])
             )
             screen.ids.quick_alert.level = "danger"
         elif getattr(self, "_quick_special_state", "unknown") == "yes":
-            screen.ids.quick_alert.text = (
-                "您已选择「存在特殊情况」：已暂停快速模式直接定案，请点击上方按钮转入「完整计算」。"
-            )
+            screen.ids.quick_alert.text = self._special_case_issue_text()
             screen.ids.quick_alert.level = "warn"
         else:
             screen.ids.quick_alert.text = ""
@@ -221,6 +316,7 @@ class QuickMixin:
         if getattr(self, "_quick_syncing", False) or self.controller is None or self.sm is None:
             return
         self._quick_custom_case_ids = None
+        self._quick_part_status = "unknown"
         debtor = self._quick_selected_debtor()
         if not debtor:
             return
@@ -263,7 +359,7 @@ class QuickMixin:
         return True
 
     def on_quick_input_change(self) -> None:
-        """金额、费用、分配方式或截止日变化时：实时预览净额并防抖自动重算。"""
+        """金额、费用、基数或截止日变化时：实时预览净额并防抖自动重算。"""
         if getattr(self, "_quick_syncing", False) or self.controller is None or self.sm is None:
             return
         valid = self._update_quick_net_preview()
@@ -307,6 +403,7 @@ class QuickMixin:
         mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
         basis = "total" if "总额" in screen.ids.quick_basis.text else "principal"
         custom_ids = getattr(self, "_quick_custom_case_ids", None)
+        self._fund_part_status = getattr(self, "_quick_part_status", "unknown")
 
         if self.controller.task is None and (debtor or custom_ids):
             loaded = self.controller.quick_read_cases(debtor=debtor, case_ids=custom_ids, cutoff=cutoff)
@@ -336,7 +433,6 @@ class QuickMixin:
         self.controller.switch_to_full_mode()
         self.sync_task_form()
         self.sync_fund_form()
-        # 如果用户明确点了「有特殊情况」，进入完整计算第 3 步时自动展开特殊资金/标的物区
         if getattr(self, "_quick_special_state", "unknown") == "yes" and self.sm.has_screen("task_fund"):
             self.set_fund_special_state("yes")
         if self.controller.task.case_ids:
@@ -351,12 +447,10 @@ class QuickMixin:
             return
         screen = self.sm.get_screen("quick_calc")
         if getattr(self, "_quick_special_state", "unknown") == "yes":
-            screen.ids.quick_alert.text = (
-                "已选择「存在特殊情况」：暂停自动确定分配结果，请点击上方按钮转入「完整计算」核实处理。"
-            )
+            screen.ids.quick_alert.text = self._special_case_issue_text()
             screen.ids.quick_alert.level = "warn"
             if not silent:
-                self.toast("存在特殊情况，请转入完整计算")
+                self.toast("存在特殊情况，请按提示转入完整计算")
             return
 
         debtor = self._quick_selected_debtor()
@@ -379,8 +473,16 @@ class QuickMixin:
                 self.toast(str(exc))
             return
 
-        mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
+        # 优先采用规则引擎识别出的适用模式（企业法人不让误算成比例，单债权自动确定）
+        active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
+        cases = [c for c in self.controller.cases if c.id in active_ids]
+        assess = self._sync_quick_mode_guidance(cases) if cases else {}
+        if assess.get("auto_determined") and assess.get("recommended_mode"):
+            mode = assess["recommended_mode"]
+        else:
+            mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
         basis = "total" if "总额" in screen.ids.quick_basis.text else "principal"
+
         outcome = self.controller.quick_calculate(
             amount,
             fee,
@@ -392,8 +494,13 @@ class QuickMixin:
             case_ids=custom_ids,
         )
         if not outcome["ok"]:
-            prefix = "已拦截并建议转入「完整计算」：\n" if outcome["escalate_to_full"] else ""
-            screen.ids.quick_alert.text = prefix + "\n".join(f"· {r}" for r in outcome["reasons"])
+            issues = outcome.get("issues") or []
+            if issues:
+                header = "已拦截并建议转入「完整计算」：" if outcome["escalate_to_full"] else "无法完成计算："
+                screen.ids.quick_alert.text = self.format_complex_issues(issues, header=header)
+            else:
+                prefix = "已拦截并建议转入「完整计算」：\n" if outcome["escalate_to_full"] else ""
+                screen.ids.quick_alert.text = prefix + "\n".join(f"· {r}" for r in outcome["reasons"])
             screen.ids.quick_alert.level = "danger"
             screen.ids.quick_result_head.text = "未生成分配结果"
             screen.ids.quick_risk_banner.text = ""
@@ -414,24 +521,20 @@ class QuickMixin:
         wf = outcome["workflow"]
         closed_tag = "资金闭合通过" if outcome["closure_ok"] else "资金闭合异常"
         draft_tag = "【草稿／待核实】" if outcome["draft"] else "【已复核】"
-        # 1) 首行突出显示：本次可分配总额 + 已分配 + 未分配
         screen.ids.quick_result_head.text = (
             f"{draft_tag}本次可分配 {format_money(dist.distributable)} 元\n"
             f"已分配 {format_money(dist.allocated_total)} 元 · 未分配 {format_money(dist.unallocated)} 元"
         )
-        # 2) 通俗汇总：分配依据、整体清偿比例、总剩余债权、闭合校验
         total_out = wf.snapshot.get("total_outstanding", "0") if wf is not None else "0"
         basis_desc = self._plain_distribution_basis()
         screen.ids.quick_review_hint.text = (
             f"分配依据：{basis_desc}\n"
             f"整体清偿比例：{dist.settle_ratio_percent or '—'} · 分配前剩余债权合计 {format_money(total_out)} 元 · {closed_tag}"
         )
-        # 3) 仅在存在未核实事实/优先权/未确定规则/异常时，展示醒目风险提醒条
         risk_level, risk_text = self._build_result_risk_summary()
         screen.ids.quick_risk_banner.level = risk_level or "warn"
         screen.ids.quick_risk_banner.text = risk_text
 
-        # 4) 各案件分配结果：默认简洁直观（本次分配金额、清偿比例、分配前/后余额），点选可看详细过程
         grid = screen.ids.quick_result_list
         grid.clear_widgets()
         rows = self.controller.result_rows()
@@ -443,7 +546,6 @@ class QuickMixin:
             d = d_rows[idx] if idx < len(d_rows) else None
             prio_tag = f" [{row.priority}]" if row.priority and "普通" not in row.priority else ""
             if d is not None:
-                # 计算单笔清偿比例
                 try:
                     out_val = Decimal(str(row.outstanding).replace(",", ""))
                     alloc_val = Decimal(str(d.total).replace(",", ""))

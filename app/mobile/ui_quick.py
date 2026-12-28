@@ -1,11 +1,13 @@
 """快速计算单页入口（默认入口，适用于单一被执行人、单笔普通到账、无复杂优先权的常见案件）。
 
-设计边界与交互优化：
-- 弹窗选择优先：被执行人、参与案件（含搜索/多选/看详情）、分配方式与基数均支持简洁弹窗点选回填；
-- 就地提醒：金额、费用、分配方式旁用通俗短句说明填什么与易错点；仅在异常或法律风险时展示醒目警告；
-- 渐进式操作：默认只显示必要项，提供「没有 / 有 / 不清楚」特殊情况三态判断，选「有」才展开复杂情形提示，选「不清楚」提醒核实且绝不自动当作没有；
-- 自动读取与实时重算：修改金额/费用后实时预览净额并自动调用核心引擎更新结果；
-- 结果清晰：首行展示可分配总额与各案件分配额、依据、清偿比例与剩余余额，详细计算过程收在「查看详细计算过程」弹窗入口。
+设计边界与交互原则：
+- 默认页面只保留必要输入：选被执行人/案件、特殊情况判断、本次到账金额与费用（默认 0）；
+- 先识别案件主体类型、参与分配条件及相关权利，再决定适用计算方式；
+  单笔普通债权或已核实规则确定的内容自动处理，不要求用户重复选择；
+  自然人/其他组织多笔普通债权须先判断参与分配条件，未核实时明确提醒，绝不擅自以默认值替代法律判断；
+- 分配方式说明、分配基数、核算截止日期收进「更多设置」折叠区；
+- 发现复杂情况时，按「发现问题 / 为何不能直接计算 / 需要核实 / 下一步操作」四要素明确提醒并引导转入完整计算；
+- 与完整计算共用同一核心引擎与复核/闭合规则。
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ KV_QUICK = """
                 text_color: 1, 1, 1, 1
                 on_release: app.escalate_quick_to_full()
         HintBar:
-            text: "常见案件一页算完：选好案件 → 填到账金额 → 自动出结果；有标的物、优先权或多被执行人请转完整计算"
+            text: "常见案件精简入口：核对案件 → 填到账金额 → 系统按已识别规则自动试算（复杂情形明确提示转完整计算）"
         ScrollView:
             do_scroll_x: False
             GridLayout:
@@ -65,7 +67,7 @@ KV_QUICK = """
                             height: dp(46)
                             on_release: app.open_quick_debtor_picker()
                     FieldHint:
-                        text: "自动读取本机已有案件与剩余债权；同名字不等于同一主体，点下方「勾选案件」可逐案核对并查看详情。"
+                        text: "自动读取本机已有案件与剩余债权；同名字不等于同一主体，点下方「勾选案件」可逐案核对详情。"
                     Label:
                         id: quick_cases_summary
                         text: "正在读取已有案件与债权余额…"
@@ -92,7 +94,7 @@ KV_QUICK = """
                     SectionHead:
                         text: "② 是否有特殊情况？"
                     FieldHint:
-                        text: "例如：房产/车辆等拍卖变卖款、多个被执行人、抵押/工程款等优先权、来源不明款项、破产或刑事涉案。"
+                        text: "例如：房产/车辆等处置款、多个被执行人、抵押/工程款等优先权、来源不明款项、破产或刑事涉案。"
                     BoxLayout:
                         size_hint_y: None
                         height: dp(42)
@@ -121,7 +123,7 @@ KV_QUICK = """
                         AlertBanner:
                             id: quick_special_banner
                             level: "warn"
-                            text: "存在特殊情况时不能仅按简单普通到账直接定案，请转入「完整计算」逐项登记标的物、优先权或责任关系（已填金额与案件会自动带入）。"
+                            text: "【发现问题】您已标记存在特殊情况（标的物/多主体/优先权/不明款/破产或刑民交叉）。\\n【为何不能直接计算】特殊情形不能按单一普通到账款直接简单分摊，否则会违反法定受偿顺序。\\n【需要核实】请核对标的物权属与处置费用、优先权登记与限额、多主体责任关系或破产/刑事裁定。\\n【下一步操作】点击下方按钮带入当前案件与金额，转入「完整计算」第 3 步逐项登记核实。"
                         PrimaryButton:
                             text: "带入当前数据，转入完整计算 →"
                             height: dp(44)
@@ -132,7 +134,7 @@ KV_QUICK = """
                     text: ""
                 Card:
                     SectionHead:
-                        text: "③ 输入到账金额与分配方式（修改金额自动重算）"
+                        text: "③ 输入到账金额并自动试算"
                     FieldLabel:
                         text: "本次实际到账金额（元）"
                     FormInput:
@@ -173,34 +175,68 @@ KV_QUICK = """
                                 on_text: app.on_quick_input_change()
                     FieldHint:
                         id: quick_net_preview
-                        text: "没有要扣除的费用保持 0 即可，注意不要重复扣除已经扣过的费用。"
-                    FieldLabel:
-                        text: "分配方式"
-                    BoxLayout:
-                        size_hint_y: None
-                        height: dp(46)
-                        spacing: dp(6)
-                        FormSpinner:
-                            id: quick_mode
-                            text: "按债权比例分配"
-                            values: ("按债权比例分配", "按执行措施先后顺序受偿")
-                            on_text: app.on_quick_input_change()
-                        GhostButton:
-                            text: "选方式"
-                            size_hint_x: None
-                            width: dp(74)
-                            height: dp(46)
-                            on_release: app.open_quick_mode_picker()
-                    FieldHint:
-                        text: "钱不够还清所有人时通常选「按比例」；法律或判决要求排先后时选「按顺序」。"
+                        text: "没有要扣除的费用保持 0 即可；填好到账金额后会自动试算。"
+                    InfoRow:
+                        id: quick_mode_guide
+                        text: "正在识别案件主体类型与适用分配条件…"
+                    CollapsibleBox:
+                        id: quick_part_box
+                        open: root.part_open
+                        FieldLabel:
+                            text: "是否符合参与分配条件？（须先核实，不自动下结论）"
+                        FieldHint:
+                            text: "自然人/其他组织财产不能清偿全部债务且有债权人依法申请参与分配时，方可审查适用参与分配（R-01）。"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(6)
+                            ChoicePill:
+                                id: quick_part_yes
+                                text: "符合参与分配"
+                                active: False
+                                on_release: app.set_quick_participation_status("yes")
+                            ChoicePill:
+                                id: quick_part_no
+                                text: "未进入参与分配"
+                                active: False
+                                on_release: app.set_quick_participation_status("no")
+                            ChoicePill:
+                                id: quick_part_unknown
+                                text: "不清楚"
+                                active: True
+                                on_release: app.set_quick_participation_status("unknown")
+                        AlertBanner:
+                            id: quick_part_banner
+                            level: "warn"
+                            text: ""
                     GhostButton:
                         id: quick_more_toggle
-                        text: "更多条件：分配基数与截止日期（一般保持默认即可） ▾"
+                        text: "更多设置（适用方式说明、分配基数、截止日期） ▾"
                         height: dp(40)
                         on_release: root.toggle_adv()
                     CollapsibleBox:
                         id: quick_more_box
                         open: root.adv_open
+                        FieldLabel:
+                            text: "适用分配方式（按已识别规则确定，不可随意切换）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormSpinner:
+                                id: quick_mode
+                                text: "按债权比例分配"
+                                values: ("按债权比例分配",)
+                                on_text: app.on_quick_input_change()
+                            GhostButton:
+                                text: "查看依据"
+                                size_hint_x: None
+                                width: dp(84)
+                                height: dp(46)
+                                on_release: app.open_quick_mode_picker()
+                        FieldHint:
+                            id: quick_mode_hint
+                            text: "法定清偿顺序由主体类型、参与分配条件与相关权利决定；点「查看依据」核对适用条件。"
                         FieldLabel:
                             text: "分配基数"
                         BoxLayout:
@@ -219,7 +255,7 @@ KV_QUICK = """
                                 height: dp(46)
                                 on_release: app.open_quick_basis_picker()
                         FieldHint:
-                            text: "按比例分时用什么作分母：默认「按尚未清偿本金」，如需把利息算入比例再改选总额。"
+                            text: "按比例试算时的基数口径，须结合生效文书及法院实务核对。"
                         FieldLabel:
                             text: "核算截止日期"
                         BoxLayout:
