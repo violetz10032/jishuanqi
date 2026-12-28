@@ -309,6 +309,7 @@ class EditMixin:
             claim.priority.registration_date.isoformat() if claim and claim.priority.registration_date else ""
         )
         screen.ids.priority_scope.text = (claim.priority.scope if claim else "") or ""
+        screen.ids.priority_overdue_unclaimed.active = bool(claim and claim.priority.overdue_unclaimed)
         screen.ids.priority_actor.text = self.controller.repo.get_setting("operator", "") if self.controller else ""
         if claim is not None and claim.priority.verified:
             who = (claim.priority.verification or {}).get("actor", "")
@@ -675,6 +676,7 @@ class EditMixin:
                     asset_id=asset_id if ptype != "none" else "",
                     registration_date=reg_date,
                     scope=screen.ids.priority_scope.text.strip(),
+                    overdue_unclaimed=screen.ids.priority_overdue_unclaimed.active,
                 ),
                 note=existing.note if existing else "",
                 interest_base_fixed=existing.interest_base_fixed if existing else False,

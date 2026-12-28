@@ -174,6 +174,21 @@ def validate_consistency(snapshot: dict[str, Any]) -> list[str]:
             errors.append(f"债权 {line.get('claim_id')} 分配后剩余额不一致")
         if after < ZERO:
             errors.append(f"债权 {line.get('claim_id')} 分配后剩余额为负")
+        reserved = _q(_dec(line.get("reserved_amount")))
+        if reserved < ZERO or reserved > total:
+            errors.append(f"债权 {line.get('claim_id')} 预留金额超出有效范围（{reserved} / 分配额 {total}）")
+        if "disbursed_amount" in line and _q(_dec(line.get("disbursed_amount"))) != _q(total - reserved):
+            errors.append(
+                f"债权 {line.get('claim_id')} 本次发放金额不一致：记录 {line.get('disbursed_amount')}，应为 {_q(total - reserved)}"
+            )
+
+    sum_reserved = _q(sum((_dec(l.get("reserved_amount")) for l in lines), ZERO))
+    if "reserved_total" in dist and _q(_dec(dist.get("reserved_total"))) != sum_reserved:
+        errors.append(f"预留合计不一致：快照 {dist.get('reserved_total')}，明细合计 {sum_reserved}")
+    if "disbursed_total" in dist and _q(_dec(dist.get("disbursed_total"))) != _q(allocated - sum_reserved):
+        errors.append(
+            f"本次发放合计不一致：快照 {dist.get('disbursed_total')}，应为 {_q(allocated - sum_reserved)}"
+        )
 
     sum_before = _q(sum((_dec(l.get("remaining_before")) for l in lines), ZERO))
     sum_offset = _q(sum((_dec(l.get("fee_offset")) for l in lines), ZERO))

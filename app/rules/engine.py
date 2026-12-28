@@ -305,6 +305,7 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
     has_guarantee_bankruptcy_stop = False
     has_lending_interest_cap = False
     has_liquidated_damages = False
+    has_reserved_priority = False
 
     for case in cases:
         if case.debtor_type not in debtor_types:
@@ -317,6 +318,8 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
             p = claim.priority.type
             if p and p != "none":
                 has_priority = True
+                if getattr(claim.priority, "overdue_unclaimed", False):
+                    has_reserved_priority = True
             if p in ("mortgage", "pledge", "lien"):
                 has_security = True
             if p == "construction":
@@ -358,6 +361,7 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
         "has_guarantee_bankruptcy_stop": has_guarantee_bankruptcy_stop,
         "has_lending_interest_cap": has_lending_interest_cap,
         "has_liquidated_damages": has_liquidated_damages,
+        "has_reserved_priority": has_reserved_priority,
         # 关键法律事实一律默认「未核实」（None），不得默认为不存在：
         # 未核实时规则引擎会给出「事实不足，无法判断」，复核阶段阻断正式文书。
         "bankruptcy_accepted": None,

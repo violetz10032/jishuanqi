@@ -125,6 +125,9 @@ def detail_rows(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, An
                 "double_interest_before": double_val,
                 "ordinary_money_debt_amount": D(line.get("ordinary_money_debt_amount", "0")),
                 "ordinary_double_interest_amount": D(line.get("ordinary_double_interest_amount", "0")),
+                "reserved_amount": D(line.get("reserved_amount", "0")),
+                "disbursed_amount": D(line.get("disbursed_amount", line.get("total", "0"))),
+                "payout_status": line.get("payout_status", "payout"),
             }
         )
     return rows
@@ -137,6 +140,49 @@ def _money_or_blank(value: Any) -> str:
 
 
 def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    has_reserved = any(
+        r.get("reserved_amount", D("0")) > 0 or r.get("payout_status") == "reserved"
+        for r in rows
+    )
+    if not has_reserved:
+        headers = [
+            "序号",
+            "案号",
+            "申请执行人",
+            "被执行人",
+            "尚未清偿本金（元）",
+            "诉讼费（元）",
+            "执行费（元）",
+            "分配金额（元）",
+        ]
+        body = [
+            [
+                str(r["no"]),
+                r["case_no"],
+                r["creditor"],
+                r["debtor"],
+                fmt(r["principal"]),
+                _money_or_blank(r["court_costs"]),
+                _money_or_blank(r["execution_fee"]),
+                fmt(r["amount"]),
+            ]
+            for r in rows
+        ]
+        body.append(
+            [
+                "合计",
+                "",
+                "",
+                "",
+                fmt(sum((r["principal"] for r in rows), D("0"))),
+                _money_or_blank(sum((r["court_costs"] for r in rows), D("0"))),
+                _money_or_blank(sum((r["execution_fee"] for r in rows), D("0"))),
+                fmt(sum((r["amount"] for r in rows), D("0"))),
+            ]
+        )
+        return {"kind": "table", "headers": headers, "rows": body,
+                "widths": [0.7, 2.9, 1.5, 1.9, 2.2, 1.7, 1.7, 2.1], "align": "center"}
+
     headers = [
         "序号",
         "案号",
@@ -145,21 +191,31 @@ def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "尚未清偿本金（元）",
         "诉讼费（元）",
         "执行费（元）",
-        "分配金额（元）",
+        "本次发放金额（元）",
+        "款项状态／预留说明",
     ]
-    body = [
-        [
-            str(r["no"]),
-            r["case_no"],
-            r["creditor"],
-            r["debtor"],
-            fmt(r["principal"]),
-            _money_or_blank(r["court_costs"]),
-            _money_or_blank(r["execution_fee"]),
-            fmt(r["amount"]),
-        ]
-        for r in rows
-    ]
+    body = []
+    for r in rows:
+        is_res = r.get("reserved_amount", D("0")) > 0 or r.get("payout_status") == "reserved"
+        status_note = (
+            f"预留 {fmt(r['reserved_amount'])} 元（逾期未申请，不列为发放）"
+            if is_res
+            else "本次发放"
+        )
+        body.append(
+            [
+                str(r["no"]),
+                r["case_no"],
+                r["creditor"],
+                r["debtor"],
+                fmt(r["principal"]),
+                _money_or_blank(r["court_costs"]),
+                _money_or_blank(r["execution_fee"]),
+                fmt(r["disbursed_amount"]),
+                status_note,
+            ]
+        )
+    total_reserved = sum((r["reserved_amount"] for r in rows), D("0"))
     body.append(
         [
             "合计",
@@ -169,11 +225,12 @@ def _detail_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
             fmt(sum((r["principal"] for r in rows), D("0"))),
             _money_or_blank(sum((r["court_costs"] for r in rows), D("0"))),
             _money_or_blank(sum((r["execution_fee"] for r in rows), D("0"))),
-            fmt(sum((r["amount"] for r in rows), D("0"))),
+            fmt(sum((r["disbursed_amount"] for r in rows), D("0"))),
+            f"另预留合计 {fmt(total_reserved)} 元",
         ]
     )
     return {"kind": "table", "headers": headers, "rows": body,
-            "widths": [0.7, 2.9, 1.5, 1.9, 2.2, 1.7, 1.7, 2.1], "align": "center"}
+            "widths": [0.6, 2.5, 1.35, 1.45, 1.9, 1.35, 1.35, 1.8, 2.4], "align": "center"}
 
 
 def _principle_clause(dist: dict[str, Any], req: dict[str, Any]) -> str:
@@ -329,6 +386,13 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
                 f"按自定义方案实际分配合计{fmt(dist.get('allocated_total', '0'))}元，"
                 f"未分配余额{fmt(dist.get('unallocated', '0'))}元。"
             )
+        reserved_total = D(dist.get("reserved_total", "0"))
+        if reserved_total > 0:
+            disbursed_total = D(dist.get("disbursed_total", str(D(dist.get("allocated_total", "0")) - reserved_total)))
+            sentence += (
+                f"本次实际发放合计{fmt(disbursed_total)}元，"
+                f"预留份额合计{fmt(reserved_total)}元（标记为「预留」，不列为本次发放）。"
+            )
         blocks.append({"kind": "para", "text": sentence})
     else:
         blocks.append({"kind": "para", "text": "（待生成分配结果后填写）"})
@@ -452,29 +516,44 @@ def _fund_source_table(snapshot: dict[str, Any]) -> dict[str, Any] | None:
 def _priority_table(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     from ..core.models import PRIORITY_LABELS
 
-    rows: list[list[str]] = []
-    for a in (snapshot.get("distribution") or {}).get("asset_results") or []:
-        for p in a.get("priorities") or []:
-            rows.append(
-                [
-                    str(len(rows) + 1),
-                    str(a.get("asset_name", "")),
-                    str(p.get("priority_rank", "")),
-                    str(p.get("case_no", "")),
-                    str(p.get("creditor", "")),
-                    PRIORITY_LABELS.get(p.get("priority_type", ""), str(p.get("priority_type", ""))),
-                    fmt(p.get("cap", "0")),
-                    fmt(p.get("paid", "0")),
-                ]
-            )
-    if not rows:
+    all_items = [
+        (a, p)
+        for a in (snapshot.get("distribution") or {}).get("asset_results") or []
+        for p in a.get("priorities") or []
+    ]
+    if not all_items:
         return None
-    rows.append(["合计", "", "", "", "", "", "", fmt(sum((D(r[7]) for r in rows), D("0")))])
+    has_reserved = any(bool(p.get("reserved")) for _a, p in all_items)
+    rows: list[list[str]] = []
+    for a, p in all_items:
+        row = [
+            str(len(rows) + 1),
+            str(a.get("asset_name", "")),
+            str(p.get("priority_rank", "")),
+            str(p.get("case_no", "")),
+            str(p.get("creditor", "")),
+            PRIORITY_LABELS.get(p.get("priority_type", ""), str(p.get("priority_type", ""))),
+            fmt(p.get("cap", "0")),
+            fmt(p.get("paid", "0")),
+        ]
+        if has_reserved:
+            row.append("预留（逾期未申请，不列为发放）" if p.get("reserved") else "本次发放")
+        rows.append(row)
+    total_row = ["合计", "", "", "", "", "", "", fmt(sum((D(r[7]) for r in rows), D("0")))]
+    if has_reserved:
+        res_sum = sum((D(p.get("paid", "0")) for _a, p in all_items if p.get("reserved")), D("0"))
+        total_row.append(f"含预留 {fmt(res_sum)} 元")
+        headers = ["序号", "标的物", "顺位", "案号", "申请执行人", "优先权类型", "优先受偿限额", "优先受偿额", "款项状态"]
+        widths = [0.6, 1.85, 0.7, 1.65, 1.35, 1.45, 1.45, 1.45, 1.8]
+    else:
+        headers = ["序号", "标的物", "顺位", "案号", "申请执行人", "优先权类型", "优先受偿限额", "本次优先受偿"]
+        widths = [0.7, 2.2, 0.8, 1.9, 1.6, 1.7, 1.7, 1.7]
+    rows.append(total_row)
     return {
         "kind": "table",
-        "headers": ["序号", "标的物", "顺位", "案号", "申请执行人", "优先权类型", "优先受偿限额", "本次优先受偿"],
+        "headers": headers,
         "rows": rows,
-        "widths": [0.7, 2.2, 0.8, 1.9, 1.6, 1.7, 1.7, 1.7],
+        "widths": widths,
         "align": "center",
     }
 
@@ -664,6 +743,14 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
             if unattributed > 0:
                 parts.append(f"归属未定滞留款{fmt(unattributed)}元")
             extra_hold = "；另有" + "、".join(parts)
+        reserved_total = D(dist.get("reserved_total", rec.get("reserved_total", "0")))
+        reserved_note = ""
+        if reserved_total > 0:
+            disbursed_total = D(dist.get("disbursed_total", rec.get("disbursed_total", str(D(dist.get("allocated_total", "0")) - reserved_total))))
+            reserved_note = (
+                f"；其中本次实际发放合计{fmt(disbursed_total)}元，"
+                f"预留份额合计{fmt(reserved_total)}元（标记为「预留」，不列为本次发放）"
+            )
         blocks.append(
             {
                 "kind": "para",
@@ -671,7 +758,7 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
                     f"本次扣除标的物处置费用{fmt(asset_expenses)}元、执行费及诉讼费{fmt(fee_deducted)}元；"
                     f"可分配金额合计{fmt(dist.get('distributable', '0'))}元（含优先受偿{fmt(priority_total)}元），"
                     f"已分配合计{fmt(dist.get('allocated_total', '0'))}元，未分配余额{fmt(dist.get('unallocated', '0'))}元"
-                    f"{extra_hold}。"
+                    f"{reserved_note}{extra_hold}。"
                 ),
             }
         )

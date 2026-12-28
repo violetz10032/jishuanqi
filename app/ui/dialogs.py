@@ -381,6 +381,8 @@ class ClaimDialog(QDialog):
         prow2.addWidget(self.cb_registered)
         prow2.addWidget(QLabel("人工指定顺位")); prow2.addWidget(self.sp_rank); prow2.addStretch(1)
         pf.addRow("", self._wrap(prow2))
+        self.cb_overdue_unclaimed = QCheckBox("已知优先权人逾期未申请（内部参考：份额预留、不列为发放）")
+        pf.addRow("", self.cb_overdue_unclaimed)
         root.addWidget(pri_box)
 
         self.ed_note = QTextEdit()
@@ -476,6 +478,7 @@ class ClaimDialog(QDialog):
         self.ed_secured.setText(str(claim.priority.secured_amount) if claim.priority.secured_amount is not None else "")
         self.ed_subject.setText(claim.priority.subject)
         self.cb_registered.setChecked(bool(claim.priority.registered))
+        self.cb_overdue_unclaimed.setChecked(bool(claim.priority.overdue_unclaimed))
         if claim.priority.rank is not None:
             self.sp_rank.setValue(claim.priority.rank)
         self.ed_note.setPlainText(claim.note)
@@ -543,12 +546,22 @@ class ClaimDialog(QDialog):
 
         priority_type = self.cb_priority.currentData()
         rank_text = self.sp_rank.value()
+        old_p = self._claim.priority if self._claim else None
         priority = Priority(
             type=priority_type,
             secured_amount=parse_money(self.ed_secured.text(), "优先受偿限额") if self.ed_secured.text().strip() else None,
             subject=self.ed_subject.text().strip(),
             registered=self.cb_registered.isChecked() or None,
             rank=int(rank_text) if rank_text else None,
+            note=old_p.note if old_p else "",
+            asset_id=old_p.asset_id if old_p else "",
+            registration_date=old_p.registration_date if old_p else None,
+            scope=old_p.scope if old_p else "",
+            verified=old_p.verified if old_p else False,
+            verification=dict(old_p.verification) if old_p else {},
+            holder=old_p.holder if old_p else "",
+            third_party_security=old_p.third_party_security if old_p else False,
+            overdue_unclaimed=self.cb_overdue_unclaimed.isChecked(),
         )
 
         return Claim(

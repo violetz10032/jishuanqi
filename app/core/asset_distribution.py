@@ -179,6 +179,11 @@ def distribute_with_assets(
     remaining: dict[str, Decimal] = {r.claim_id: q2(r.total_outstanding) for r in results}
     priority_paid: dict[str, Decimal] = {r.claim_id: ZERO for r in results}
     ordinary_paid: dict[str, Decimal] = {r.claim_id: ZERO for r in results}
+    reserved_by_claim: dict[str, Decimal] = {r.claim_id: ZERO for r in results}
+    overdue_map: dict[str, bool] = {
+        r.claim_id: bool(r.is_priority and getattr(r, "priority_overdue_unclaimed", False))
+        for r in results
+    }
 
     case_debtors_by_id: dict[str, str] = {}
     case_debtors_by_no: dict[str, str] = {}
@@ -346,8 +351,14 @@ def distribute_with_assets(
                     amount = q2(amount)
                     if amount < ZERO:
                         amount = ZERO
+                    is_res = overdue_map[r.claim_id]
                     remaining[r.claim_id] = q2(remaining[r.claim_id] - amount)
                     priority_paid[r.claim_id] = q2(priority_paid[r.claim_id] + amount)
+                    if is_res:
+                        reserved_by_claim[r.claim_id] = q2(reserved_by_claim[r.claim_id] + amount)
+                        a_trace.append(
+                            f"{r.creditor} 为已知优先权人逾期未申请，优先份额 {amount} 元标记为「预留」，不列为本次发放（内部办案参考）。"
+                        )
                     asset_prio_paid = q2(asset_prio_paid + amount)
                     net_pool = q2(net_pool - amount)
                     rows.append(
@@ -361,6 +372,7 @@ def distribute_with_assets(
                             priority_rank=rank,
                             cap=min(cap, q2(r.total_outstanding)),
                             paid=amount,
+                            reserved=is_res,
                         )
                     )
                 a_trace.append(
@@ -844,7 +856,7 @@ def distribute_with_assets(
             group_claims = list(results)
         else:
             group_claims = [r for r in results if (r.debtor or "").strip() in members]
-        capacities = [remaining[r.claim_id] for r in group_claims]
+        capacities = [ZERO if overdue_map[r.claim_id] else remaining[r.claim_id] for r in group_claims]
         weights: list[Decimal] = []
         rem_moneys: list[Decimal] = []
         rem_doubles: list[Decimal] = []
@@ -1032,10 +1044,14 @@ def distribute_with_assets(
                 money_debt_before=money_debt_before_by_claim[r.claim_id],
                 ordinary_money_debt_amount=ord_money_by_claim[r.claim_id],
                 ordinary_double_interest_amount=ord_double_by_claim[r.claim_id],
+                reserved_amount=reserved_by_claim[r.claim_id],
+                payout_status="reserved" if overdue_map[r.claim_id] else "payout",
             )
         )
 
     allocated_total = q2(sum((l.total for l in lines), ZERO))
+    reserved_total = q2(sum((l.reserved_amount for l in lines), ZERO))
+    disbursed_total = q2(allocated_total - reserved_total)
     distributable = q2(priority_paid_total + pooled_total - fee_deducted)
     unallocated = q2(distributable - allocated_total)
     if unallocated < ZERO:
@@ -1062,6 +1078,8 @@ def distribute_with_assets(
         "ordinary_allocated": str(q2(ordinary_allocated_total)),
         "distributable": str(q2(distributable)),
         "allocated_total": str(q2(allocated_total)),
+        "reserved_total": str(q2(reserved_total)),
+        "disbursed_total": str(q2(disbursed_total)),
         "unallocated": str(q2(unallocated)),
         "held_remainder": str(q2(held_remainder)),
         "unknown_source_amount": str(q2(unknown_source_amount)),
@@ -1094,6 +1112,8 @@ def distribute_with_assets(
         ordinary_money_debt_allocated=ordinary_money_debt_allocated,
         ordinary_double_basis=ordinary_double_basis,
         ordinary_double_allocated=ordinary_double_allocated,
+        reserved_total=reserved_total,
+        disbursed_total=disbursed_total,
         asset_mode=True,
         asset_results=asset_results,
         pool_items=pool_items,

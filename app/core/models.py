@@ -597,6 +597,7 @@ class Priority:
     verification: dict[str, str] = field(default_factory=dict)
     holder: str = ""           # 优先权主体（留空默认与债权人一致；若不一致须人工核实）
     third_party_security: bool = False  # 是否涉及第三人提供担保（不得自动推断，须人工核实）
+    overdue_unclaimed: bool = False     # 已知优先权人逾期未申请（内部办案参考：份额预留、不列为发放）
 
     def __post_init__(self) -> None:
         if self.secured_amount is not None:
@@ -607,6 +608,7 @@ class Priority:
         self.scope = self.scope or ""
         self.holder = (self.holder or "").strip()
         self.third_party_security = bool(self.third_party_security)
+        self.overdue_unclaimed = bool(self.overdue_unclaimed)
         self.verification = dict(self.verification or {})
 
     @property
@@ -632,6 +634,7 @@ class Priority:
             "verification": dict(self.verification),
             "holder": self.holder,
             "third_party_security": self.third_party_security,
+            "overdue_unclaimed": self.overdue_unclaimed,
         }
 
     @classmethod
@@ -650,6 +653,7 @@ class Priority:
             verification=dict(data.get("verification") or {}),
             holder=data.get("holder", ""),
             third_party_security=bool(data.get("third_party_security", False)),
+            overdue_unclaimed=bool(data.get("overdue_unclaimed", False)),
         )
 
 

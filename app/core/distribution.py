@@ -140,10 +140,16 @@ class AllocationLine:
     money_debt_before: Decimal = ZERO                 # 尚未清偿金钱债务（本金+一般利息+费用-费用冲抵）
     ordinary_money_debt_amount: Decimal = ZERO        # 普通分配第一段：清偿金钱债务金额
     ordinary_double_interest_amount: Decimal = ZERO   # 普通分配第二段：清偿加倍利息金额
+    reserved_amount: Decimal = ZERO                   # 预留金额（内部办案参考：逾期未申请优先权份额）
+    payout_status: str = "payout"                     # payout=本次发放 / reserved=预留（不列为发放）
 
     @property
     def total(self) -> Decimal:
         return q2(self.priority_amount + self.ordinary_amount)
+
+    @property
+    def disbursed_amount(self) -> Decimal:
+        return q2(self.total - self.reserved_amount)
 
     @property
     def remaining_after(self) -> Decimal:
@@ -171,6 +177,9 @@ class AllocationLine:
             "ordinary_double_interest_amount": str(self.ordinary_double_interest_amount),
             "ordinary_amount": str(self.ordinary_amount),
             "total": str(self.total),
+            "reserved_amount": str(self.reserved_amount),
+            "disbursed_amount": str(self.disbursed_amount),
+            "payout_status": self.payout_status,
             "remaining_after": str(self.remaining_after),
             "measure_date": self.measure_date.isoformat() if self.measure_date else None,
         }
@@ -207,6 +216,7 @@ class PriorityPayment:
     priority_rank: int
     cap: Decimal          # 该权利在该标的物上的优先受偿限额（已与剩余债权取小）
     paid: Decimal
+    reserved: bool = False  # True 表示逾期未申请优先权预留份额（不列为发放）
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -219,6 +229,7 @@ class PriorityPayment:
             "priority_rank": self.priority_rank,
             "cap": str(self.cap),
             "paid": str(self.paid),
+            "reserved": self.reserved,
         }
 
 
@@ -332,6 +343,8 @@ class DistributionResult:
     ordinary_money_debt_allocated: Decimal = ZERO  # 第一段：金钱债务分配合计
     ordinary_double_basis: Decimal = ZERO          # 第二段：剩余加倍利息基数合计
     ordinary_double_allocated: Decimal = ZERO      # 第二段：加倍利息分配合计
+    reserved_total: Decimal = ZERO                 # 预留份额合计（逾期未申请优先权，不列为发放）
+    disbursed_total: Decimal = ZERO                # 本次实际发放合计（allocated_total - reserved_total）
     # ---- 多标的物 / 多被执行人模式（asset_mode=True 时填充）----
     asset_mode: bool = False
     asset_results: list[AssetAllocation] = field(default_factory=list)
@@ -407,6 +420,8 @@ class DistributionResult:
             "ordinary_money_debt_allocated": str(self.ordinary_money_debt_allocated),
             "ordinary_double_basis": str(self.ordinary_double_basis),
             "ordinary_double_allocated": str(self.ordinary_double_allocated),
+            "reserved_total": str(self.reserved_total),
+            "disbursed_total": str(self.disbursed_total),
             "stage1_settle_ratio": str(self.stage1_settle_ratio) if self.stage1_settle_ratio is not None else "",
             "stage1_settle_ratio_percent": self.stage1_settle_ratio_percent,
             "stage2_settle_ratio": str(self.stage2_settle_ratio) if self.stage2_settle_ratio is not None else "",
@@ -645,6 +660,10 @@ def _distribute_legacy(
 
     pool = distributable
     tiers: list[TierResult] = []
+    overdue_map = {
+        r.claim_id: bool(r.is_priority and getattr(r, "priority_overdue_unclaimed", False))
+        for r in results
+    }
 
     # ---------- 第一段：优先债权，按顺位逐级清偿 ----------
     if request.settle_priority_first:
@@ -661,9 +680,16 @@ def _distribute_legacy(
                 pay = needs
             else:
                 pay = _apply_tie_break(pool, needs, request.tie_break, needs)
+            reserved_notes: list[str] = []
             for l, amount in zip(group, pay):
                 l.priority_amount = amount
                 pool = q2(pool - amount)
+                if overdue_map.get(l.claim_id):
+                    l.reserved_amount = q2(amount)
+                    l.payout_status = "reserved"
+                    reserved_notes.append(
+                        f"（其中 {l.creditor} 为已知优先权人逾期未申请，份额 {l.reserved_amount} 元标记为「预留」，不列为本次发放；属内部办案参考）"
+                    )
             paid = sum(pay, ZERO)
             tiers.append(
                 TierResult(
@@ -675,13 +701,18 @@ def _distribute_legacy(
                 )
             )
             trace.append(
-                f"顺位 {rank}：需求 {q2(total_need)} 元，可用 {q2(pool_in)} 元，实付 {q2(paid)} 元。"
+                f"顺位 {rank}：需求 {q2(total_need)} 元，可用 {q2(pool_in)} 元，实付 {q2(paid)} 元。{''.join(reserved_notes)}"
             )
+    for l in lines:
+        if overdue_map.get(l.claim_id) and l.payout_status != "reserved":
+            l.payout_status = "reserved"
 
     # ---------- 第二段：普通债权 ----------
     ordinary_pool = pool
     ordinary_lines = [
-        l for l in lines if q2(l.remaining_before - l.fee_offset - l.priority_amount) > ZERO
+        l
+        for l in lines
+        if not overdue_map.get(l.claim_id) and q2(l.remaining_before - l.fee_offset - l.priority_amount) > ZERO
     ]
     capacities = [
         q2(l.remaining_before - l.fee_offset - l.priority_amount) for l in ordinary_lines
@@ -803,6 +834,8 @@ def _distribute_legacy(
 
     ordinary_allocated = q2(sum((l.ordinary_amount for l in lines), ZERO))
     allocated_total = q2(sum((l.total for l in lines), ZERO))
+    reserved_total = q2(sum((l.reserved_amount for l in lines), ZERO))
+    disbursed_total = q2(allocated_total - reserved_total)
     unallocated = q2(distributable - allocated_total)
     if unallocated < ZERO:
         warnings.append("分配金额合计超过可分配金额，请立即核查。")
@@ -833,4 +866,6 @@ def _distribute_legacy(
         ordinary_money_debt_allocated=ordinary_money_debt_allocated,
         ordinary_double_basis=ordinary_double_basis,
         ordinary_double_allocated=ordinary_double_allocated,
+        reserved_total=reserved_total,
+        disbursed_total=disbursed_total,
     )

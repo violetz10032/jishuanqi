@@ -196,6 +196,7 @@ class ClaimResult:
     continuous_penalty: Decimal = ZERO
     outstanding_fixed_penalty: Decimal = ZERO
     outstanding_continuous_penalty: Decimal = ZERO
+    priority_overdue_unclaimed: bool = False
 
     @property
     def total_outstanding(self) -> Decimal:
@@ -251,6 +252,7 @@ class ClaimResult:
             "continuous_penalty": str(self.continuous_penalty),
             "outstanding_fixed_penalty": str(self.outstanding_fixed_penalty),
             "outstanding_continuous_penalty": str(self.outstanding_continuous_penalty),
+            "priority_overdue_unclaimed": self.priority_overdue_unclaimed,
         }
 
     @classmethod
@@ -294,6 +296,7 @@ class ClaimResult:
             continuous_penalty=D(data.get("continuous_penalty", "0")),
             outstanding_fixed_penalty=D(data.get("outstanding_fixed_penalty", "0")),
             outstanding_continuous_penalty=D(data.get("outstanding_continuous_penalty", "0")),
+            priority_overdue_unclaimed=bool(data.get("priority_overdue_unclaimed", False)),
         )
         r.intervals = [
             AccrualInterval(
@@ -739,6 +742,7 @@ def compute_claim(
         continuous_penalty=continuous_penalty_total,
         outstanding_fixed_penalty=q2(state["fixed_penalty"]),
         outstanding_continuous_penalty=q2(state["continuous_penalty"]),
+        priority_overdue_unclaimed=bool(claim.priority.overdue_unclaimed),
     )
 
     # 内部一致性（仅作提示，不掩盖问题）

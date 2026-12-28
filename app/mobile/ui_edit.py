@@ -512,6 +512,24 @@ KV_EDIT = """
                             id: priority_scope
                             hint_text: "如：全部本息及实现债权费用"
                             on_text: app.on_claim_field("priority_scope", self.text)
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(40)
+                            spacing: dp(4)
+                            CheckBox:
+                                id: priority_overdue_unclaimed
+                                active: False
+                                size_hint_x: None
+                                width: dp(34)
+                                color: app.a_main
+                            Label:
+                                text: "已知优先权人逾期未申请（内部参考：预留不发放）"
+                                font_name: app.font_name
+                                font_size: dp(11.5)
+                                color: app.c_text
+                                halign: "left"
+                                valign: "middle"
+                                text_size: self.size
                         FieldHint:
                             text: "不同标的物上的优先权分别计算，不合并为同一顺位队列；请先在「执行款」页录入标的物。"
                         FormInput:

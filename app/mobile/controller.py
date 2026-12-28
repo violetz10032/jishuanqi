@@ -140,6 +140,7 @@ REVIEW_ACTIONS: dict[str, str] = {
     "PRIORITY_REGISTRATION_DATE_MISSING": "建议补充登记日期，便于核对顺位。",
     "PRIORITY_UNREGISTERED": "核实未登记的原因及其对抗效力。",
     "PRIORITY_SCOPE_MISSING": "编辑该债权并补充优先权权利范围（担保范围/工程款范围）后重新核对。",
+    "PRIORITY_OVERDUE_RESERVED": "核对已知优先权人通知送达记录与逾期未申请事实，确认预留份额管理/提存方式（内部办案参考，不得写入方案法律依据）。",
     "PRIORITY_DEBTOR_MISMATCH": "核对优先权所属案件被执行人与标的物归属被执行人；若确属第三人担保或共同/连带责任，请先人工核实登记。",
     "PRIORITY_HOLDER_MISMATCH": "核对优先权主体与申请执行人是否一致，存在债权转让或代位情形须补充书面依据。",
     "THIRD_PARTY_SECURITY_UNVERIFIED": "第三人提供担保不得自动推断：请核对担保合同、物保人及担保范围后，在标的物和优先权中确认已核实。",

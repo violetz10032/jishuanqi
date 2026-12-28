@@ -811,6 +811,17 @@ def run_review(
                 )
         for w in distribution.warnings:
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
+        if getattr(distribution, "reserved_total", ZERO) > ZERO or any(
+            getattr(l, "payout_status", "payout") == "reserved" for l in distribution.lines
+        ):
+            report.add_once(
+                "PRIORITY_OVERDUE_RESERVED",
+                LEVEL_WARNING,
+                "存在逾期未申请优先权预留份额",
+                f"已知优先权人逾期未申请，预留份额合计 {q2(getattr(distribution, 'reserved_total', ZERO))} 元已标记为「预留」，不列为本次发放；"
+                "属内部办案参考（须核对法〔执〕明传〔2026〕3号正式下发原文，不得作为法律依据写入分配方案）。",
+                action="请核对优先权人通知送达记录、逾期未申请事实及预留款项提存/管理方案。",
+            )
         _add_blocked_reasons(report, distribution)
 
     # ---- 6. 多被执行人与责任关系 + 主体类型与分配方式匹配 ----
