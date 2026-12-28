@@ -449,6 +449,45 @@ def compute_claim(
     intervals: list[AccrualInterval] = []
     applications: list[PaymentApplication] = []
     missing_rate_days = 0
+    batch_indices: list[int] = []
+    batch_raw_gen: list[Decimal] = []
+    batch_raw_dbl: list[Decimal] = []
+
+    def _assign_rounded(raw_values: list[Decimal], attr: str) -> Decimal:
+        """把批次未舍入利息一次性舍入到分，尾差并入该结算点前最后一个产生利息的区间。"""
+        if not raw_values:
+            return ZERO
+        total = q2(sum(raw_values, ZERO))
+        rounded = [q2(v) for v in raw_values]
+        diff = q2(total - sum(rounded, ZERO))
+        if diff != ZERO:
+            active = [k for k, v in enumerate(raw_values) if v > ZERO]
+            if not active:
+                active = list(range(len(raw_values)))
+            for k in reversed(active):
+                if diff == ZERO:
+                    break
+                target = q2(rounded[k] + diff)
+                if target < ZERO:
+                    diff = q2(diff + rounded[k])
+                    rounded[k] = ZERO
+                else:
+                    rounded[k] = target
+                    diff = ZERO
+        for idx, val in zip(batch_indices, rounded):
+            setattr(intervals[idx], attr, val)
+        return total
+
+    def _settle_batch() -> None:
+        if not batch_indices:
+            return
+        total_gen = _assign_rounded(batch_raw_gen, "general_interest")
+        total_dbl = _assign_rounded(batch_raw_dbl, "double_interest")
+        state["general_interest"] = q2(state["general_interest"] + total_gen)
+        state["double_interest"] = q2(state["double_interest"] + total_dbl)
+        batch_indices.clear()
+        batch_raw_gen.clear()
+        batch_raw_dbl.clear()
 
     for a, b in zip(ordered, ordered[1:]):
         days = (b - a).days
@@ -456,10 +495,10 @@ def compute_claim(
             continue
         last_day = b - timedelta(days=1)
 
-        # 一般债务利息
+        # 一般债务利息（累计时不舍入，于实际清偿或截止日结算舍入）
         annual_rate = ZERO
         rate_label = ""
-        general_interest = ZERO
+        raw_gen = ZERO
         if interest_start and interest_start <= a <= interest_end:
             rate, seg = resolve_annual_rate(claim.rate_segments, a, lpr)
             if rate is None:
@@ -469,11 +508,11 @@ def compute_claim(
                 rate_label = getattr(seg, "label", "") or ""
                 base = claim.principal if claim.interest_base_fixed else state["principal"]
                 if base > ZERO:
-                    general_interest = q2(base * rate / Decimal(params.day_basis) * days)
+                    raw_gen = base * rate / Decimal(params.day_basis) * days
 
-        # 加倍部分债务利息
+        # 加倍部分债务利息（累计时不舍入，于实际清偿或截止日结算舍入）
         double_base = ZERO
-        double_interest = ZERO
+        raw_dbl = ZERO
         if double_start and a >= double_start:
             double_base = state["principal"]
             if params.double_base_includes_costs:
@@ -481,10 +520,7 @@ def compute_claim(
             if params.double_base_includes_fixed_interest:
                 double_base += state["fixed_interest"]
             if double_base > ZERO:
-                double_interest = q2(double_base * params.double_rate_daily * days)
-
-        state["general_interest"] = q2(state["general_interest"] + general_interest)
-        state["double_interest"] = q2(state["double_interest"] + double_interest)
+                raw_dbl = double_base * params.double_rate_daily * days
 
         intervals.append(
             AccrualInterval(
@@ -493,15 +529,23 @@ def compute_claim(
                 days=days,
                 principal_base=state["principal"],
                 annual_rate=annual_rate,
-                general_interest=general_interest,
+                general_interest=ZERO,
                 double_base=double_base,
-                double_interest=double_interest,
+                double_interest=ZERO,
                 rate_label=rate_label,
             )
         )
+        batch_indices.append(len(intervals) - 1)
+        batch_raw_gen.append(raw_gen)
+        batch_raw_dbl.append(raw_dbl)
 
-        for payment in [p for p in valid_payments if p.date == last_day]:
+        day_payments = [p for p in valid_payments if p.date == last_day]
+        for payment in day_payments:
+            if payment.amount > ZERO:
+                _settle_batch()
             applications.append(_apply_payment(payment, state, params.allocation_order))
+
+    _settle_batch()
 
     if missing_rate_days:
         warnings.append(
