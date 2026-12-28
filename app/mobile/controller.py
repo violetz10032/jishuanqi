@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.distribution import (
-    BASIS_PRINCIPAL,
+    BASIS_MONEY_DEBT,
     MODE_PROPORTIONAL,
     MODE_SEQUENTIAL,
     TIE_LARGEST_REMAINDER,
@@ -170,7 +170,8 @@ REVIEW_ACTIONS: dict[str, str] = {
     "UNATTRIBUTED_FUNDS": "先解决责任关系/款项归属的阻断项，滞留资金才会进入分配。",
     "FEE_OVER_POOL": "核对执行费、诉讼费是否高于可分配资金池。",
     "FEE_OVER_AMOUNT": "核对到位金额与执行费、诉讼费：费用不应超过到位款项。",
-    "BASIS_ZERO": "检查分配基数；若已无剩余本金，请改用「剩余债权总额」作为基数。",
+    "BASIS_ZERO": "检查分配基数；请确认各债权金钱债务、一般利息或加倍利息是否已录入完整。",
+    "NON_DEFAULT_BASIS": "当前采用非默认分配基数，旧基数仅在当事人另有约定时选用，请确认并留存约定依据。",
     "OVER_ALLOCATED": "重新执行分配；若仍出现，请保留快照并联系技术支持核对引擎版本。",
     "UNALLOCATED": "确认未分配余额是否为待处理款项；如需分配请检查分配方式与费用设置。",
     "CLAIM_NOT_IN_DISTRIBUTION": "确认该债权是否应参与本次分配，或先把债权金额补录正确。",
@@ -1674,7 +1675,7 @@ class MobileController:
         priority_first: bool = True,
         tie_break: str = TIE_LARGEST_REMAINDER,
         court_costs: Decimal | str = "0",
-        basis: str = BASIS_PRINCIPAL,
+        basis: str = BASIS_MONEY_DEBT,
         fee_case_no: str = "",
         fee_offsets_claim: bool = False,
     ):
@@ -2482,7 +2483,7 @@ class MobileController:
         *,
         other_fees: Decimal | str = "0",
         mode: str = MODE_PROPORTIONAL,
-        basis: str = BASIS_PRINCIPAL,
+        basis: str = BASIS_MONEY_DEBT,
         cutoff: date | None = None,
         debtor: str = "",
         case_ids: list[str] | None = None,

@@ -84,6 +84,7 @@ def detail_rows(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, An
     fee_case = req.get("fee_case_no") or ""
     case_by_no = {c.get("case_no"): c for c in cases}
     paid = {line["claim_id"]: D(line["total"]) for line in dist.get("lines") or []}
+    line_map = {line["claim_id"]: line for line in dist.get("lines") or []}
     seen_cases: set[str] = set()
 
     rows: list[dict[str, Any]] = []
@@ -99,6 +100,17 @@ def detail_rows(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, An
             # 参考文稿中优先收取的执行费、受理费归属在扣划来源案件首行展示，避免同案多债权重复累加
             claim_cost = max(claim_cost, D(req.get("court_costs", "0")))
             case_fee = max(case_fee, D(req.get("execution_fee", "0")))
+        line = line_map.get(r["claim_id"], {})
+        money_debt_val = (
+            D(line["money_debt_before"])
+            if "money_debt_before" in line
+            else max(D("0"), D(r.get("total_outstanding", "0")) - D(r.get("outstanding_double_interest", "0")))
+        )
+        double_val = (
+            D(line["double_interest_before"])
+            if "double_interest_before" in line
+            else D(r.get("outstanding_double_interest", "0"))
+        )
         rows.append(
             {
                 "no": index,
@@ -109,6 +121,10 @@ def detail_rows(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, An
                 "court_costs": claim_cost,
                 "execution_fee": case_fee,
                 "amount": paid.get(r["claim_id"], D("0")),
+                "money_debt_before": money_debt_val,
+                "double_interest_before": double_val,
+                "ordinary_money_debt_amount": D(line.get("ordinary_money_debt_amount", "0")),
+                "ordinary_double_interest_amount": D(line.get("ordinary_double_interest_amount", "0")),
             }
         )
     return rows
@@ -170,11 +186,16 @@ def _principle_clause(dist: dict[str, Any], req: dict[str, Any]) -> str:
     elif mode == "custom":
         body = "按照经审查确认的自定义比例或金额方案进行分配"
     else:
-        body = (
-            "以申请执行案件尚未清偿的本金为基数按比例分配"
-            if req.get("basis") == "principal"
-            else "以各债权人尚未清偿的债权总额为基数按比例分配"
-        )
+        basis = req.get("basis") or "money_debt"
+        if basis == "money_debt":
+            body = (
+                "以各债权人尚未清偿的判决确定金钱债务（本金、一般债务利息及费用）为基数按比例分配；"
+                "金钱债务清偿完毕后仍有剩余的，再以各债权人剩余加倍部分债务利息为基数按比例分配"
+            )
+        elif basis == "principal":
+            body = "以申请执行案件尚未清偿的本金为基数按比例分配"
+        else:
+            body = "以各债权人尚未清偿的债权总额为基数按比例分配"
     return prefix + body
 
 
@@ -263,7 +284,20 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
         if priority_paid > 0:
             sentence += f"其中优先债权先行受偿{fmt(priority_paid)}元，剩余普通债权可分配金额为{fmt(ordinary_pool)}元。"
         if mode == "proportional" and ratio:
-            if priority_paid > 0:
+            s1_basis = D(dist.get("ordinary_money_debt_basis", "0"))
+            s1_alloc = D(dist.get("ordinary_money_debt_allocated", "0"))
+            s2_basis = D(dist.get("ordinary_double_basis", "0"))
+            s2_alloc = D(dist.get("ordinary_double_allocated", "0"))
+            s1_pct = dist.get("stage1_settle_ratio_percent", "")
+            s2_pct = dist.get("stage2_settle_ratio_percent", "")
+            if req.get("basis") == "money_debt" and s2_alloc > 0:
+                sentence += (
+                    f"普通债权分两段清偿：第一段金钱债务基数合计{fmt(s1_basis)}元，"
+                    f"分配{fmt(s1_alloc)}元（清偿率{s1_pct or '—'}）；"
+                    f"第二段加倍部分债务利息基数合计{fmt(s2_basis)}元，"
+                    f"分配{fmt(s2_alloc)}元（清偿率{s2_pct or '—'}）。"
+                )
+            elif priority_paid > 0:
                 ord_basis = sum(
                     (
                         min(
@@ -596,11 +630,16 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
         elif mode == "custom":
             ordinary_rule = "普通债权按照经审查确认的自定义比例或金额方案进行分配"
         else:
-            ordinary_rule = (
-                "普通债权以各债权人尚未清偿的本金为基数按比例分配"
-                if req.get("basis") == "principal"
-                else "普通债权以各债权人剩余债权总额为基数按比例分配"
-            )
+            basis = req.get("basis") or "money_debt"
+            if basis == "money_debt":
+                ordinary_rule = (
+                    "普通债权以各债权人尚未清偿的判决确定金钱债务（本金、一般债务利息及费用）为基数按比例分配；"
+                    "金钱债务清偿完毕后仍有剩余的，再以各债权人剩余加倍部分债务利息为基数按比例分配"
+                )
+            elif basis == "principal":
+                ordinary_rule = "普通债权以各债权人尚未清偿的本金为基数按比例分配"
+            else:
+                ordinary_rule = "普通债权以各债权人剩余债权总额为基数按比例分配"
         blocks.append(
             {
                 "kind": "para",

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from kivy.clock import Clock
 
+from .actions_pickers import basis_key_from_label
 from .ui_base import InfoRow, RowButton
 from .ui_util import format_money, parse_date, parse_money
 
@@ -402,7 +403,7 @@ class QuickMixin:
         fee_text = screen.ids.quick_fee.text.strip() or "0"
         other_text = screen.ids.quick_other.text.strip() or "0"
         mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
-        basis = "total" if "总额" in screen.ids.quick_basis.text else "principal"
+        basis = basis_key_from_label(screen.ids.quick_basis.text)
         custom_ids = getattr(self, "_quick_custom_case_ids", None)
         self._fund_part_status = getattr(self, "_quick_part_status", "unknown")
         self._fund_rule_prereqs = dict(getattr(self, "_quick_rule_prereqs", self._default_rule_prereqs()))
@@ -483,7 +484,7 @@ class QuickMixin:
             mode = assess["recommended_mode"]
         else:
             mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
-        basis = "total" if "总额" in screen.ids.quick_basis.text else "principal"
+        basis = basis_key_from_label(screen.ids.quick_basis.text)
 
         outcome = self.controller.quick_calculate(
             amount,

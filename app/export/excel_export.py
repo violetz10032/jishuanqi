@@ -193,6 +193,8 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
         headers = [
             "序号", "案号", "申请执行人", "被执行人",
             "尚未清偿本金（元）", "诉讼费（元）", "执行费（元）", "分配金额（元）",
+            "剩余金钱债务（元）", "剩余加倍利息（元）",
+            "普通分配·金钱债务（元）", "普通分配·加倍利息（元）",
         ]
         rows = []
         d_rows = detail_rows(snapshot)
@@ -203,20 +205,32 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
                 _num(row["court_costs"]) if row["court_costs"] else None,
                 _num(row["execution_fee"]) if row["execution_fee"] else None,
                 _num(row["amount"]),
+                _num(row["money_debt_before"]),
+                _num(row["double_interest_before"]),
+                _num(row["ordinary_money_debt_amount"]),
+                _num(row["ordinary_double_interest_amount"]),
             ])
         total_p = sum((row["principal"] for row in d_rows), D("0"))
         total_c = sum((row["court_costs"] for row in d_rows), D("0"))
         total_f = sum((row["execution_fee"] for row in d_rows), D("0"))
+        total_md = sum((row["money_debt_before"] for row in d_rows), D("0"))
+        total_dbl = sum((row["double_interest_before"] for row in d_rows), D("0"))
+        total_ord_md = sum((row["ordinary_money_debt_amount"] for row in d_rows), D("0"))
+        total_ord_dbl = sum((row["ordinary_double_interest_amount"] for row in d_rows), D("0"))
         rows.append([
             "合计", "", "", "",
             _num(total_p),
             _num(total_c) if total_c else None,
             _num(total_f) if total_f else None,
             _num(dist["allocated_total"]),
+            _num(total_md),
+            _num(total_dbl),
+            _num(total_ord_md),
+            _num(total_ord_dbl),
         ])
-        ws = _sheet(wb, "分配结果", headers, [8, 22, 18, 22, 18, 14, 14, 16], rows)
+        ws = _sheet(wb, "分配结果", headers, [8, 22, 18, 22, 18, 14, 14, 16, 18, 18, 20, 20], rows)
         last = ws.max_row
-        for c in range(1, 9):
+        for c in range(1, 13):
             ws.cell(row=last, column=c).font = Font(name="微软雅黑", size=10, bold=True)
 
         # 分配口径
@@ -241,6 +255,15 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
             ("尾差规则", req.get("tie_break_label", req.get("tie_break", ""))),
             ("优先债权先行", "是" if req.get("settle_priority_first") else "否"),
         ]
+        if req.get("basis") == "money_debt":
+            detail.extend([
+                ("第一段·金钱债务基数", _num(dist.get("ordinary_money_debt_basis", "0"))),
+                ("第一段·金钱债务分配", _num(dist.get("ordinary_money_debt_allocated", "0"))),
+                ("第一段·清偿率", dist.get("stage1_settle_ratio_percent", "")),
+                ("第二段·加倍利息基数", _num(dist.get("ordinary_double_basis", "0"))),
+                ("第二段·加倍利息分配", _num(dist.get("ordinary_double_allocated", "0"))),
+                ("第二段·清偿率", dist.get("stage2_settle_ratio_percent", "")),
+            ])
         for i, (k, v) in enumerate(detail, start=start + 1):
             ws.cell(row=i, column=1, value=k).font = BODY_FONT
             cell = _write_cell(ws, i, 2, v)

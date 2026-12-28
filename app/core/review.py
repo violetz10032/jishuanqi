@@ -26,7 +26,13 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from .distribution import MODE_PROPORTIONAL, DistributionResult
+from .distribution import (
+    BASIS_LABELS,
+    BASIS_PRINCIPAL,
+    BASIS_TOTAL,
+    MODE_PROPORTIONAL,
+    DistributionResult,
+)
 from .models import (
     ASSET_OWNER_CO_OWNED,
     ASSET_OWNER_THIRD_PARTY,
@@ -707,6 +713,18 @@ def run_review(
                 LEVEL_ERROR,
                 "普通债权比例分配基数为 0 却发生普通分配",
                 f"普通债权分配基数合计为 0，却分配了 {distribution.ordinary_allocated} 元，请核查基数口径。",
+            )
+        if (
+            distribution.request.mode == MODE_PROPORTIONAL
+            and distribution.request.basis in (BASIS_PRINCIPAL, BASIS_TOTAL)
+        ):
+            report.add_once(
+                "NON_DEFAULT_BASIS",
+                LEVEL_INFO,
+                "当前采用非默认分配基数",
+                f"本次比例分配选择了「{BASIS_LABELS.get(distribution.request.basis, distribution.request.basis)}」；"
+                "旧基数仅在当事人另有约定时选用，请确认并留存约定依据。",
+                action="如当事人无另行约定，建议改回默认「按判决确定的金钱债务（分段清偿加倍利息）」。",
             )
         if distribution.allocated_total > distribution.distributable:
             report.add(

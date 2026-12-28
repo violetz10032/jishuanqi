@@ -245,8 +245,8 @@ KV_QUICK = """
                             spacing: dp(6)
                             FormSpinner:
                                 id: quick_basis
-                                text: "按尚未清偿本金"
-                                values: ("按尚未清偿本金", "按剩余债权总额")
+                                text: "按判决确定的金钱债务（分段清偿加倍利息）"
+                                values: ("按判决确定的金钱债务（分段清偿加倍利息）", "按尚未清偿本金", "按剩余债权总额（本金+利息+费用）")
                                 on_text: app.on_quick_input_change()
                             GhostButton:
                                 text: "选基数"

@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from ..core.distribution import (
     BASIS_LABELS,
-    BASIS_PRINCIPAL,
+    BASIS_MONEY_DEBT,
     MODE_CUSTOM,
     MODE_LABELS,
     MODE_PROPORTIONAL,
@@ -814,7 +814,10 @@ class MainWindow(QMainWindow):
         self.chk_fee_offset = QCheckBox("优先扣除的费用冲抵该案债权费用项（防重复受偿）")
         form.addRow("", self.chk_fee_offset)
         self.cb_basis = QComboBox()
-        self.cb_basis.setToolTip("一般选「按尚未清偿本金」；要求按债权总额分配的选另一项")
+        self.cb_basis.setToolTip(
+            "默认「按判决确定的金钱债务（分段清偿加倍利息）」；"
+            "仅在当事人另有约定时选用「按尚未清偿本金」或「按剩余债权总额」"
+        )
         for key, label in BASIS_LABELS.items():
             self.cb_basis.addItem(label, key)
         form.addRow("分配基数：", self.cb_basis)
@@ -920,7 +923,7 @@ class MainWindow(QMainWindow):
             court_costs=costs,
             fee_case_no=self.ed_fee_case.text().strip(),
             fee_offsets_claim=self.chk_fee_offset.isChecked(),
-            basis=self.cb_basis.currentData() or BASIS_PRINCIPAL,
+            basis=self.cb_basis.currentData() or BASIS_MONEY_DEBT,
             mode=self.cb_mode.currentData(),
             settle_priority_first=self.chk_priority_first.isChecked(),
             tie_break=self.cb_tie.currentData(),

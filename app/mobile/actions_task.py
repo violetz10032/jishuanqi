@@ -16,6 +16,7 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
+from .actions_pickers import basis_key_from_label, basis_label_from_key
 from .tasks import FACT_NO, FACT_OPTIONS, FACT_UNKNOWN, FACT_YES
 from .ui_base import (
     AppPopup as Popup,
@@ -557,7 +558,7 @@ class TaskMixin:
         screen.ids.fund_fee.text = task.execution_fee
         screen.ids.fund_other.text = task.other_fees
         screen.ids.fund_mode.text = "按执行措施先后顺序受偿" if task.mode == "sequential" else "按债权比例分配"
-        screen.ids.fund_basis.text = "按剩余债权总额" if task.basis == "total" else "按尚未清偿本金"
+        screen.ids.fund_basis.text = basis_label_from_key(task.basis)
         screen.ids.fee_offsets.active = task.fee_offsets
         screen.ids.fee_case_no.text = task.fee_case_no
         screen.ids.fund_msg.text = ""
@@ -605,7 +606,7 @@ class TaskMixin:
             "execution_fee": fee,
             "court_costs": other,
             "mode": "sequential" if "顺序" in screen.ids.fund_mode.text else "proportional",
-            "basis": "total" if "总额" in screen.ids.fund_basis.text else "principal",
+            "basis": basis_key_from_label(screen.ids.fund_basis.text),
             "priority_first": priority_first,
             "fee_offsets": screen.ids.fee_offsets.active,
             "fee_case_no": screen.ids.fee_case_no.text.strip(),

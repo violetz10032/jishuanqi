@@ -27,8 +27,11 @@ from decimal import Decimal
 from typing import Any, Callable
 
 from .distribution import (
+    BASIS_LABELS,
+    BASIS_MONEY_DEBT,
     BASIS_PRINCIPAL,
     MODE_CUSTOM,
+    MODE_PROPORTIONAL,
     MODE_SEQUENTIAL,
     ORDINARY_RANK,
     AllocationLine,
@@ -820,10 +823,20 @@ def distribute_with_assets(
     # ---------------- 6. 各组内普通债权分配 ----------------
     group_results: list[GroupAllocation] = []
     weights_by_claim: dict[str, Decimal] = {}
+    ord_money_by_claim: dict[str, Decimal] = {r.claim_id: ZERO for r in results}
+    ord_double_by_claim: dict[str, Decimal] = {r.claim_id: ZERO for r in results}
+    money_debt_before_by_claim: dict[str, Decimal] = {
+        r.claim_id: max(ZERO, q2(r.total_outstanding - q2(r.outstanding_double_interest)))
+        for r in results
+    }
     basis_total = ZERO
     ordinary_basis_total = ZERO
     ordinary_pool_total = ZERO
     ordinary_allocated_total = ZERO
+    ordinary_money_debt_basis = ZERO
+    ordinary_money_debt_allocated = ZERO
+    ordinary_double_basis = ZERO
+    ordinary_double_allocated = ZERO
 
     for gid, members in groups.items():
         pool = q2(pooled_by_group[gid] - fee_shares[gid])
@@ -833,9 +846,22 @@ def distribute_with_assets(
             group_claims = [r for r in results if (r.debtor or "").strip() in members]
         capacities = [remaining[r.claim_id] for r in group_claims]
         weights: list[Decimal] = []
+        rem_moneys: list[Decimal] = []
+        rem_doubles: list[Decimal] = []
         for r, cap in zip(group_claims, capacities):
+            md_before = money_debt_before_by_claim[r.claim_id]
+            dbl_before = q2(r.outstanding_double_interest)
+            dbl_eff = min(dbl_before, max(ZERO, q2(r.total_outstanding - md_before)))
+            prio_to_money = min(md_before, priority_paid[r.claim_id])
+            prio_to_double = q2(priority_paid[r.claim_id] - prio_to_money)
+            rm = min(max(ZERO, q2(md_before - prio_to_money)), cap)
+            rd = min(max(ZERO, q2(dbl_eff - prio_to_double)), q2(cap - rm))
+            rem_moneys.append(rm)
+            rem_doubles.append(rd)
             if request.basis == BASIS_PRINCIPAL:
                 weight = min(_principal_after_priority(r, priority_paid[r.claim_id]), cap)
+            elif request.basis == BASIS_MONEY_DEBT:
+                weight = rm
             else:
                 weight = cap
             weight = weight if weight > ZERO else ZERO
@@ -884,6 +910,41 @@ def distribute_with_assets(
                     if total_w < pool + g_allocated and pool > ZERO:
                         warnings.append(f"资金组 {gid}：自定义分配金额合计小于可分配金额，存在未分配余额。")
                     trace.append(f"资金组 {gid}：普通债权按自定义比例/金额分配。")
+            elif request.basis == BASIS_MONEY_DEBT:
+                g_md_basis = q2(sum(rem_moneys, ZERO))
+                g_dbl_basis = q2(sum(rem_doubles, ZERO))
+                ordinary_money_debt_basis = q2(ordinary_money_debt_basis + g_md_basis)
+                ordinary_double_basis = q2(ordinary_double_basis + g_dbl_basis)
+                g_md_alloc = ZERO
+                g_dbl_alloc = ZERO
+                if g_md_basis > ZERO and pool > ZERO:
+                    alloc1 = pool if pool < g_md_basis else g_md_basis
+                    pay1 = _apply_tie_break(alloc1, rem_moneys, request.tie_break, rem_moneys)
+                    for r, amount in zip(group_claims, pay1):
+                        ord_money_by_claim[r.claim_id] = q2(amount)
+                        pool = q2(pool - amount)
+                    g_md_alloc = q2(sum(pay1, ZERO))
+                    ordinary_money_debt_allocated = q2(ordinary_money_debt_allocated + g_md_alloc)
+                    group_extra_trace[gid].append(
+                        f"普通债权第一段（金钱债务）：基数合计 {g_md_basis} 元，分配 {g_md_alloc} 元。"
+                    )
+                if g_dbl_basis > ZERO and pool > ZERO:
+                    alloc2 = pool if pool < g_dbl_basis else g_dbl_basis
+                    pay2 = _apply_tie_break(alloc2, rem_doubles, request.tie_break, rem_doubles)
+                    for r, amount in zip(group_claims, pay2):
+                        ord_double_by_claim[r.claim_id] = q2(amount)
+                        pool = q2(pool - amount)
+                    g_dbl_alloc = q2(sum(pay2, ZERO))
+                    ordinary_double_allocated = q2(ordinary_double_allocated + g_dbl_alloc)
+                    group_extra_trace[gid].append(
+                        f"普通债权第二段（加倍利息）：基数合计 {g_dbl_basis} 元，分配 {g_dbl_alloc} 元。"
+                    )
+                for r in group_claims:
+                    total_ord = q2(ord_money_by_claim[r.claim_id] + ord_double_by_claim[r.claim_id])
+                    ordinary_paid[r.claim_id] = total_ord
+                    g_allocated = q2(g_allocated + total_ord)
+                if g_md_basis <= ZERO and g_dbl_basis <= ZERO:
+                    warnings.append(f"资金组 {gid}：参与分配的债权基数为 0，普通债权未分配，请检查各案金钱债务及加倍利息。")
             else:
                 total_w = sum(weights, ZERO)
                 if total_w <= ZERO:
@@ -896,17 +957,17 @@ def distribute_with_assets(
                         g_allocated = q2(g_allocated + amount)
                     pool = q2(pool - g_allocated)
                     group_extra_trace[gid].append(
-                        f"普通债权按{'尚未清偿本金' if request.basis == BASIS_PRINCIPAL else '剩余债权总额'}比例分配，"
+                        f"普通债权{BASIS_LABELS[request.basis]}比例分配，"
                         f"基数合计 {total_w} 元，分配 {g_allocated} 元。"
                     )
         g_distributable = q2(pooled_by_group[gid] - fee_shares[gid])
         g_unallocated = q2(g_distributable - g_allocated)
-        g_weights = sum(weights, ZERO)
         if g_distributable > ZERO:
             ordinary_pool_total = q2(ordinary_pool_total + g_distributable)
-        for r, cap in zip(group_claims, capacities):
-            if cap > ZERO:
-                ordinary_basis_total = q2(ordinary_basis_total + weights_by_claim.get(r.claim_id, ZERO))
+        if request.basis != BASIS_MONEY_DEBT or request.mode != MODE_PROPORTIONAL:
+            for r, cap in zip(group_claims, capacities):
+                if cap > ZERO:
+                    ordinary_basis_total = q2(ordinary_basis_total + weights_by_claim.get(r.claim_id, ZERO))
         ordinary_allocated_total = q2(ordinary_allocated_total + g_allocated)
         group_results.append(
             GroupAllocation(
@@ -922,6 +983,17 @@ def distribute_with_assets(
         )
         for line in group_extra_trace[gid]:
             trace.append(f"【资金组 {gid}（{'、'.join(members) or '未填被执行人'}）】{line}")
+
+    if request.mode == MODE_PROPORTIONAL and request.basis == BASIS_MONEY_DEBT:
+        if ordinary_double_allocated > ZERO:
+            ordinary_basis_total = q2(ordinary_money_debt_basis + ordinary_double_basis)
+            basis_total = ordinary_basis_total
+        elif ordinary_money_debt_basis > ZERO:
+            ordinary_basis_total = ordinary_money_debt_basis
+            basis_total = ordinary_money_debt_basis
+        elif ordinary_double_basis > ZERO:
+            ordinary_basis_total = ordinary_double_basis
+            basis_total = ordinary_double_basis
 
     # ---------------- 7. 汇总分配明细行 ----------------
     lines: list[AllocationLine] = []
@@ -955,6 +1027,11 @@ def distribute_with_assets(
                 fee_offset=ZERO,
                 basis_weight=weights_by_claim.get(r.claim_id, ZERO),
                 priority_asset_id=r.priority_asset_id if r.is_priority else "",
+                general_interest_before=q2(r.outstanding_general_interest),
+                double_interest_before=q2(r.outstanding_double_interest),
+                money_debt_before=money_debt_before_by_claim[r.claim_id],
+                ordinary_money_debt_amount=ord_money_by_claim[r.claim_id],
+                ordinary_double_interest_amount=ord_double_by_claim[r.claim_id],
             )
         )
 
@@ -1013,6 +1090,10 @@ def distribute_with_assets(
         ordinary_pool=q2(ordinary_pool_total),
         ordinary_basis_total=q2(ordinary_basis_total),
         ordinary_allocated=q2(ordinary_allocated_total),
+        ordinary_money_debt_basis=ordinary_money_debt_basis,
+        ordinary_money_debt_allocated=ordinary_money_debt_allocated,
+        ordinary_double_basis=ordinary_double_basis,
+        ordinary_double_allocated=ordinary_double_allocated,
         asset_mode=True,
         asset_results=asset_results,
         pool_items=pool_items,

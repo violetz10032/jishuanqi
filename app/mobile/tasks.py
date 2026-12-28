@@ -74,7 +74,7 @@ class MobileTask:
     execution_fee: str = "0"
     other_fees: str = "0"
     mode: str = "proportional"
-    basis: str = "principal"
+    basis: str = "money_debt"
     fee_case_no: str = ""
     fee_offsets: bool = False
     priority_first: bool = True
@@ -189,7 +189,7 @@ class MobileTask:
             execution_fee=str(data.get("execution_fee", "0")),
             other_fees=str(data.get("other_fees", "0")),
             mode=data.get("mode", "proportional"),
-            basis=data.get("basis", "principal"),
+            basis=data.get("basis", "money_debt"),
             fee_case_no=data.get("fee_case_no", ""),
             fee_offsets=bool(data.get("fee_offsets", False)),
             priority_first=bool(data.get("priority_first", True)),

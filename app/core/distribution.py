@@ -44,10 +44,12 @@ TIE_LABELS = {
 }
 
 # 普通债权按比例分配时的计算基数
+BASIS_MONEY_DEBT = "money_debt"
 BASIS_PRINCIPAL = "principal"
 BASIS_TOTAL = "total"
 
 BASIS_LABELS = {
+    BASIS_MONEY_DEBT: "按判决确定的金钱债务（分段清偿加倍利息）",
     BASIS_PRINCIPAL: "按尚未清偿本金",
     BASIS_TOTAL: "按剩余债权总额（本金+利息+费用）",
 }
@@ -62,7 +64,7 @@ class DistributionRequest:
     execution_fee: Decimal = ZERO         # 执行费用（先扣除）
     court_costs: Decimal = ZERO           # 诉讼费/案件受理费（先扣除）
     mode: str = MODE_PROPORTIONAL
-    basis: str = BASIS_PRINCIPAL          # 比例分配的基数口径
+    basis: str = BASIS_MONEY_DEBT         # 比例分配的基数口径
     settle_priority_first: bool = True    # 是否先清偿优先债权
     tie_break: str = TIE_LARGEST_REMAINDER
     custom_weights: dict[str, Decimal] = field(default_factory=dict)
@@ -133,6 +135,11 @@ class AllocationLine:
     fee_offset: Decimal = ZERO            # 已由优先扣除费用冲抵的金额
     basis_weight: Decimal = ZERO          # 参与比例分配的基数
     priority_asset_id: str = ""           # 优先权对应的执行标的物（asset 模式）
+    general_interest_before: Decimal = ZERO           # 尚未清偿一般债务利息
+    double_interest_before: Decimal = ZERO            # 尚未清偿加倍部分债务利息
+    money_debt_before: Decimal = ZERO                 # 尚未清偿金钱债务（本金+一般利息+费用-费用冲抵）
+    ordinary_money_debt_amount: Decimal = ZERO        # 普通分配第一段：清偿金钱债务金额
+    ordinary_double_interest_amount: Decimal = ZERO   # 普通分配第二段：清偿加倍利息金额
 
     @property
     def total(self) -> Decimal:
@@ -153,10 +160,15 @@ class AllocationLine:
             "remaining_before": str(self.remaining_before),
             "principal_before": str(self.principal_before),
             "costs_before": str(self.costs_before),
+            "general_interest_before": str(self.general_interest_before),
+            "double_interest_before": str(self.double_interest_before),
+            "money_debt_before": str(self.money_debt_before),
             "fee_offset": str(self.fee_offset),
             "basis_weight": str(self.basis_weight),
             "priority_cap": str(self.priority_cap),
             "priority_amount": str(self.priority_amount),
+            "ordinary_money_debt_amount": str(self.ordinary_money_debt_amount),
+            "ordinary_double_interest_amount": str(self.ordinary_double_interest_amount),
             "ordinary_amount": str(self.ordinary_amount),
             "total": str(self.total),
             "remaining_after": str(self.remaining_after),
@@ -316,6 +328,10 @@ class DistributionResult:
     ordinary_pool: Decimal = ZERO         # 进入普通债权分配的款项
     ordinary_basis_total: Decimal = ZERO  # 普通债权实际参与比例分配的基数合计
     ordinary_allocated: Decimal = ZERO    # 普通债权实际分配合计
+    ordinary_money_debt_basis: Decimal = ZERO      # 第一段：剩余金钱债务基数合计
+    ordinary_money_debt_allocated: Decimal = ZERO  # 第一段：金钱债务分配合计
+    ordinary_double_basis: Decimal = ZERO          # 第二段：剩余加倍利息基数合计
+    ordinary_double_allocated: Decimal = ZERO      # 第二段：加倍利息分配合计
     # ---- 多标的物 / 多被执行人模式（asset_mode=True 时填充）----
     asset_mode: bool = False
     asset_results: list[AssetAllocation] = field(default_factory=list)
@@ -330,6 +346,34 @@ class DistributionResult:
     @property
     def execution_fee_overflow(self) -> bool:
         return self.request.fee_total > self.request.amount
+
+    @property
+    def stage1_settle_ratio(self) -> Decimal | None:
+        if self.ordinary_money_debt_basis <= ZERO:
+            return None
+        ratio = self.ordinary_money_debt_allocated / self.ordinary_money_debt_basis
+        return min(ratio, Decimal("1")).quantize(Decimal("0.000001"))
+
+    @property
+    def stage1_settle_ratio_percent(self) -> str:
+        ratio = self.stage1_settle_ratio
+        if ratio is None:
+            return ""
+        return f"{(ratio * 100).quantize(Decimal('0.01'))}%"
+
+    @property
+    def stage2_settle_ratio(self) -> Decimal | None:
+        if self.ordinary_double_basis <= ZERO or self.ordinary_double_allocated <= ZERO:
+            return None
+        ratio = self.ordinary_double_allocated / self.ordinary_double_basis
+        return min(ratio, Decimal("1")).quantize(Decimal("0.000001"))
+
+    @property
+    def stage2_settle_ratio_percent(self) -> str:
+        ratio = self.stage2_settle_ratio
+        if ratio is None:
+            return ""
+        return f"{(ratio * 100).quantize(Decimal('0.01'))}%"
 
     @property
     def settle_ratio(self) -> Decimal | None:
@@ -357,6 +401,16 @@ class DistributionResult:
             "unallocated": str(self.unallocated),
             "basis_total": str(self.basis_total),
             "ordinary_pool": str(self.ordinary_pool),
+            "ordinary_basis_total": str(self.ordinary_basis_total),
+            "ordinary_allocated": str(self.ordinary_allocated),
+            "ordinary_money_debt_basis": str(self.ordinary_money_debt_basis),
+            "ordinary_money_debt_allocated": str(self.ordinary_money_debt_allocated),
+            "ordinary_double_basis": str(self.ordinary_double_basis),
+            "ordinary_double_allocated": str(self.ordinary_double_allocated),
+            "stage1_settle_ratio": str(self.stage1_settle_ratio) if self.stage1_settle_ratio is not None else "",
+            "stage1_settle_ratio_percent": self.stage1_settle_ratio_percent,
+            "stage2_settle_ratio": str(self.stage2_settle_ratio) if self.stage2_settle_ratio is not None else "",
+            "stage2_settle_ratio_percent": self.stage2_settle_ratio_percent,
             "settle_ratio": str(self.settle_ratio) if self.settle_ratio is not None else "",
             "settle_ratio_percent": self.settle_ratio_percent,
             "lines": [l.to_dict() for l in self.lines],
@@ -543,8 +597,11 @@ def _distribute_legacy(
         remaining = q2(r.total_outstanding)
         principal_before = q2(r.outstanding_principal)
         costs_before = q2(r.outstanding_costs)
+        general_before = q2(r.outstanding_general_interest)
+        double_before = q2(r.outstanding_double_interest)
         fee_offset = q2(offsets.get(r.claim_id, ZERO))
         capacity = q2(remaining - fee_offset)
+        money_debt_before = max(ZERO, q2(capacity - double_before))
         if r.is_priority:
             rank = int(r.priority_rank) if getattr(r, "priority_rank", None) is not None else rank_of(r.priority_type)
         else:
@@ -559,6 +616,8 @@ def _distribute_legacy(
         if request.basis == BASIS_PRINCIPAL:
             # 费用冲抵优先冲减费用项，超出部分再冲减本金
             weight = q2(principal_before - max(ZERO, fee_offset - costs_before))
+        elif request.basis == BASIS_MONEY_DEBT:
+            weight = money_debt_before
         else:
             weight = capacity
         weight = weight if weight > ZERO else ZERO
@@ -578,6 +637,9 @@ def _distribute_legacy(
                 costs_before=costs_before,
                 fee_offset=fee_offset,
                 basis_weight=weight,
+                general_interest_before=general_before,
+                double_interest_before=double_before,
+                money_debt_before=money_debt_before,
             )
         )
 
@@ -627,6 +689,10 @@ def _distribute_legacy(
     ordinary_weights = [min(l.basis_weight, cap) for l, cap in zip(ordinary_lines, capacities)]
     ordinary_basis_total = q2(sum(ordinary_weights, ZERO))
     basis_total = sum((l.basis_weight for l in lines), ZERO)
+    ordinary_money_debt_basis = ZERO
+    ordinary_money_debt_allocated = ZERO
+    ordinary_double_basis = ZERO
+    ordinary_double_allocated = ZERO
 
     if pool > ZERO and ordinary_lines:
         if request.mode == MODE_SEQUENTIAL:
@@ -668,6 +734,57 @@ def _distribute_legacy(
                 if total_w < pool_before_custom and pool > ZERO:
                     warnings.append("自定义分配金额合计小于可分配金额，存在未分配余额。")
                 trace.append("普通债权按自定义比例/金额分配。")
+        elif request.basis == BASIS_MONEY_DEBT:
+            # 优先受偿款先冲该债权的金钱债务，超出部分再冲加倍利息
+            rem_moneys: list[Decimal] = []
+            rem_doubles: list[Decimal] = []
+            for l, cap in zip(ordinary_lines, capacities):
+                double_eff = min(l.double_interest_before, max(ZERO, q2(l.remaining_before - l.fee_offset - l.money_debt_before)))
+                prio_to_money = min(l.money_debt_before, l.priority_amount)
+                prio_to_double = q2(l.priority_amount - prio_to_money)
+                rem_money = min(max(ZERO, q2(l.money_debt_before - prio_to_money)), cap)
+                rem_double = min(max(ZERO, q2(double_eff - prio_to_double)), q2(cap - rem_money))
+                rem_moneys.append(rem_money)
+                rem_doubles.append(rem_double)
+            ordinary_money_debt_basis = q2(sum(rem_moneys, ZERO))
+            ordinary_double_basis = q2(sum(rem_doubles, ZERO))
+            if ordinary_money_debt_basis > ZERO and pool > ZERO:
+                alloc1 = pool if pool < ordinary_money_debt_basis else ordinary_money_debt_basis
+                pay1 = _apply_tie_break(alloc1, rem_moneys, request.tie_break, rem_moneys)
+                for l, amount in zip(ordinary_lines, pay1):
+                    l.ordinary_money_debt_amount = q2(amount)
+                    pool = q2(pool - amount)
+                ordinary_money_debt_allocated = q2(sum(pay1, ZERO))
+                trace.append(
+                    f"普通债权第一段（金钱债务）：基数合计 {ordinary_money_debt_basis} 元，"
+                    f"清偿率 {(ordinary_money_debt_allocated / ordinary_money_debt_basis * 100).quantize(Decimal('0.01'))}%，"
+                    f"分配 {ordinary_money_debt_allocated} 元，尾差按所选规则补足。"
+                )
+            if ordinary_double_basis > ZERO and pool > ZERO:
+                alloc2 = pool if pool < ordinary_double_basis else ordinary_double_basis
+                pay2 = _apply_tie_break(alloc2, rem_doubles, request.tie_break, rem_doubles)
+                for l, amount in zip(ordinary_lines, pay2):
+                    l.ordinary_double_interest_amount = q2(amount)
+                    pool = q2(pool - amount)
+                ordinary_double_allocated = q2(sum(pay2, ZERO))
+                trace.append(
+                    f"普通债权第二段（加倍利息）：基数合计 {ordinary_double_basis} 元，"
+                    f"清偿率 {(ordinary_double_allocated / ordinary_double_basis * 100).quantize(Decimal('0.01'))}%，"
+                    f"分配 {ordinary_double_allocated} 元，尾差按所选规则补足。"
+                )
+            for l in ordinary_lines:
+                l.ordinary_amount = q2(l.ordinary_money_debt_amount + l.ordinary_double_interest_amount)
+            if ordinary_double_allocated > ZERO:
+                ordinary_basis_total = q2(ordinary_money_debt_basis + ordinary_double_basis)
+                basis_total = ordinary_basis_total
+            elif ordinary_money_debt_basis > ZERO:
+                ordinary_basis_total = ordinary_money_debt_basis
+                basis_total = ordinary_money_debt_basis
+            elif ordinary_double_basis > ZERO:
+                ordinary_basis_total = ordinary_double_basis
+                basis_total = ordinary_double_basis
+            else:
+                warnings.append("参与分配的债权基数为 0，普通债权未分配，请检查各案金钱债务及加倍利息。")
         else:
             total_w = sum(ordinary_weights, ZERO)
             if total_w <= ZERO:
@@ -712,4 +829,8 @@ def _distribute_legacy(
         ordinary_pool=q2(ordinary_pool),
         ordinary_basis_total=ordinary_basis_total,
         ordinary_allocated=ordinary_allocated,
+        ordinary_money_debt_basis=ordinary_money_debt_basis,
+        ordinary_money_debt_allocated=ordinary_money_debt_allocated,
+        ordinary_double_basis=ordinary_double_basis,
+        ordinary_double_allocated=ordinary_double_allocated,
     )
