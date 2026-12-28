@@ -50,6 +50,31 @@ STEP_TITLES = (
     "导出材料",
 )
 
+BASIS_KEY_TO_LABEL: dict[str, str] = {
+    "money_debt": "按判决确定的金钱债务（分段清偿加倍利息）",
+    "principal": "按尚未清偿本金",
+    "total": "按剩余债权总额（本金+利息+费用）",
+}
+
+BASIS_LABEL_TO_KEY: dict[str, str] = {
+    "按判决确定的金钱债务（分段清偿加倍利息）": "money_debt",
+    "按尚未清偿本金": "principal",
+    "按剩余债权总额（本金+利息+费用）": "total",
+    # 兼容历史标签
+    "按剩余债权总额": "total",
+}
+
+
+def basis_key_from_label(label: str) -> str:
+    """按显式标签到键值映射解析分配基数，禁止使用子串包含猜测。"""
+    text = (label or "").strip()
+    return BASIS_LABEL_TO_KEY.get(text, "money_debt")
+
+
+def basis_label_from_key(key: str) -> str:
+    """将分配基数键值转为统一展示标签。"""
+    return BASIS_KEY_TO_LABEL.get((key or "").strip(), BASIS_KEY_TO_LABEL["money_debt"])
+
 
 def new_task_id() -> str:
     """任务唯一 ID：日期 + 随机后缀，删除后重建也不会撞号。"""

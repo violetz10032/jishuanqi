@@ -27,12 +27,12 @@ from app.core.models import (
     Priority,
 )
 from app.core.review import LEVEL_INFO, run_review
-from app.mobile.actions_pickers import (
+from app.mobile.tasks import (
     BASIS_KEY_TO_LABEL,
+    MobileTask,
     basis_key_from_label,
     basis_label_from_key,
 )
-from app.mobile.tasks import MobileTask
 from app.rules.engine import RuleSet
 from app.service import run_workflow, write_reports
 
