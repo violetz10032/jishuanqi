@@ -17,7 +17,16 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
-from ..core.models import DEBTOR_TYPE_LABELS, PRIORITY_LABELS, Claim, Payment, Priority, RateSegment, new_entity_id
+from ..core.models import (
+    DEBTOR_TYPE_LABELS,
+    PRIORITY_LABELS,
+    Claim,
+    ExclusionPeriod,
+    Payment,
+    Priority,
+    RateSegment,
+    new_entity_id,
+)
 from . import guide as guide_content
 from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, PrimaryButton, RowButton
 from .ui_util import parse_date, parse_money
@@ -218,6 +227,17 @@ class EditMixin:
         screen.ids.fixed_interest.text = str(claim.fixed_interest) if claim else "0"
         screen.ids.interest_start.text = claim.interest_start.isoformat() if claim and claim.interest_start else ""
         screen.ids.interest_end.text = claim.interest_end.isoformat() if claim and claim.interest_end else ""
+        screen.ids.interest_stop_date.text = (
+            claim.interest_stop_date.isoformat() if claim and claim.interest_stop_date else ""
+        )
+        screen.ids.double_exclusions.text = (
+            "\n".join(
+                f"{e.start.isoformat()},{e.end.isoformat()},{e.reason}" if e.reason else f"{e.start.isoformat()},{e.end.isoformat()}"
+                for e in claim.double_exclusions
+            )
+            if claim and claim.double_exclusions
+            else ""
+        )
         self._segments = [
             {
                 "start": seg.start.isoformat() if seg.start else "",
@@ -285,6 +305,8 @@ class EditMixin:
             "fixed_interest": screen.ids.fixed_interest,
             "interest_start": screen.ids.interest_start,
             "interest_end": screen.ids.interest_end,
+            "interest_stop_date": screen.ids.interest_stop_date,
+            "double_exclusions": screen.ids.double_exclusions,
             "payments": screen.ids.payments,
             "secured_amount": screen.ids.secured,
         }
@@ -525,8 +547,24 @@ class EditMixin:
         try:
             start = parse_date(screen.ids.interest_start.text, "计息起算日")
             interest_end = parse_date(screen.ids.interest_end.text, "计息止算日")
+            interest_stop_date = parse_date(screen.ids.interest_stop_date.text, "全部利息停止日")
             if start and interest_end and interest_end < start:
                 raise ValueError("止算日不能早于计息起算日")
+            double_exclusions: list[ExclusionPeriod] = []
+            for line in (screen.ids.double_exclusions.text or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.replace("，", ",").split(",")]
+                if len(parts) < 2:
+                    raise ValueError("排除区间格式应为：起始日,截止日,原因")
+                ex_s = parse_date(parts[0], "排除起始日")
+                ex_e = parse_date(parts[1], "排除截止日")
+                if ex_s is None or ex_e is None:
+                    raise ValueError("排除区间起始日和截止日不能为空")
+                double_exclusions.append(
+                    ExclusionPeriod(start=ex_s, end=ex_e, reason=",".join(parts[2:]) if len(parts) > 2 else "")
+                )
             segments = self._segments_to_models()
             if not start and segments:
                 start = segments[0].start
@@ -581,6 +619,8 @@ class EditMixin:
                 ),
                 note=existing.note if existing else "",
                 interest_base_fixed=existing.interest_base_fixed if existing else False,
+                double_exclusions=double_exclusions,
+                interest_stop_date=interest_stop_date,
             )
             if ptype != "none" and not claim.priority.asset_id:
                 self.sm.get_screen("claim_edit").ids.claim_msg.text = (

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from ..core.models import (
     PRIORITY_LABELS,
     Claim,
+    ExclusionPeriod,
     Payment,
     Priority,
     RateSegment,
@@ -240,9 +241,13 @@ class ClaimDialog(QDialog):
         self.ed_istart.setToolTip("一般利息起算日，通常为判决生效日或履行期限届满次日，必填")
         self.ed_iend = QLineEdit()
         self.ed_iend.setPlaceholderText("留空表示计至截止日")
+        self.ed_stop_date = QLineEdit()
+        self.ed_stop_date.setPlaceholderText("YYYY-MM-DD（自该日起停息，不含当日）")
+        self.ed_stop_date.setToolTip("全部利息停止日：不含当日，自该日起停止计算一般利息与加倍利息")
         row2.addWidget(QLabel("一般利息起算日")); row2.addWidget(self.ed_istart)
         row2.addWidget(QLabel("一般利息止算日")); row2.addWidget(self.ed_iend)
         form.addRow("计息期间：", self._wrap(row2))
+        form.addRow("全部利息停止日：", self.ed_stop_date)
 
         self.cb_base_fixed = QCheckBox("以判决本金固定为计息基数（不随清偿减少）")
         form.addRow("", self.cb_base_fixed)
@@ -274,6 +279,22 @@ class ClaimDialog(QDialog):
         seg_btns.addWidget(btn_add_seg); seg_btns.addWidget(btn_del_seg); seg_btns.addStretch(1)
         seg_layout.addLayout(seg_btns)
         root.addWidget(seg_box)
+
+        # ---- 加倍利息排除区间 ----
+        ex_box = QGroupBox("加倍利息排除区间（闭区间，法释〔2014〕8号第3条：非因被执行人申请的中止、暂缓执行期间等）")
+        ex_layout = QVBoxLayout(ex_box)
+        self.tb_ex = QTableWidget(0, 3)
+        self.tb_ex.setHorizontalHeaderLabels(["起始日", "截止日", "原因"])
+        self.tb_ex.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        ex_layout.addWidget(self.tb_ex)
+        ex_btns = QHBoxLayout()
+        btn_add_ex = QPushButton("增加排除区间")
+        btn_del_ex = QPushButton("删除选中区间")
+        btn_add_ex.clicked.connect(lambda: self.tb_ex.insertRow(self.tb_ex.rowCount()))
+        btn_del_ex.clicked.connect(lambda: self._remove_row(self.tb_ex))
+        ex_btns.addWidget(btn_add_ex); ex_btns.addWidget(btn_del_ex); ex_btns.addStretch(1)
+        ex_layout.addLayout(ex_btns)
+        root.addWidget(ex_box)
 
         # ---- 清偿记录 ----
         pay_box = QGroupBox("历史清偿记录（含分次扣划）")
@@ -365,6 +386,7 @@ class ClaimDialog(QDialog):
         self.ed_fixed.setText(str(claim.fixed_interest))
         self.ed_istart.setText(claim.interest_start.isoformat() if claim.interest_start else "")
         self.ed_iend.setText(claim.interest_end.isoformat() if claim.interest_end else "")
+        self.ed_stop_date.setText(claim.interest_stop_date.isoformat() if claim.interest_stop_date else "")
         self.cb_base_fixed.setChecked(claim.interest_base_fixed)
 
         for seg in claim.rate_segments:
@@ -377,6 +399,13 @@ class ClaimDialog(QDialog):
             self.tb_seg.setItem(r, 4, QTableWidgetItem(f"{seg.lpr_plus * 100}" if seg.lpr_plus is not None else ""))
             self.tb_seg.setItem(r, 5, QTableWidgetItem(seg.lpr_term or "1y"))
             self.tb_seg.setItem(r, 6, QTableWidgetItem(seg.label))
+
+        for ex in claim.double_exclusions:
+            r = self.tb_ex.rowCount()
+            self.tb_ex.insertRow(r)
+            self.tb_ex.setItem(r, 0, QTableWidgetItem(ex.start.isoformat()))
+            self.tb_ex.setItem(r, 1, QTableWidgetItem(ex.end.isoformat()))
+            self.tb_ex.setItem(r, 2, QTableWidgetItem(ex.reason))
 
         for pay in claim.payments:
             r = self.tb_pay.rowCount()
@@ -433,6 +462,17 @@ class ClaimDialog(QDialog):
                 )
             )
 
+        double_exclusions: list[ExclusionPeriod] = []
+        for r in range(self.tb_ex.rowCount()):
+            cells = [self._cell(self.tb_ex, r, c) for c in range(3)]
+            if not any(cells):
+                continue
+            ex_start = parse_date(cells[0], "排除起始日")
+            ex_end = parse_date(cells[1], "排除截止日")
+            if ex_start is None or ex_end is None:
+                raise ValueError(f"第 {r + 1} 行排除区间缺少起始日或截止日")
+            double_exclusions.append(ExclusionPeriod(start=ex_start, end=ex_end, reason=cells[2]))
+
         payments: list[Payment] = []
         for r in range(self.tb_pay.rowCount()):
             cells = [self._cell(self.tb_pay, r, c) for c in range(4)]
@@ -467,6 +507,8 @@ class ClaimDialog(QDialog):
             priority=priority,
             note=self.ed_note.toPlainText().strip(),
             interest_base_fixed=self.cb_base_fixed.isChecked(),
+            double_exclusions=double_exclusions,
+            interest_stop_date=parse_date(self.ed_stop_date.text(), "全部利息停止日"),
         )
 
     @staticmethod

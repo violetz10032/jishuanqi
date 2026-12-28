@@ -650,6 +650,38 @@ class Priority:
 
 
 @dataclass
+class ExclusionPeriod:
+    """加倍部分债务利息排除区间（闭区间 [start, end]，法释〔2014〕8 号第 3 条）。"""
+
+    start: date
+    end: date
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.end < self.start:
+            raise ValueError("排除区间截止日不能早于起始日")
+        self.reason = (self.reason or "").strip()
+
+    def contains(self, day: date) -> bool:
+        return self.start <= day <= self.end
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ExclusionPeriod":
+        return cls(
+            start=date.fromisoformat(data["start"]),
+            end=date.fromisoformat(data["end"]),
+            reason=data.get("reason", ""),
+        )
+
+
+@dataclass
 class Claim:
     """一条债权（对应一个申请执行人 / 一份执行依据中的一项给付）。"""
 
@@ -666,10 +698,16 @@ class Claim:
     priority: Priority = field(default_factory=Priority)
     note: str = ""
     interest_base_fixed: bool = False
+    double_exclusions: list[ExclusionPeriod] = field(default_factory=list)
+    interest_stop_date: date | None = None  # 全部利息停止日（不含当日，自该日起停止计息）
 
     def __post_init__(self) -> None:
         for name in ("principal", "court_costs", "fixed_interest"):
             setattr(self, name, _num(getattr(self, name)))
+        self.double_exclusions = [
+            e if isinstance(e, ExclusionPeriod) else ExclusionPeriod.from_dict(e)
+            for e in (self.double_exclusions or [])
+        ]
 
     def sorted_payments(self) -> list[Payment]:
         return sorted(self.payments, key=lambda p: p.date)
@@ -689,6 +727,8 @@ class Claim:
             "priority": self.priority.to_dict(),
             "note": self.note,
             "interest_base_fixed": self.interest_base_fixed,
+            "double_exclusions": [e.to_dict() for e in self.double_exclusions],
+            "interest_stop_date": self.interest_stop_date.isoformat() if self.interest_stop_date else None,
         }
 
     @classmethod
@@ -707,6 +747,8 @@ class Claim:
             priority=Priority.from_dict(data.get("priority") or {}),
             note=data.get("note", ""),
             interest_base_fixed=bool(data.get("interest_base_fixed", False)),
+            double_exclusions=[ExclusionPeriod.from_dict(e) for e in (data.get("double_exclusions") or [])],
+            interest_stop_date=date.fromisoformat(data["interest_stop_date"]) if data.get("interest_stop_date") else None,
         )
 
 

@@ -419,6 +419,14 @@ def compute_claim(
     if detect_segment_overlaps(claim.rate_segments):
         warnings.append("利率分段存在日期重叠，重叠期间已按起始日较晚的分段计息，请核对分段起止日。")
 
+    # ---- 全部利息停止日（口径 A1：不含当日，自该日起停息，仅计至前一日） ----
+    effective_stop_date = claim.interest_stop_date
+    accrual_cap = (
+        min(cutoff, effective_stop_date - timedelta(days=1))
+        if effective_stop_date is not None
+        else cutoff
+    )
+
     # ---- 构建时间轴切点（内部为左闭右开区间） ----
     anchors: list[date] = [cutoff]
     if interest_start:
@@ -431,6 +439,16 @@ def compute_claim(
     points: set[date] = {t0, half_open_end(cutoff)}
     if interest_start and t0 <= interest_start <= cutoff:
         points.add(interest_start)
+    if double_start and t0 <= double_start <= cutoff:
+        points.add(double_start)
+    for ex in claim.double_exclusions:
+        if t0 <= ex.start <= cutoff:
+            points.add(ex.start)
+        ex_stop = ex.end + timedelta(days=1)
+        if t0 < ex_stop <= half_open_end(cutoff):
+            points.add(ex_stop)
+    if effective_stop_date is not None and t0 <= effective_stop_date <= half_open_end(cutoff):
+        points.add(effective_stop_date)
     for seg in claim.rate_segments:
         if t0 <= seg.start <= cutoff:
             points.add(seg.start)
@@ -494,12 +512,13 @@ def compute_claim(
         if days <= 0:
             continue
         last_day = b - timedelta(days=1)
+        stopped = a > accrual_cap
 
         # 一般债务利息（累计时不舍入，于实际清偿或截止日结算舍入）
         annual_rate = ZERO
         rate_label = ""
         raw_gen = ZERO
-        if interest_start and interest_start <= a <= interest_end:
+        if not stopped and interest_start and interest_start <= a <= interest_end:
             rate, seg = resolve_annual_rate(claim.rate_segments, a, lpr)
             if rate is None:
                 missing_rate_days += days
@@ -510,10 +529,11 @@ def compute_claim(
                 if base > ZERO:
                     raw_gen = base * rate / Decimal(params.day_basis) * days
 
-        # 加倍部分债务利息（累计时不舍入，于实际清偿或截止日结算舍入）
+        # 加倍部分债务利息（排除区间为闭区间，排除期间不计加倍利息但一般利息不受影响）
         double_base = ZERO
         raw_dbl = ZERO
-        if double_start and a >= double_start:
+        excluded_double = any(ex.contains(a) for ex in claim.double_exclusions)
+        if not stopped and not excluded_double and double_start and a >= double_start:
             double_base = state["principal"]
             if params.double_base_includes_costs:
                 double_base += state["cost"]

@@ -331,6 +331,33 @@ KV_EDIT = """
                         FieldHint:
                             text: "只填此前已经还过的钱；没有还过留空即可，不要把本次待分配的钱填在这里。"
                         FieldLabel:
+                            text: "全部利息停止日（不含当日，可留空）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: interest_stop_date
+                                hint_text: "YYYY-MM-DD（自该日起停息）"
+                                on_text: app.on_claim_field("interest_stop_date", self.text)
+                            GhostButton:
+                                text: "选日期"
+                                size_hint_x: None
+                                width: dp(72)
+                                height: dp(46)
+                                on_release: app.open_date_picker(interest_stop_date)
+                        FieldHint:
+                            text: "自该日起停止计算一般利息与加倍利息（不含当日，如破产受理日）。"
+                        FieldLabel:
+                            text: "加倍利息排除区间（一行一段：起始日,截止日,原因）"
+                        FormTextArea:
+                            id: double_exclusions
+                            height: dp(76)
+                            hint_text: "2015-08-01,2015-08-10,中止执行"
+                            on_text: app.on_claim_field("double_exclusions", self.text)
+                        FieldHint:
+                            text: "闭区间，依据法释〔2014〕8号第3条（非因被执行人申请的中止、暂缓执行期间等），仅排除加倍利息。"
+                        FieldLabel:
                             text: "优先权类型"
                         BoxLayout:
                             size_hint_y: None
