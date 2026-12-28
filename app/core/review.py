@@ -287,13 +287,19 @@ def run_review(
 
     # ---- 1. 债权金额内部勾稽 ----
     for r in results:
-        expected_total = q2(r.principal_in + r.court_costs_in + r.general_interest + r.double_interest)
+        penalty_total = q2(getattr(r, "fixed_penalty_in", ZERO) + getattr(r, "continuous_penalty", ZERO))
+        expected_total = q2(r.principal_in + r.court_costs_in + r.general_interest + r.double_interest + penalty_total)
         if expected_total != q2(r.total_claim):
+            detail = (
+                f"本金+费用+一般利息+加倍利息+违约金={expected_total}，记录总额={r.total_claim}"
+                if penalty_total > ZERO
+                else f"本金+费用+一般利息+加倍利息={expected_total}，记录总额={r.total_claim}"
+            )
             report.add(
                 "CLAIM_TOTAL_MISMATCH",
                 LEVEL_ERROR,
                 "债权总额勾稽不一致",
-                f"本金+费用+一般利息+加倍利息={expected_total}，记录总额={r.total_claim}",
+                detail,
                 f"{r.case_no} / {r.creditor}",
             )
         expected_out = q2(r.total_claim - (r.total_paid - _unapplied(r)))

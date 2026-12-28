@@ -109,6 +109,7 @@ class AccrualInterval:
     double_base: Decimal
     double_interest: Decimal
     rate_label: str = ""
+    continuous_penalty: Decimal = ZERO
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +122,7 @@ class AccrualInterval:
             "double_base": str(self.double_base),
             "double_interest": str(self.double_interest),
             "rate_label": self.rate_label,
+            "continuous_penalty": str(self.continuous_penalty),
         }
 
 
@@ -135,6 +137,8 @@ class PaymentApplication:
     to_double_interest: Decimal = ZERO
     unapplied: Decimal = ZERO
     note: str = ""
+    to_fixed_penalty: Decimal = ZERO
+    to_continuous_penalty: Decimal = ZERO
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +151,8 @@ class PaymentApplication:
             "to_double_interest": str(self.to_double_interest),
             "unapplied": str(self.unapplied),
             "note": self.note,
+            "to_fixed_penalty": str(self.to_fixed_penalty),
+            "to_continuous_penalty": str(self.to_continuous_penalty),
         }
 
 
@@ -184,6 +190,12 @@ class ClaimResult:
     priority_subject: str = ""
     priority_holder: str = ""
     priority_third_party_security: bool = False
+    # ---- 违约金（内部办案参考：法〔执〕明传〔2026〕3号 第20条）----
+    fixed_penalty_in: Decimal = ZERO
+    continuous_penalty_in: Decimal = ZERO
+    continuous_penalty: Decimal = ZERO
+    outstanding_fixed_penalty: Decimal = ZERO
+    outstanding_continuous_penalty: Decimal = ZERO
 
     @property
     def total_outstanding(self) -> Decimal:
@@ -192,6 +204,8 @@ class ClaimResult:
             + self.outstanding_costs
             + self.outstanding_general_interest
             + self.outstanding_double_interest
+            + self.outstanding_fixed_penalty
+            + self.outstanding_continuous_penalty
         )
 
     @property
@@ -232,6 +246,11 @@ class ClaimResult:
             "priority_subject": self.priority_subject,
             "priority_holder": self.priority_holder,
             "priority_third_party_security": self.priority_third_party_security,
+            "fixed_penalty_in": str(self.fixed_penalty_in),
+            "continuous_penalty_in": str(self.continuous_penalty_in),
+            "continuous_penalty": str(self.continuous_penalty),
+            "outstanding_fixed_penalty": str(self.outstanding_fixed_penalty),
+            "outstanding_continuous_penalty": str(self.outstanding_continuous_penalty),
         }
 
     @classmethod
@@ -270,6 +289,11 @@ class ClaimResult:
             priority_subject=data.get("priority_subject", ""),
             priority_holder=data.get("priority_holder", ""),
             priority_third_party_security=bool(data.get("priority_third_party_security", False)),
+            fixed_penalty_in=D(data.get("fixed_penalty_in", "0")),
+            continuous_penalty_in=D(data.get("continuous_penalty_in", "0")),
+            continuous_penalty=D(data.get("continuous_penalty", "0")),
+            outstanding_fixed_penalty=D(data.get("outstanding_fixed_penalty", "0")),
+            outstanding_continuous_penalty=D(data.get("outstanding_continuous_penalty", "0")),
         )
         r.intervals = [
             AccrualInterval(
@@ -282,6 +306,7 @@ class ClaimResult:
                 double_base=D(i["double_base"]),
                 double_interest=D(i["double_interest"]),
                 rate_label=i.get("rate_label", ""),
+                continuous_penalty=D(i.get("continuous_penalty", "0")),
             )
             for i in data.get("intervals", [])
         ]
@@ -296,6 +321,8 @@ class ClaimResult:
                 to_double_interest=D(a.get("to_double_interest", "0")),
                 unapplied=D(a.get("unapplied", "0")),
                 note=a.get("note", ""),
+                to_fixed_penalty=D(a.get("to_fixed_penalty", "0")),
+                to_continuous_penalty=D(a.get("to_continuous_penalty", "0")),
             )
             for a in data.get("applications", [])
         ]
@@ -315,54 +342,77 @@ def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str
             interest_avail = q2(fixed_avail + accrued_avail)
             principal_avail = state["principal"]
             combined = q2(interest_avail + principal_avail)
-            if combined <= ZERO:
-                continue
-            if remaining >= combined:
-                take_interest = interest_avail
-                take_principal = principal_avail
-            else:
-                take_interest = min(interest_avail, q2(remaining * interest_avail / combined))
-                take_principal = q2(remaining - take_interest)
-                if take_principal > principal_avail:
-                    overflow = q2(take_principal - principal_avail)
+            if combined > ZERO:
+                if remaining >= combined:
+                    take_interest = interest_avail
                     take_principal = principal_avail
-                    take_interest = min(interest_avail, q2(take_interest + overflow))
-            take_fixed = fixed_avail if fixed_avail < take_interest else take_interest
-            take_accrued = q2(take_interest - take_fixed)
-            state["fixed_interest"] = q2(fixed_avail - take_fixed)
-            state["general_interest"] = q2(accrued_avail - take_accrued)
-            state["principal"] = q2(principal_avail - take_principal)
-            remaining = q2(remaining - take_interest - take_principal)
-            app.to_general_interest = q2(app.to_general_interest + take_interest)
-            app.to_principal = q2(app.to_principal + take_principal)
+                else:
+                    take_interest = min(interest_avail, q2(remaining * interest_avail / combined))
+                    take_principal = q2(remaining - take_interest)
+                    if take_principal > principal_avail:
+                        overflow = q2(take_principal - principal_avail)
+                        take_principal = principal_avail
+                        take_interest = min(interest_avail, q2(take_interest + overflow))
+                take_fixed = fixed_avail if fixed_avail < take_interest else take_interest
+                take_accrued = q2(take_interest - take_fixed)
+                state["fixed_interest"] = q2(fixed_avail - take_fixed)
+                state["general_interest"] = q2(accrued_avail - take_accrued)
+                state["principal"] = q2(principal_avail - take_principal)
+                remaining = q2(remaining - take_interest - take_principal)
+                app.to_general_interest = q2(app.to_general_interest + take_interest)
+                app.to_principal = q2(app.to_principal + take_principal)
+            # 违约金在加倍部分债务利息之前抵充（先连续违约金、后固定违约金）
+            cp_avail = state.get("continuous_penalty", ZERO)
+            if remaining > ZERO and cp_avail > ZERO:
+                take_cp = cp_avail if cp_avail < remaining else remaining
+                state["continuous_penalty"] = q2(cp_avail - take_cp)
+                remaining = q2(remaining - take_cp)
+                app.to_continuous_penalty = q2(app.to_continuous_penalty + take_cp)
+            fp_avail = state.get("fixed_penalty", ZERO)
+            if remaining > ZERO and fp_avail > ZERO:
+                take_fp = fp_avail if fp_avail < remaining else remaining
+                state["fixed_penalty"] = q2(fp_avail - take_fp)
+                remaining = q2(remaining - take_fp)
+                app.to_fixed_penalty = q2(app.to_fixed_penalty + take_fp)
             continue
         if bucket == "general_interest":
-            # 先冲抵生效文书已确定的固定利息，再冲抵迟延履行期间新增的一般债务利息
+            # 先冲抵生效文书已确定的固定利息，再冲抵迟延履行期间新增的一般债务利息，再冲抵连续违约金
             fixed_avail = state.get("fixed_interest", ZERO)
             accrued_avail = state["general_interest"]
             available = q2(fixed_avail + accrued_avail)
-            if available <= ZERO:
-                continue
-            take = available if available < remaining else remaining
-            take_fixed = fixed_avail if fixed_avail < take else take
-            take_accrued = q2(take - take_fixed)
-            state["fixed_interest"] = q2(fixed_avail - take_fixed)
-            state["general_interest"] = q2(accrued_avail - take_accrued)
-            remaining = q2(remaining - take)
-            app.to_general_interest = take
+            if available > ZERO:
+                take = available if available < remaining else remaining
+                take_fixed = fixed_avail if fixed_avail < take else take
+                take_accrued = q2(take - take_fixed)
+                state["fixed_interest"] = q2(fixed_avail - take_fixed)
+                state["general_interest"] = q2(accrued_avail - take_accrued)
+                remaining = q2(remaining - take)
+                app.to_general_interest = take
+            cp_avail = state.get("continuous_penalty", ZERO)
+            if remaining > ZERO and cp_avail > ZERO:
+                take_cp = cp_avail if cp_avail < remaining else remaining
+                state["continuous_penalty"] = q2(cp_avail - take_cp)
+                remaining = q2(remaining - take_cp)
+                app.to_continuous_penalty = q2(app.to_continuous_penalty + take_cp)
             continue
         available = state[bucket]
-        if available <= ZERO:
-            continue
-        take = available if available < remaining else remaining
-        state[bucket] = q2(available - take)
-        remaining = q2(remaining - take)
-        if bucket == "cost":
-            app.to_cost = take
-        elif bucket == "principal":
-            app.to_principal = take
-        else:
-            app.to_double_interest = take
+        if available > ZERO:
+            take = available if available < remaining else remaining
+            state[bucket] = q2(available - take)
+            remaining = q2(remaining - take)
+            if bucket == "cost":
+                app.to_cost = take
+            elif bucket == "principal":
+                app.to_principal = take
+            else:
+                app.to_double_interest = take
+        if bucket == "principal":
+            fp_avail = state.get("fixed_penalty", ZERO)
+            if remaining > ZERO and fp_avail > ZERO:
+                take_fp = fp_avail if fp_avail < remaining else remaining
+                state["fixed_penalty"] = q2(fp_avail - take_fp)
+                remaining = q2(remaining - take_fp)
+                app.to_fixed_penalty = q2(app.to_fixed_penalty + take_fp)
     app.unapplied = q2(remaining)
     return app
 
@@ -407,12 +457,14 @@ def compute_claim(
         )
     valid_payments.sort(key=lambda p: (p.date, p.amount))
 
-    # ---- 初始状态（固定利息与新增一般利息分桶，避免加倍基数把新增一般利息滚入产生复利） ----
+    # ---- 初始状态（固定利息与新增一般利息、违约金分桶，避免加倍基数把新增一般利息或连续违约金滚入产生复利） ----
     state = {
         "cost": q2(claim.court_costs),
         "fixed_interest": q2(claim.fixed_interest),
         "general_interest": ZERO,
+        "continuous_penalty": q2(claim.continuous_penalty),
         "principal": q2(claim.principal),
+        "fixed_penalty": q2(claim.fixed_penalty),
         "double_interest": ZERO,
     }
 
@@ -477,6 +529,7 @@ def compute_claim(
     missing_rate_days = 0
     batch_indices: list[int] = []
     batch_raw_gen: list[Decimal] = []
+    batch_raw_cont_pen: list[Decimal] = []
     batch_raw_dbl: list[Decimal] = []
 
     def _assign_rounded(raw_values: list[Decimal], attr: str) -> Decimal:
@@ -508,11 +561,14 @@ def compute_claim(
         if not batch_indices:
             return
         total_gen = _assign_rounded(batch_raw_gen, "general_interest")
+        total_cp = _assign_rounded(batch_raw_cont_pen, "continuous_penalty")
         total_dbl = _assign_rounded(batch_raw_dbl, "double_interest")
         state["general_interest"] = q2(state["general_interest"] + total_gen)
+        state["continuous_penalty"] = q2(state["continuous_penalty"] + total_cp)
         state["double_interest"] = q2(state["double_interest"] + total_dbl)
         batch_indices.clear()
         batch_raw_gen.clear()
+        batch_raw_cont_pen.clear()
         batch_raw_dbl.clear()
 
     cap_enabled = (
@@ -534,10 +590,11 @@ def compute_claim(
         last_day = b - timedelta(days=1)
         stopped = a > accrual_cap
 
-        # 一般债务利息（累计时不舍入，于实际清偿或截止日结算舍入）
+        # 一般债务利息 / 按比率连续计算的违约金（累计时不舍入，于实际清偿或截止日结算舍入）
         annual_rate = ZERO
         rate_label = ""
         raw_gen = ZERO
+        raw_cont_pen = ZERO
         if not stopped and interest_start and interest_start <= a <= interest_end:
             rate, seg = resolve_annual_rate(claim.rate_segments, a, lpr)
             if rate is None:
@@ -547,14 +604,19 @@ def compute_claim(
                 rate_label = getattr(seg, "label", "") or ""
                 base = claim.principal if claim.interest_base_fixed else state["principal"]
                 if base > ZERO:
-                    raw_gen = base * rate / Decimal(params.day_basis) * days
+                    accrued_val = base * rate / Decimal(params.day_basis) * days
+                    if getattr(seg, "is_continuous_penalty", False):
+                        raw_cont_pen = accrued_val
+                    else:
+                        raw_gen = accrued_val
 
         # 加倍部分债务利息（排除区间为闭区间，排除期间不计加倍利息但一般利息不受影响）
+        # 内部办案参考（第20条）：固定数额违约金计入加倍利息基数；连续违约金不计入
         double_base = ZERO
         raw_dbl = ZERO
         excluded_double = any(ex.contains(a) for ex in claim.double_exclusions)
         if not stopped and not excluded_double and double_start and a >= double_start:
-            double_base = state["principal"]
+            double_base = state["principal"] + state["fixed_penalty"]
             if params.double_base_includes_costs:
                 double_base += state["cost"]
             if params.double_base_includes_fixed_interest:
@@ -565,7 +627,7 @@ def compute_claim(
                     # 内部办案参考（第16条）：一般利息 + 加倍利息超过支持上限的部分不纳入加倍利息；不调减一般利息
                     cap_base = claim.principal if claim.interest_base_fixed else state["principal"]
                     interval_cap = cap_base * claim.interest_cap_annual_rate / Decimal(cap_day_basis) * days
-                    allowed_dbl = interval_cap - raw_gen
+                    allowed_dbl = interval_cap - raw_gen - raw_cont_pen
                     if allowed_dbl < ZERO:
                         allowed_dbl = ZERO
                     if raw_dbl > allowed_dbl:
@@ -584,10 +646,12 @@ def compute_claim(
                 double_base=double_base,
                 double_interest=ZERO,
                 rate_label=rate_label,
+                continuous_penalty=ZERO,
             )
         )
         batch_indices.append(len(intervals) - 1)
         batch_raw_gen.append(raw_gen)
+        batch_raw_cont_pen.append(raw_cont_pen)
         batch_raw_dbl.append(raw_dbl)
 
         day_payments = [p for p in valid_payments if p.date == last_day]
@@ -604,6 +668,15 @@ def compute_claim(
             f"截断 {cap_truncated_days} 天加倍部分债务利息约 {q2(cap_truncated_raw)} 元（未调减一般债务利息）；"
             "属内部办案参考（须核对法〔执〕明传〔2026〕3号正式下发原文，不得作为法律依据写入分配方案）。"
         )
+    if (
+        claim.fixed_penalty > ZERO
+        or claim.continuous_penalty > ZERO
+        or any(getattr(s, "is_continuous_penalty", False) for s in claim.rate_segments)
+    ):
+        warnings.append(
+            "已按违约金性质区分加倍部分债务利息基数（固定数额违约金计入，按比率连续计算的违约金不计入）；"
+            "属内部办案参考（须核对法〔执〕明传〔2026〕3号正式下发原文，不得作为法律依据写入分配方案）。"
+        )
     if missing_rate_days:
         warnings.append(
             f"有 {missing_rate_days} 天处于计息区间但未配置适用利率分段（或 LPR 缺数），该期间一般债务利息按 0 计算。"
@@ -612,6 +685,7 @@ def compute_claim(
         warnings.append("未配置任何利率分段，一般债务利息按 0 计算。")
 
     general_total = q2(q2(claim.fixed_interest) + sum((i.general_interest for i in intervals), ZERO))
+    continuous_penalty_total = q2(q2(claim.continuous_penalty) + sum((i.continuous_penalty for i in intervals), ZERO))
     double_total = q2(sum((i.double_interest for i in intervals), ZERO))
 
     total_paid = q2(sum((p.amount for p in valid_payments), ZERO))
@@ -619,7 +693,14 @@ def compute_claim(
     if unapplied_total > ZERO:
         warnings.append("存在清偿金额超出全部债权的情形，超出部分未分配，请核实。")
 
-    total_claim = q2(claim.principal + claim.court_costs + general_total + double_total)
+    total_claim = q2(
+        claim.principal
+        + claim.court_costs
+        + general_total
+        + double_total
+        + q2(claim.fixed_penalty)
+        + continuous_penalty_total
+    )
 
     result = ClaimResult(
         claim_id=claim.id,
@@ -653,6 +734,11 @@ def compute_claim(
         priority_subject=claim.priority.subject,
         priority_holder=claim.priority.holder,
         priority_third_party_security=bool(claim.priority.third_party_security),
+        fixed_penalty_in=q2(claim.fixed_penalty),
+        continuous_penalty_in=q2(claim.continuous_penalty),
+        continuous_penalty=continuous_penalty_total,
+        outstanding_fixed_penalty=q2(state["fixed_penalty"]),
+        outstanding_continuous_penalty=q2(state["continuous_penalty"]),
     )
 
     # 内部一致性（仅作提示，不掩盖问题）

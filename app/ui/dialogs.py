@@ -184,7 +184,7 @@ class ChangePassphraseDialog(QDialog):
 class ClaimDialog(QDialog):
     """录入 / 编辑一条债权。"""
 
-    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注"]
+    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注", "连续违约金(是/否)"]
     PAY_HEADERS = ["日期", "金额", "方式", "备注"]
 
     def __init__(self, claim: Claim | None = None, case_id: str = "", parent: QWidget | None = None) -> None:
@@ -235,6 +235,15 @@ class ClaimDialog(QDialog):
         row.addWidget(QLabel("诉讼费等费用")); row.addWidget(self.ed_costs)
         row.addWidget(QLabel("判决确定固定利息")); row.addWidget(self.ed_fixed)
         form.addRow("金额构成：", self._wrap(row))
+
+        row_pen = QHBoxLayout()
+        self.ed_fixed_penalty = QLineEdit("0")
+        self.ed_fixed_penalty.setToolTip("内部办案参考（第20条）：固定数额违约金计入加倍部分债务利息基数")
+        self.ed_cont_penalty = QLineEdit("0")
+        self.ed_cont_penalty.setToolTip("内部办案参考（第20条）：按比率连续计算的违约金已核算额，不计入加倍部分债务利息基数")
+        row_pen.addWidget(QLabel("固定违约金")); row_pen.addWidget(self.ed_fixed_penalty)
+        row_pen.addWidget(QLabel("连续违约金(已核算)")); row_pen.addWidget(self.ed_cont_penalty)
+        form.addRow("违约金(参考)：", self._wrap(row_pen))
 
         row2 = QHBoxLayout()
         self.ed_istart = QLineEdit()
@@ -292,6 +301,7 @@ class ClaimDialog(QDialog):
             "LPR 加点，填百分点数，如 3.5 表示 LPR+3.5%",
             "LPR 品种：1y 一年期 / 5y 五年期以上",
             "备注，如「判决主文第一项」",
+            "内部办案参考：填「是」表示按比率连续计算的违约金，不计入加倍利息基数",
         ]
         for col, text in enumerate(seg_tips):
             self.tb_seg.horizontalHeaderItem(col).setToolTip(text)
@@ -410,6 +420,8 @@ class ClaimDialog(QDialog):
         self.ed_principal.setText(str(claim.principal))
         self.ed_costs.setText(str(claim.court_costs))
         self.ed_fixed.setText(str(claim.fixed_interest))
+        self.ed_fixed_penalty.setText(str(claim.fixed_penalty))
+        self.ed_cont_penalty.setText(str(claim.continuous_penalty))
         self.ed_istart.setText(claim.interest_start.isoformat() if claim.interest_start else "")
         self.ed_iend.setText(claim.interest_end.isoformat() if claim.interest_end else "")
         self.ed_stop_date.setText(claim.interest_stop_date.isoformat() if claim.interest_stop_date else "")
@@ -441,6 +453,7 @@ class ClaimDialog(QDialog):
             self.tb_seg.setItem(r, 4, QTableWidgetItem(f"{seg.lpr_plus * 100}" if seg.lpr_plus is not None else ""))
             self.tb_seg.setItem(r, 5, QTableWidgetItem(seg.lpr_term or "1y"))
             self.tb_seg.setItem(r, 6, QTableWidgetItem(seg.label))
+            self.tb_seg.setItem(r, 7, QTableWidgetItem("是" if seg.is_continuous_penalty else "否"))
 
         for ex in claim.double_exclusions:
             r = self.tb_ex.rowCount()
@@ -474,7 +487,7 @@ class ClaimDialog(QDialog):
 
         segments: list[RateSegment] = []
         for r in range(self.tb_seg.rowCount()):
-            cells = [self._cell(self.tb_seg, r, c) for c in range(7)]
+            cells = [self._cell(self.tb_seg, r, c) for c in range(8)]
             if not any(cells):
                 continue
             start = parse_date(cells[0], "分段起始日")
@@ -492,6 +505,7 @@ class ClaimDialog(QDialog):
             filled = [x for x in (annual, mult, plus) if x is not None]
             if len(filled) != 1:
                 raise ValueError(f"第 {r + 1} 行分段必须且只能填写年利率 / LPR倍数 / LPR加点 中的一项")
+            is_cont_pen = cells[7] in ("是", "1", "true", "True", "yes", "Y")
             segments.append(
                 RateSegment(
                     start=start,
@@ -501,6 +515,7 @@ class ClaimDialog(QDialog):
                     lpr_plus=plus,
                     lpr_term=lpr_term,
                     label=cells[6],
+                    is_continuous_penalty=is_cont_pen,
                 )
             )
 
@@ -542,6 +557,8 @@ class ClaimDialog(QDialog):
             principal=parse_money(self.ed_principal.text(), "判决本金"),
             court_costs=parse_money(self.ed_costs.text(), "诉讼费等费用"),
             fixed_interest=parse_money(self.ed_fixed.text(), "判决确定固定利息"),
+            fixed_penalty=parse_money(self.ed_fixed_penalty.text(), "固定违约金"),
+            continuous_penalty=parse_money(self.ed_cont_penalty.text(), "连续违约金"),
             rate_segments=segments,
             interest_start=parse_date(self.ed_istart.text(), "一般利息起算日"),
             interest_end=parse_date(self.ed_iend.text(), "一般利息止算日"),

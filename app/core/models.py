@@ -143,6 +143,7 @@ class RateSegment:
     lpr_plus: Decimal | None = None
     lpr_term: str = "1y"
     label: str = ""
+    is_continuous_penalty: bool = False  # 按比率连续计算的违约金（内部办案参考：不计入加倍利息基数）
 
     def __post_init__(self) -> None:
         for name in ("annual_rate", "lpr_multiple", "lpr_plus"):
@@ -159,6 +160,7 @@ class RateSegment:
             raise ValueError(f"未知的 LPR 期限品种：{self.lpr_term}（仅支持 1y / 5y）")
         if self.end is not None and self.end < self.start:
             raise ValueError("利率分段截止日不能早于起始日")
+        self.is_continuous_penalty = bool(self.is_continuous_penalty)
 
     @property
     def mode(self) -> str:
@@ -186,6 +188,7 @@ class RateSegment:
             "lpr_plus": str(self.lpr_plus) if self.lpr_plus is not None else None,
             "lpr_term": self.lpr_term,
             "label": self.label,
+            "is_continuous_penalty": self.is_continuous_penalty,
         }
 
     @classmethod
@@ -198,6 +201,7 @@ class RateSegment:
             lpr_plus=_num(data["lpr_plus"]) if data.get("lpr_plus") else None,
             lpr_term=data.get("lpr_term") or "1y",
             label=data.get("label", ""),
+            is_continuous_penalty=bool(data.get("is_continuous_penalty", False)),
         )
 
 
@@ -716,10 +720,15 @@ class Claim:
     lending_type: str = LENDING_NONE        # 民间借贷 / 金融借款（内部办案参考：利率上限截断）
     interest_cap_annual_rate: Decimal | None = None  # 一般利息+加倍利息年化上限（小数，如 0.24 表示 24%）
     interest_cap_day_basis: int | None = None        # 上限折算日基数（None 沿用全局 / 360 / 365）
+    fixed_penalty: Decimal = Decimal("0")            # 固定数额违约金（内部办案参考：计入加倍利息基数）
+    continuous_penalty: Decimal = Decimal("0")       # 按比率连续计算的违约金已核算额（不计入加倍利息基数）
 
     def __post_init__(self) -> None:
-        for name in ("principal", "court_costs", "fixed_interest"):
-            setattr(self, name, _num(getattr(self, name)))
+        for name in ("principal", "court_costs", "fixed_interest", "fixed_penalty", "continuous_penalty"):
+            val = _num(getattr(self, name))
+            if name in ("fixed_penalty", "continuous_penalty") and val < 0:
+                raise ValueError("违约金金额不能为负数")
+            setattr(self, name, val)
         self.double_exclusions = [
             e if isinstance(e, ExclusionPeriod) else ExclusionPeriod.from_dict(e)
             for e in (self.double_exclusions or [])
@@ -763,6 +772,8 @@ class Claim:
                 str(self.interest_cap_annual_rate) if self.interest_cap_annual_rate is not None else None
             ),
             "interest_cap_day_basis": self.interest_cap_day_basis,
+            "fixed_penalty": str(self.fixed_penalty),
+            "continuous_penalty": str(self.continuous_penalty),
         }
 
     @classmethod
@@ -795,6 +806,8 @@ class Claim:
             lending_type=data.get("lending_type", LENDING_NONE) or LENDING_NONE,
             interest_cap_annual_rate=_num(cap_rate_raw) if cap_rate_raw not in (None, "") else None,
             interest_cap_day_basis=cap_basis,
+            fixed_penalty=_num(data.get("fixed_penalty", "0")),
+            continuous_penalty=_num(data.get("continuous_penalty", "0")),
         )
 
 

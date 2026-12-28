@@ -309,6 +309,28 @@ KV_EDIT = """
                                 hint_text: "固定利息"
                                 on_text: app.on_claim_field("fixed_interest", self.text)
                         FieldLabel:
+                            text: "固定违约金 / 连续违约金（内部办案参考，元）"
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: fixed_penalty
+                                text: "0"
+                                input_type: "number"
+                                input_filter: "float"
+                                hint_text: "固定违约金"
+                                on_text: app.on_claim_field("fixed_penalty", self.text)
+                            FormInput:
+                                id: continuous_penalty
+                                text: "0"
+                                input_type: "number"
+                                input_filter: "float"
+                                hint_text: "连续违约金(已核算)"
+                                on_text: app.on_claim_field("continuous_penalty", self.text)
+                        FieldHint:
+                            text: "固定数额违约金计入加倍利息基数；按比率连续计算的违约金不计入（仅作内部参考，不得写入方案依据）。"
+                        FieldLabel:
                             text: "利率分段（可多段，按起算日先后）"
                         BoxLayout:
                             id: segment_list

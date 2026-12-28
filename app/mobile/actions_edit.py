@@ -234,6 +234,8 @@ class EditMixin:
         screen.ids.principal.text = str(claim.principal) if claim else "0"
         screen.ids.costs.text = str(claim.court_costs) if claim else "0"
         screen.ids.fixed_interest.text = str(claim.fixed_interest) if claim else "0"
+        screen.ids.fixed_penalty.text = str(claim.fixed_penalty) if claim else "0"
+        screen.ids.continuous_penalty.text = str(claim.continuous_penalty) if claim else "0"
         screen.ids.interest_start.text = claim.interest_start.isoformat() if claim and claim.interest_start else ""
         screen.ids.interest_end.text = claim.interest_end.isoformat() if claim and claim.interest_end else ""
         screen.ids.interest_stop_date.text = (
@@ -266,11 +268,12 @@ class EditMixin:
             {
                 "start": seg.start.isoformat() if seg.start else "",
                 "end": seg.end.isoformat() if seg.end else "",
-                "annual": f"{float(seg.annual_rate) * 100:g}" if seg.annual_rate is not None else "",
+                "annual": _fmt_pct(seg.annual_rate),
                 "multiple": str(seg.lpr_multiple) if seg.lpr_multiple is not None else "",
                 "plus": str(seg.lpr_plus) if seg.lpr_plus is not None else "",
                 "term": seg.lpr_term or "1y",
                 "label": seg.label or "",
+                "is_continuous_penalty": bool(seg.is_continuous_penalty),
             }
             for seg in (claim.rate_segments if claim else [])
         ]
@@ -327,6 +330,8 @@ class EditMixin:
             "principal": screen.ids.principal,
             "court_costs": screen.ids.costs,
             "fixed_interest": screen.ids.fixed_interest,
+            "fixed_penalty": screen.ids.fixed_penalty,
+            "continuous_penalty": screen.ids.continuous_penalty,
             "interest_start": screen.ids.interest_start,
             "interest_end": screen.ids.interest_end,
             "interest_stop_date": screen.ids.interest_stop_date,
@@ -391,7 +396,8 @@ class EditMixin:
         else:
             rate = "待填利率"
         label = f"　{seg['label']}" if seg.get("label") else ""
-        return f"{start} ~ {end}\n{rate}{label}"
+        tag = "[连续违约金] " if seg.get("is_continuous_penalty") else ""
+        return f"{start} ~ {end}\n{tag}{rate}{label}"
 
     def render_segments(self) -> None:
         if self.sm is None or not self.sm.has_screen("claim_edit"):
@@ -435,6 +441,7 @@ class EditMixin:
                 "plus": "",
                 "term": "1y",
                 "label": "",
+                "is_continuous_penalty": False,
             }
         )
         self.render_segments()
@@ -476,6 +483,10 @@ class EditMixin:
             text="5年期以上" if seg.get("term") == "5y" else "1年期",
             values=[label for label, _code in self.SEGMENT_TERMS],
         )
+        kind_sp = FormSpinner(
+            text="连续违约金（不计入加倍基数）" if seg.get("is_continuous_penalty") else "一般债务利息",
+            values=("一般债务利息", "连续违约金（不计入加倍基数）"),
+        )
         label_in = FormInput(text=seg.get("label", ""), hint_text="说明（可空）如：判决主文第一项")
         for widget, title in (
             (start_in, "本段起算日"),
@@ -483,6 +494,7 @@ class EditMixin:
             (annual_in, "年利率（%）"),
             (mult_in, "LPR 倍数"),
             (term_sp, "LPR 期限"),
+            (kind_sp, "性质（内部办案参考）"),
             (label_in, "备注"),
         ):
             grid.add_widget(caption(title))
@@ -535,6 +547,7 @@ class EditMixin:
                 "plus": seg.get("plus", ""),
                 "term": "5y" if "5" in term_sp.text else "1y",
                 "label": label_in.text.strip(),
+                "is_continuous_penalty": kind_sp.text.startswith("连续违约金"),
             }
             popup.dismiss()
             self.render_segments()
@@ -563,6 +576,7 @@ class EditMixin:
                     lpr_plus=Decimal(plus) if plus else None,
                     lpr_term=seg.get("term") or "1y",
                     label=seg.get("label") or "",
+                    is_continuous_penalty=bool(seg.get("is_continuous_penalty", False)),
                 )
             )
         return models
@@ -642,6 +656,8 @@ class EditMixin:
                 principal=parse_money(screen.ids.principal.text, "判决本金"),
                 court_costs=parse_money(screen.ids.costs.text, "诉讼费等费用"),
                 fixed_interest=parse_money(screen.ids.fixed_interest.text, "固定利息"),
+                fixed_penalty=parse_money(screen.ids.fixed_penalty.text, "固定违约金"),
+                continuous_penalty=parse_money(screen.ids.continuous_penalty.text, "连续违约金"),
                 fixed_interest_date=existing.fixed_interest_date if existing else None,
                 rate_segments=segments,
                 interest_start=start,
