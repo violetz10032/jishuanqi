@@ -463,6 +463,14 @@ KV_HOME = """
                             id: double_start
                             text: "届满次日起算"
                             values: ("届满次日起算", "届满当日起算")
+                    FieldLabel:
+                        text: "清偿抵充顺序"
+                    FormSpinner:
+                        id: alloc_order
+                        text: "费用→一般利息→本金→加倍利息（默认）"
+                        values: app.alloc_order_display
+                    FieldHint:
+                        text: "本金与一般利息的抵充顺序实务存在分歧，须逐案确认并记录依据；「本息并还」为办案口径。"
                     PrimaryButton:
                         text: "保存设置"
                         height: dp(46)

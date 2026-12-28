@@ -1147,15 +1147,10 @@ class MainWindow(QMainWindow):
         self.cb_start_rule.addItem("届满之日（条文表述）", "expiry_date")
         pf.addRow("加倍利息起算：", self.cb_start_rule)
         self.cb_alloc = QComboBox()
-        self.cb_alloc.addItem(
-            "费用→一般利息→本金→加倍利息（默认）", "cost,general_interest,principal,double_interest"
-        )
-        self.cb_alloc.addItem(
-            "费用→一般利息→加倍利息→本金", "cost,general_interest,double_interest,principal"
-        )
-        self.cb_alloc.addItem(
-            "本金→费用→一般利息→加倍利息", "principal,cost,general_interest,double_interest"
-        )
+        from ..core.settlement import ALLOCATION_ORDER_OPTIONS
+
+        for value, label in ALLOCATION_ORDER_OPTIONS:
+            self.cb_alloc.addItem(label, value)
         pf.addRow("清偿抵充顺序：", self.cb_alloc)
         self.chk_db_costs = QCheckBox("加倍利息基数包含诉讼费等费用")
         self.chk_db_fixed = QCheckBox("加倍利息基数包含判决确定的固定利息")

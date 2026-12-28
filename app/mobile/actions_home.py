@@ -390,22 +390,34 @@ class HomeMixin:
     def sync_settings_ui(self) -> None:
         if not self.controller or self.sm is None:
             return
+        from ..core.settlement import ALLOCATION_ORDER_OPTIONS
+
         s = self.sm.get_screen("settings")
         cfg = self.controller.settings()
         s.ids.operator.text = cfg.get("operator", "")
         s.ids.lpr_verified.active = cfg.get("lpr_verified") == "1"
         s.ids.day_basis.text = "360天制" if cfg.get("day_basis") == "360" else "365天制"
         s.ids.double_start.text = "届满当日起算" if cfg.get("double_start_rule") == "expiry_date" else "届满次日起算"
+        order_val = cfg.get("allocation_order") or ALLOCATION_ORDER_OPTIONS[0][0]
+        order_map = dict(ALLOCATION_ORDER_OPTIONS)
+        s.ids.alloc_order.text = order_map.get(order_val, ALLOCATION_ORDER_OPTIONS[0][1])
         s.ids.accent_spinner.text = self.accent_label(cfg.get("ui_accent"))
 
     def save_settings(self) -> None:
         if not self.controller or self.sm is None:
             return
+        from ..core.settlement import ALLOCATION_ORDER_OPTIONS
+
         s = self.sm.get_screen("settings")
         self.controller.set_setting("lpr_verified", "1" if s.ids.lpr_verified.active else "0")
         self.controller.set_setting("day_basis", "360" if "360" in s.ids.day_basis.text else "365")
         self.controller.set_setting(
             "double_start_rule", "expiry_date" if "当日" in s.ids.double_start.text else "next_day"
+        )
+        label_to_val = {label: val for val, label in ALLOCATION_ORDER_OPTIONS}
+        self.controller.set_setting(
+            "allocation_order",
+            label_to_val.get(s.ids.alloc_order.text.strip(), ALLOCATION_ORDER_OPTIONS[0][0]),
         )
         self.controller.set_setting("operator", s.ids.operator.text.strip())
         s.ids.settings_msg.text = "计算口径、操作人与核对状态已保存，下次核算生效。"

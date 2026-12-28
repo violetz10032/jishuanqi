@@ -195,6 +195,15 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
     priority_display = ListProperty(PRIORITY_DISPLAY)
     priority_asset_display = ListProperty(["未关联标的物"])
     accent_display = ListProperty([name for name, _m, _t in theme.ACCENTS.values()])
+    alloc_order_display = ListProperty(
+        [
+            "费用→一般利息→本金→加倍利息（默认）",
+            "费用→本金→一般利息→加倍利息（先本后息）",
+            "费用→本息并还→加倍利息（办案口径）",
+            "费用→一般利息→加倍利息→本金",
+            "本金→费用→一般利息→加倍利息",
+        ]
+    )
     accent_key = StringProperty(theme.DEFAULT_ACCENT)
 
     # 主题色（a_ = 主色系，c_ = 中性色），由 apply_theme() 动态刷新

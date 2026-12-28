@@ -34,6 +34,7 @@ BUCKET_LABELS = {
     "cost": "实现债权费用",
     "general_interest": "一般债务利息",
     "principal": "本金",
+    "principal_and_interest": "本息并还（按未清偿比例）",
     "double_interest": "加倍部分债务利息",
 }
 

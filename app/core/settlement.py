@@ -34,7 +34,16 @@ from .models import (
 from .money import ZERO, D, q2
 
 BUCKETS = ("cost", "general_interest", "principal", "double_interest")
+BUCKETS_COMBINED = ("cost", "principal_and_interest", "double_interest")
 DEFAULT_ALLOCATION_ORDER = ("cost", "general_interest", "principal", "double_interest")
+
+ALLOCATION_ORDER_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("cost,general_interest,principal,double_interest", "费用→一般利息→本金→加倍利息（默认）"),
+    ("cost,principal,general_interest,double_interest", "费用→本金→一般利息→加倍利息（先本后息）"),
+    ("cost,principal_and_interest,double_interest", "费用→本息并还→加倍利息（办案口径）"),
+    ("cost,general_interest,double_interest,principal", "费用→一般利息→加倍利息→本金"),
+    ("principal,cost,general_interest,double_interest", "本金→费用→一般利息→加倍利息"),
+)
 
 # 加倍部分债务利息日利率：万分之一点七五
 DOUBLE_RATE_DAILY = Decimal("0.000175")
@@ -60,8 +69,12 @@ class EngineParams:
             raise ValueError("day_basis 只能是 360 或 365")
         if self.double_start_rule not in (START_NEXT_DAY, START_EXPIRY_DAY):
             raise ValueError("double_start_rule 取值非法")
-        if sorted(self.allocation_order) != sorted(BUCKETS):
-            raise ValueError("allocation_order 必须是 cost/general_interest/principal/double_interest 的排列")
+        sorted_order = sorted(self.allocation_order)
+        if sorted_order not in (sorted(BUCKETS), sorted(BUCKETS_COMBINED)):
+            raise ValueError(
+                "allocation_order 必须是 cost/general_interest/principal/double_interest "
+                "或 cost/principal_and_interest/double_interest 的排列"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -295,6 +308,34 @@ def _apply_payment(payment: Payment, state: dict[str, Decimal], order: tuple[str
     for bucket in order:
         if remaining <= ZERO:
             break
+        if bucket == "principal_and_interest":
+            # 本息并还（办案口径）：一般利息与本金按未清偿额比例冲抵，利息舍入到分，余数归本金
+            fixed_avail = state.get("fixed_interest", ZERO)
+            accrued_avail = state["general_interest"]
+            interest_avail = q2(fixed_avail + accrued_avail)
+            principal_avail = state["principal"]
+            combined = q2(interest_avail + principal_avail)
+            if combined <= ZERO:
+                continue
+            if remaining >= combined:
+                take_interest = interest_avail
+                take_principal = principal_avail
+            else:
+                take_interest = min(interest_avail, q2(remaining * interest_avail / combined))
+                take_principal = q2(remaining - take_interest)
+                if take_principal > principal_avail:
+                    overflow = q2(take_principal - principal_avail)
+                    take_principal = principal_avail
+                    take_interest = min(interest_avail, q2(take_interest + overflow))
+            take_fixed = fixed_avail if fixed_avail < take_interest else take_interest
+            take_accrued = q2(take_interest - take_fixed)
+            state["fixed_interest"] = q2(fixed_avail - take_fixed)
+            state["general_interest"] = q2(accrued_avail - take_accrued)
+            state["principal"] = q2(principal_avail - take_principal)
+            remaining = q2(remaining - take_interest - take_principal)
+            app.to_general_interest = q2(app.to_general_interest + take_interest)
+            app.to_principal = q2(app.to_principal + take_principal)
+            continue
         if bucket == "general_interest":
             # 先冲抵生效文书已确定的固定利息，再冲抵迟延履行期间新增的一般债务利息
             fixed_avail = state.get("fixed_interest", ZERO)
