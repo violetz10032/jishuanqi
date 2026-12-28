@@ -112,6 +112,7 @@ class AssetsMixin:
             for row in rows:
                 mark = "☑" if row["id"] in state["selected"] else "☐"
                 tag = "　[已在本次]" if row["in_task"] else ""
+                line = BoxLayout(size_hint_y=None, spacing=dp(6))
                 btn = RowButton(
                     text=(
                         f"{mark} {row['case_no']}　被执行人 {row['debtor'] or '（未填）'}{tag}\n"
@@ -119,8 +120,15 @@ class AssetsMixin:
                         f"债权余额约 {row['balance']} 元（{row['claim_count']} 笔）　更新 {row['updated_at']}"
                     )
                 )
+                detail_btn = GhostButton(text="详情", size_hint_x=None, width=dp(58), height=dp(44))
+                line.height = max(dp(64), btn.height)
+                btn.bind(height=lambda w, h, ln=line: setattr(ln, "height", max(dp(60), h)))
                 btn.bind(on_release=lambda _b, cid=row["id"]: toggle(cid))
-                grid.add_widget(btn)
+                detail_btn.bind(on_release=lambda _b, cid=row["id"]: self.open_case_detail_popup(cid))
+                line.add_widget(btn)
+                line.add_widget(detail_btn)
+                grid.add_widget(line)
+            ok.text = f"加入已勾选（{len(state['selected'])} 件）" if state["selected"] else "加入已勾选"
 
         def toggle(case_id: str) -> None:
             if case_id in state["selected"]:

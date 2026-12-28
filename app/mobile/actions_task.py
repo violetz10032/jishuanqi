@@ -17,12 +17,28 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
 from .tasks import FACT_NO, FACT_OPTIONS, FACT_UNKNOWN, FACT_YES
-from .ui_base import AppPopup as Popup, DangerButton, FormSpinner, FormTextArea, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_base import (
+    AppPopup as Popup,
+    ChoicePill,
+    DangerButton,
+    FormSpinner,
+    FormTextArea,
+    GhostButton,
+    InfoRow,
+    PrimaryButton,
+    RowButton,
+)
 from .ui_util import format_money, parse_date, parse_money
 
 STEP_SCREENS = ("task_new", "task_cases", "task_fund", "task_compute", "task_review", "task_export")
 FACT_LABELS = {value: label for value, label in FACT_OPTIONS}
-FACT_VALUES = {label: value for value, label in FACT_OPTIONS}
+FACT_VALUES = {
+    **{label: value for value, label in FACT_OPTIONS},
+    "没有": FACT_NO,
+    "有": FACT_YES,
+    "不清楚": FACT_UNKNOWN,
+    "不清楚（待核实）": FACT_UNKNOWN,
+}
 
 
 class TaskMixin:
@@ -440,6 +456,49 @@ class TaskMixin:
                 "填除标的物处置款以外的普通到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
             )
 
+    def set_fund_special_state(self, state: str) -> None:
+        """第 3 步渐进式特殊资金/复杂情形三态（没有 / 有 / 不清楚）。"""
+        if self.sm is None or not self.sm.has_screen("task_fund"):
+            return
+        screen = self.sm.get_screen("task_fund")
+        st = state if state in ("no", "yes", "unknown") else "unknown"
+        self._fund_special_state = st
+        screen.ids.fund_sp_no.active = st == "no"
+        screen.ids.fund_sp_yes.active = st == "yes"
+        screen.ids.fund_sp_unknown.active = st == "unknown"
+        screen.special_open = st == "yes"
+        if st == "no":
+            screen.ids.fund_special_hint.text = (
+                "已选「没有」：仅录入普通到账执行款即可（如后续发现标的物处置款或多被执行人，随时可切回「有」）。"
+            )
+        elif st == "yes":
+            screen.ids.fund_special_hint.text = (
+                "已展开特殊资金与复杂情形区：请逐项录入标的物、来源不明款、多被执行人责任关系或逐笔资金来源。"
+            )
+        else:
+            screen.ids.fund_special_hint.text = (
+                "不确定时系统不会自动当作“没有”；请核实是否存在房产/车辆处置款、来源不明款或多被执行人后再正式定案。"
+            )
+
+    def _sync_fund_special_state(self) -> None:
+        if self.controller is None or self.controller.task is None:
+            return
+        task = self.controller.task
+        try:
+            unknown_amt = parse_money(task.unknown_fund_amount or "0", "来源不明款项")
+        except ValueError:
+            unknown_amt = Decimal("0")
+        has_special = bool(
+            self.controller.task_assets()
+            or self.controller.liabilities()
+            or self.controller.task_fund_sources()
+            or unknown_amt > Decimal("0")
+        )
+        if has_special:
+            self.set_fund_special_state("yes")
+        else:
+            self.set_fund_special_state(getattr(self, "_fund_special_state", "unknown"))
+
     def sync_fund_form(self) -> None:
         if self.sm is None or self.controller is None or self.controller.task is None:
             return
@@ -453,8 +512,10 @@ class TaskMixin:
         screen.ids.fund_basis.text = "按剩余债权总额" if task.basis == "total" else "按尚未清偿本金"
         screen.ids.fee_offsets.active = task.fee_offsets
         screen.ids.fee_case_no.text = task.fee_case_no
+        screen.ids.fund_msg.text = ""
         self._sync_fund_input_mode()
         self._sync_priority_toggle()
+        self._sync_fund_special_state()
 
     def on_mode_change(self, label: str) -> None:
         if self.controller is None or self.controller.task is None:
@@ -586,32 +647,56 @@ class TaskMixin:
         grid.clear_widgets()
         if wf is None:
             screen.ids.total_text.text = "尚未核算"
-            screen.ids.progress.text = "点下面「开始核算」，本金、利息、清偿抵充与分配一次算完。"
+            screen.ids.progress.text = "点上一步「开始核算」，系统自动算出可分配总额、各案件分配额、清偿比例与剩余余额。"
+            screen.ids.compute_risk_banner.text = ""
             return
         dist = wf.distribution
         rows = self.controller.result_rows()
+        d_rows = self.controller.distribution_rows()
         total_outstanding = wf.snapshot.get("total_outstanding", "0")
-        screen.ids.total_text.text = f"剩余债权合计 {format_money(total_outstanding)} 元"
         if dist is None:
-            screen.ids.progress.text = f"共 {len(rows)} 条债权，尚未分配。"
+            screen.ids.total_text.text = f"剩余债权合计 {format_money(total_outstanding)} 元"
+            screen.ids.progress.text = f"共 {len(rows)} 条债权，尚未生成分配结果。"
         else:
-            closed = dist.allocated_total + dist.unallocated == dist.distributable
+            closed = self._is_distribution_closed(dist)
+            # 1) 首行突出显示本次可分配总额
+            screen.ids.total_text.text = (
+                f"本次可分配 {format_money(dist.distributable)} 元\n"
+                f"已分配 {format_money(dist.allocated_total)} 元 · 未分配 {format_money(dist.unallocated)} 元"
+            )
+            # 2) 通俗汇总：分配依据、整体清偿比例、分配前债权总额、资金闭合
             screen.ids.progress.text = (
-                f"共 {len(rows)} 条债权；可分配 {format_money(dist.distributable)} 元，"
-                f"已分 {format_money(dist.allocated_total)} 元，未分 {format_money(dist.unallocated)} 元；"
-                f"金额闭合校验{'通过' if closed else '不通过'}。"
+                f"分配依据：{self._plain_distribution_basis()}\n"
+                f"整体清偿比例：{dist.settle_ratio_percent or '—'} · 共 {len(rows)} 笔债权（分配前剩余合计 {format_money(total_outstanding)} 元）"
+                f" · 资金闭合{'通过' if closed else '异常'}"
             )
+        # 3) 仅在存在未核实事实/资金、特殊优先权、未确定规则或计算异常时突出显示风险提示
+        risk_level, risk_text = self._build_result_risk_summary()
+        screen.ids.compute_risk_banner.level = risk_level or "warn"
+        screen.ids.compute_risk_banner.text = risk_text
+
+        # 4) 默认各案件结果卡片清晰直观，不堆砌过多专业细节；点选任意条或下方按钮看详细计算过程
         for idx, row in enumerate(rows):
-            text = (
-                f"{row.case_no} / {row.creditor}\n"
-                f"本金 {row.principal}　一般利息 {row.general_interest}\n"
-                f"加倍利息 {row.double_interest}　已清偿 {row.paid}\n"
-                f"剩余债权 {row.outstanding}　{row.priority}"
-            )
-            if dist is not None and idx < len(self.controller.distribution_rows()):
-                d = self.controller.distribution_rows()[idx]
-                text += f"\n本次分配 {d.total}　分配后剩余 {d.remaining_after}"
-            btn = RowButton(text=text + "\n点一下看逐段计息与清偿明细")
+            prio_tag = f" [{row.priority}]" if row.priority and "普通" not in row.priority else ""
+            if dist is not None and idx < len(d_rows):
+                d = d_rows[idx]
+                try:
+                    out_val = Decimal(str(row.outstanding).replace(",", ""))
+                    alloc_val = Decimal(str(d.total).replace(",", ""))
+                    pct = f"{(alloc_val * Decimal('100') / out_val):.2f}%" if out_val > 0 else "—"
+                except Exception:
+                    pct = "—"
+                text = (
+                    f"{row.case_no} / {row.creditor}{prio_tag}\n"
+                    f"本次分配：{d.total} 元（本笔清偿 {pct}）\n"
+                    f"分配前余额 {row.outstanding} 元 → 分配后剩余 {d.remaining_after} 元"
+                )
+            else:
+                text = (
+                    f"{row.case_no} / {row.creditor}{prio_tag}\n"
+                    f"当前剩余债权：{row.outstanding} 元（本金 {row.principal}）"
+                )
+            btn = RowButton(text=text + "\n点一下查看详细计算过程 →")
             btn.bind(on_release=lambda _b, i=idx: self.show_claim_detail(i))
             grid.add_widget(btn)
 
@@ -640,7 +725,7 @@ class TaskMixin:
         facts_grid = screen.ids.fact_list
         facts_grid.clear_widgets()
         for item in self.controller.facts_rows():
-            row = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
+            row = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
             row.bind(minimum_height=row.setter("height"))
             label = Label(
                 text=item["label"],
@@ -666,11 +751,15 @@ class TaskMixin:
             )
             why.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
             why.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
-            spinner = FormSpinner(text=FACT_LABELS.get(item["value"], "未核实"), values=[label for _, label in FACT_OPTIONS])
-            spinner.bind(on_text=lambda _w, value, field=item["field"]: self.on_fact_change(field, value))
+            # 三态直选按钮：「没有 / 有 / 不清楚（待核实）」，默认不清楚绝不自动当作没有
+            pills = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+            for val, caption in ((FACT_NO, "没有"), (FACT_YES, "有"), (FACT_UNKNOWN, "不清楚（待核实）")):
+                pill = ChoicePill(text=caption, active=(item["value"] == val), height=dp(40))
+                pill.bind(on_release=lambda _b, field=item["field"], lbl=caption: self.on_fact_change(field, lbl))
+                pills.add_widget(pill)
             row.add_widget(label)
             row.add_widget(why)
-            row.add_widget(spinner)
+            row.add_widget(pills)
             facts_grid.add_widget(row)
 
         for key, list_id, head_id in (

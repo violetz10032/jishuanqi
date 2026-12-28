@@ -66,13 +66,23 @@ KV_EDIT = """
                         on_text: app.on_case_field("court", self.text)
                     FieldLabel:
                         text: "主体类型（影响分配规则）"
-                    FormSpinner:
-                        id: debtor_type
-                        text: "自然人"
-                        values: app.debtor_display
-                        on_text: app.on_case_field("debtor_type_label", self.text)
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormSpinner:
+                            id: debtor_type
+                            text: "自然人"
+                            values: app.debtor_display
+                            on_text: app.on_case_field("debtor_type_label", self.text)
+                        GhostButton:
+                            text: "选类型"
+                            size_hint_x: None
+                            width: dp(74)
+                            height: dp(46)
+                            on_release: app.open_debtor_type_picker()
                     FieldHint:
-                        text: "自然人一般是顺序受偿；企业法人适用参与分配。选错会导致分配结果与规则提示不同。"
+                        text: "自然人常见按顺序或参与分配；企业法人适用参与分配或破产审查。点「选类型」可看白话说明。"
                 Card:
                     GhostButton:
                         id: adv_toggle
@@ -318,13 +328,27 @@ KV_EDIT = """
                             height: dp(96)
                             hint_text: "2025-08-01,20000,扣划"
                             on_text: app.on_claim_field("payments", self.text)
+                        FieldHint:
+                            text: "只填此前已经还过的钱；没有还过留空即可，不要把本次待分配的钱填在这里。"
                         FieldLabel:
                             text: "优先权类型"
-                        FormSpinner:
-                            id: priority_type
-                            text: "无优先权（普通债权）"
-                            values: app.priority_display
-                            on_text: app.on_claim_field("priority_label", self.text)
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormSpinner:
+                                id: priority_type
+                                text: "无优先权（普通债权）"
+                                values: app.priority_display
+                                on_text: app.on_claim_field("priority_label", self.text)
+                            GhostButton:
+                                text: "选类型"
+                                size_hint_x: None
+                                width: dp(74)
+                                height: dp(46)
+                                on_release: app.open_priority_type_picker()
+                        FieldHint:
+                            text: "有抵押、质押、留置、工程款等生效依据才选；不确定不要乱选，点「选类型」可看白话说明。"
                         FieldLabel:
                             text: "优先受偿限额（元）"
                         FormInput:
@@ -333,13 +357,25 @@ KV_EDIT = """
                             input_filter: "float"
                             hint_text: "无优先权可留空"
                             on_text: app.on_claim_field("secured_amount", self.text)
+                        FieldHint:
+                            text: "有最高额抵押等限额时按登记/判决填；无明确限额可留空，不要把普通债权全部算作优先权。"
                         FieldLabel:
                             text: "优先权对应的执行标的物（必选）"
-                        FormSpinner:
-                            id: priority_asset
-                            text: "未关联标的物"
-                            values: app.priority_asset_display
-                            on_text: app.on_claim_field("priority_asset_label", self.text)
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormSpinner:
+                                id: priority_asset
+                                text: "未关联标的物"
+                                values: app.priority_asset_display
+                                on_text: app.on_claim_field("priority_asset_label", self.text)
+                            GhostButton:
+                                text: "选标的物"
+                                size_hint_x: None
+                                width: dp(84)
+                                height: dp(46)
+                                on_release: app.open_priority_asset_picker()
                         FieldLabel:
                             text: "优先顺位（第几顺位，数字）"
                         FormInput:
@@ -348,6 +384,8 @@ KV_EDIT = """
                             input_filter: "int"
                             hint_text: "如 1、2"
                             on_text: app.on_claim_field("priority_rank", self.text)
+                        FieldHint:
+                            text: "同一标的物有多个优先权时填顺位数字（1 最先）；不知道顺位请先查登记再填。"
                         FieldLabel:
                             text: "是否已办理登记"
                         FormSpinner:

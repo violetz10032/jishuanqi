@@ -44,12 +44,22 @@ KV_TASK = """
                         on_text: app.on_task_field("name", self.text)
                     FieldLabel:
                         text: "被执行人（必填）"
-                    FormInput:
-                        id: debtor
-                        hint_text: "姓名或单位全称"
-                        on_text: app.on_task_field("debtor", self.text)
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormInput:
+                            id: debtor
+                            hint_text: "姓名或单位全称"
+                            on_text: app.on_task_field("debtor", self.text)
+                        GhostButton:
+                            text: "选已有"
+                            size_hint_x: None
+                            width: dp(76)
+                            height: dp(46)
+                            on_release: app.open_task_debtor_picker()
                     FieldHint:
-                        text: "填好后会自动带出该被执行人已录入的案件，不必重复添加。"
+                        text: "点「选已有」可直接选择本机已录入的被执行人，免去重复输入；第 2 步可逐一勾选案件。"
                 Card:
                     FieldLabel:
                         text: "本次到位执行款（元）"
@@ -60,7 +70,7 @@ KV_TASK = """
                         hint_text: "如 60000；仅有标的物处置款可填 0"
                         on_text: app.on_task_field("amount", self.text)
                     FieldHint:
-                        text: "填普通到账或扣划款；如仅有房产、车辆等标的物处置款可填 0，在第 3 步录入标的物处置款。"
+                        text: "填本次真正到账的普通执行款；如仅有房产/车辆等拍卖变卖款可填 0，不要填未到账的评估价。"
                     FieldLabel:
                         text: "核算截止日期"
                     BoxLayout:
@@ -202,25 +212,17 @@ KV_TASK = """
                         on_text: app.on_task_field("amount", self.text)
                     FieldHint:
                         id: fund_amount_hint
-                        text: "填除标的物处置款以外的普通到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
-                    FieldLabel:
-                        text: "来源或归属尚未明确的款项（元）"
-                    FormInput:
-                        id: fund_unknown
-                        input_type: "number"
-                        input_filter: "float"
-                        hint_text: "没有就填 0"
-                        on_text: app.on_task_field("unknown_fund_amount", self.text)
-                    FieldHint:
-                        text: "来源不明的款项不参与任何分配，并阻断正式导出，需核实后再改填到明确的款项或标的物。"
+                        text: "填除标的物处置款以外的实际到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
                     FieldLabel:
                         text: "执行费用（元）"
                     FormInput:
                         id: fund_fee
                         input_type: "number"
                         input_filter: "float"
-                        hint_text: "如 500"
+                        hint_text: "没有就填 0，如 500"
                         on_text: app.on_task_field("execution_fee", self.text)
+                    FieldHint:
+                        text: "法院应先行扣除的执行费，没有填 0；别重复扣掉已扣除的费用。"
                     FieldLabel:
                         text: "其他依法需要扣除的费用（元）"
                     FormInput:
@@ -230,80 +232,150 @@ KV_TASK = """
                         hint_text: "没有就保留 0"
                         on_text: app.on_task_field("other_fees", self.text)
                     FieldHint:
-                        text: "诉讼费等评估、拍卖费用可填在「其他扣除」；费用按全部已确认资金来源核验，执行费先行扣除。"
+                        text: "如评估费、拍卖费、保管费等；费用按全部已确认资金来源核验，执行费先行扣除。"
                     FieldLabel:
                         text: "分配计算模式"
-                    FormSpinner:
-                        id: fund_mode
-                        text: "按债权比例分配"
-                        values: ("按债权比例分配", "按执行措施先后顺序受偿")
-                        on_text: app.on_mode_change(self.text)
+                    BoxLayout:
+                        size_hint_y: None
+                        height: dp(46)
+                        spacing: dp(6)
+                        FormSpinner:
+                            id: fund_mode
+                            text: "按债权比例分配"
+                            values: ("按债权比例分配", "按执行措施先后顺序受偿")
+                            on_text: app.on_mode_change(self.text)
+                        GhostButton:
+                            text: "选方式"
+                            size_hint_x: None
+                            width: dp(74)
+                            height: dp(46)
+                            on_release: app.open_fund_mode_picker()
                     FieldHint:
-                        text: "同一被执行人多个债权人、财产不足清偿全部债务时按比例；法律或判决要求按顺序的选顺序受偿。"
+                        text: "钱不够清偿全部债务时一般按比例；法律或判决要求排先后时选顺序受偿。点「选方式」看通俗说明。"
                 Card:
                     SectionHead:
-                        text: "执行标的物与资金来源（多标的物 / 多被执行人分别核算）"
-                    Label:
-                        id: asset_summary
-                        text: "尚未录入执行标的物；如有房产、车辆、股权等处置款，请逐项添加。"
-                        font_name: app.font_name
-                        font_size: dp(11)
-                        color: app.c_muted
-                        size_hint_y: None
-                        height: self.texture_size[1] + dp(2)
-                        text_size: self.width, None
-                        halign: "left"
-                    GridLayout:
-                        id: asset_list
-                        cols: 1
-                        spacing: dp(6)
-                        size_hint_y: None
-                        height: self.minimum_height
+                        text: "是否有特殊资金或复杂情况？"
+                    FieldHint:
+                        text: "如：房产/车辆等标的物处置款、来源不明款项、多个被执行人、分别登记多笔资金来源。"
                     BoxLayout:
                         size_hint_y: None
                         height: dp(42)
                         spacing: dp(6)
-                        GhostButton:
-                            text: "＋ 添加标的物"
-                            on_release: app.open_asset_form()
-                        GhostButton:
-                            text: "责任关系（多被执行人）"
-                            on_release: app.open_liability_form()
-                    GhostButton:
-                        text: "资金来源明细（多被执行人 / 逐笔核实）"
-                        height: dp(42)
-                        on_release: app.open_fund_source_form()
-                    Label:
-                        id: asset_msg
-                        text: ""
-                        font_name: app.font_name
-                        font_size: dp(11)
-                        color: app.c_warn
-                        size_hint_y: None
-                        height: self.texture_size[1] + dp(2)
-                        text_size: self.width, None
-                        halign: "left"
+                        ChoicePill:
+                            id: fund_sp_no
+                            text: "没有"
+                            active: False
+                            on_release: app.set_fund_special_state("no")
+                        ChoicePill:
+                            id: fund_sp_yes
+                            text: "有"
+                            active: False
+                            on_release: app.set_fund_special_state("yes")
+                        ChoicePill:
+                            id: fund_sp_unknown
+                            text: "不清楚"
+                            active: True
+                            on_release: app.set_fund_special_state("unknown")
                     FieldHint:
-                        text: "标的物的剩余款项须逐项确认是否并入普通分配；多被执行人不同资金须逐笔登记归属与核实状态。"
+                        id: fund_special_hint
+                        text: "不确定时系统不会自动当作“没有”；请核实是否有标的物处置款、来源不明款或多被执行人后再正式定案。"
+                    CollapsibleBox:
+                        id: special_box
+                        open: root.special_open
+                        FieldLabel:
+                            text: "来源或归属尚未明确的款项（元）"
+                        FormInput:
+                            id: fund_unknown
+                            input_type: "number"
+                            input_filter: "float"
+                            hint_text: "没有就填 0"
+                            on_text: app.on_task_field("unknown_fund_amount", self.text)
+                        FieldHint:
+                            text: "来源不明的款项不参与任何分配，并阻断正式导出，需核实后再改填到明确的款项或标的物。"
+                        SectionHead:
+                            text: "执行标的物与资金来源（多标的物 / 多被执行人分别核算）"
+                        Label:
+                            id: asset_summary
+                            text: "尚未录入执行标的物；如有房产、车辆、股权等处置款，请逐项添加。"
+                            font_name: app.font_name
+                            font_size: dp(11)
+                            color: app.c_muted
+                            size_hint_y: None
+                            height: self.texture_size[1] + dp(2)
+                            text_size: self.width, None
+                            halign: "left"
+                        GridLayout:
+                            id: asset_list
+                            cols: 1
+                            spacing: dp(6)
+                            size_hint_y: None
+                            height: self.minimum_height
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(42)
+                            spacing: dp(6)
+                            GhostButton:
+                                text: "＋ 添加标的物"
+                                on_release: app.open_asset_form()
+                            GhostButton:
+                                text: "责任关系（多被执行人）"
+                                on_release: app.open_liability_form()
+                        GhostButton:
+                            text: "资金来源明细（多被执行人 / 逐笔核实）"
+                            height: dp(42)
+                            on_release: app.open_fund_source_form()
+                        Label:
+                            id: asset_msg
+                            text: ""
+                            font_name: app.font_name
+                            font_size: dp(11)
+                            color: app.c_warn
+                            size_hint_y: None
+                            height: self.texture_size[1] + dp(2)
+                            text_size: self.width, None
+                            halign: "left"
+                        FieldHint:
+                            text: "标的物的剩余款项须逐项确认是否并入普通分配；多被执行人不同资金须逐笔登记归属与核实状态。"
                 Card:
                     GhostButton:
                         id: adv_toggle
                         text: "高级设置（分配基数、费用归属） ▾"
                         on_release: root.toggle_adv()
                     CollapsibleBox:
+                        id: adv_box
                         open: root.adv_open
                         FieldLabel:
                             text: "分配基数"
-                        FormSpinner:
-                            id: fund_basis
-                            text: "按尚未清偿本金"
-                            values: ("按尚未清偿本金", "按剩余债权总额")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormSpinner:
+                                id: fund_basis
+                                text: "按尚未清偿本金"
+                                values: ("按尚未清偿本金", "按剩余债权总额")
+                            GhostButton:
+                                text: "选基数"
+                                size_hint_x: None
+                                width: dp(74)
+                                height: dp(46)
+                                on_release: app.open_fund_basis_picker()
                         FieldLabel:
                             text: "费用所属案号（可选）"
-                        FormInput:
-                            id: fee_case_no
-                            hint_text: "仅一个案件承担费用时填写"
-                            on_text: app.on_task_field("fee_case_no", self.text)
+                        BoxLayout:
+                            size_hint_y: None
+                            height: dp(46)
+                            spacing: dp(6)
+                            FormInput:
+                                id: fee_case_no
+                                hint_text: "仅一个案件承担费用时填写"
+                                on_text: app.on_task_field("fee_case_no", self.text)
+                            GhostButton:
+                                text: "选案号"
+                                size_hint_x: None
+                                width: dp(74)
+                                height: dp(46)
+                                on_release: app.open_fee_case_picker()
                         BoxLayout:
                             size_hint_y: None
                             height: dp(40)
@@ -342,16 +414,10 @@ KV_TASK = """
                                 halign: "left"
                                 valign: "middle"
                                 text_size: self.size
-                Label:
+                AlertBanner:
                     id: fund_msg
+                    level: "danger"
                     text: ""
-                    font_name: app.font_name
-                    font_size: dp(11.5)
-                    color: app.c_warn
-                    size_hint_y: None
-                    height: self.texture_size[1] + dp(4)
-                    text_size: self.width, None
-                    halign: "left"
         StepActionBar:
             GhostButton:
                 text: "上一步"
@@ -386,14 +452,18 @@ KV_TASK = """
             text: "尚未核算"
         Label:
             id: progress
-            text: "点下面「开始核算」，本金、一般利息、加倍利息、清偿抵充与分配一次算完。"
+            text: "点上一步「开始核算」，系统自动算出可分配总额、各案件分配额、清偿比例与剩余余额。"
             font_name: app.font_name
             font_size: dp(11.5)
             color: app.c_muted
             size_hint_y: None
-            height: self.texture_size[1] + dp(2)
+            height: self.texture_size[1] + dp(4)
             text_size: self.width, None
             halign: "left"
+        AlertBanner:
+            id: compute_risk_banner
+            level: "warn"
+            text: ""
         ScrollView:
             do_scroll_x: False
             GridLayout:
@@ -407,6 +477,10 @@ KV_TASK = """
                     spacing: dp(6)
                     size_hint_y: None
                     height: self.minimum_height
+                GhostButton:
+                    text: "查看详细计算过程（本金 / 利息 / 抵充 / 依据）"
+                    height: dp(42)
+                    on_release: app.open_calc_process_popup()
         StepActionBar:
             GhostButton:
                 text: "上一步"
@@ -564,16 +638,10 @@ KV_TASK = """
                     GhostButton:
                         text: "先出草稿／待复核材料"
                         on_release: app.draft_export_now()
-                Label:
+                AlertBanner:
                     id: review_msg
+                    level: "danger"
                     text: ""
-                    font_name: app.font_name
-                    font_size: dp(11.5)
-                    color: app.c_danger
-                    size_hint_y: None
-                    height: self.texture_size[1] + dp(4)
-                    text_size: self.width, None
-                    halign: "left"
         StepActionBar:
             GhostButton:
                 text: "上一步"

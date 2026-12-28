@@ -186,9 +186,8 @@ def test_kivy_full_ui_rendering_guide_home_navigation_and_popups(tmp_path):
         tick()
         s_fund = app.sm.get_screen("task_fund")
         assert s_fund.adv_open is False
-        cboxes = _find_all(s_fund, CollapsibleBox)
-        assert len(cboxes) == 1
-        cbox = cboxes[0]
+        cbox = s_fund.ids.adv_box
+        assert isinstance(cbox, CollapsibleBox)
         assert cbox.height == 0 and cbox.children == [] and cbox.disabled is True
         assert s_fund.ids.priority_first is not None
         s_fund.toggle_adv()

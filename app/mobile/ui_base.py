@@ -451,6 +451,53 @@ KV_STYLES = """
     orientation: "vertical"
     size_hint_y: None
     spacing: dp(6)
+
+<AlertBanner>:
+    orientation: "vertical"
+    size_hint_y: None
+    height: (alert_lbl.texture_size[1] + dp(18)) if self.text else 0
+    opacity: 1 if self.text else 0
+    disabled: not bool(self.text)
+    padding: (dp(10), dp(8)) if self.text else (0, 0)
+    canvas.before:
+        Color:
+            rgba: ([0.99, 0.93, 0.94, 1] if self.level == "danger" else ([0.99, 0.96, 0.89, 1] if self.level == "warn" else app.a_tint)) if self.text else [0, 0, 0, 0]
+        RoundedRectangle:
+            pos: self.pos
+            size: max(self.width, 1), max(self.height, 1)
+            radius: [min(dp(11), max(self.width, 2) / 2.0, max(self.height, 2) / 2.0)]
+        Color:
+            rgba: (app.c_danger if self.level == "danger" else (app.c_warn if self.level == "warn" else app.a_main)) if self.text else [0, 0, 0, 0]
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, max(self.width - 1, 1), max(self.height - 1, 1), min(dp(11), max(self.width - 1, 2) / 2.0, max(self.height - 1, 2) / 2.0))
+            width: 1
+    Label:
+        id: alert_lbl
+        text: root.text
+        font_name: app.font_name
+        font_size: dp(11.5)
+        color: app.c_danger if root.level == "danger" else (app.c_warn if root.level == "warn" else app.a_main)
+        halign: "left"
+        valign: "middle"
+        size_hint_y: None
+        height: self.texture_size[1] + dp(2) if root.text else 0
+        text_size: max(root.width - dp(20), dp(60)), None
+
+<ChoicePill>:
+    fill_color: app.a_main if self.active else app.c_soft
+    down_color: app.a_soft if self.active else app.a_tint
+    text_color: [1, 1, 1, 1] if self.active else app.c_text
+    color: self.text_color
+    disabled_color: app.c_muted
+    font_size: dp(12.5)
+    bold: self.active
+    height: dp(40)
+    canvas.after:
+        Color:
+            rgba: [0, 0, 0, 0] if self.active else app.c_border
+        Line:
+            rounded_rectangle: (self.x + 0.5, self.y + 0.5, max(self.width - 1, 1), max(self.height - 1, 1), min(dp(11), max(self.width - 1, 2) / 2.0, max(self.height - 1, 2) / 2.0))
+            width: 1
 """
 
 
@@ -636,10 +683,24 @@ class StepActionBar(BoxLayout):
     """页面底部操作条：主要按钮固定在拇指容易点到的高度。"""
 
 
+class AlertBanner(BoxLayout):
+    """醒目异常/法律风险提醒条：无内容时自动收起为 0 高度，避免日常界面视觉干扰。"""
+
+    text = StringProperty("")
+    level = StringProperty("warn")
+
+
+class ChoicePill(RoundedButton):
+    """渐进式三态/单选标签按钮（如「没有 / 有 / 不清楚」）。"""
+
+    active = BooleanProperty(False)
+
+
 class BaseScreen(Screen):
-    """带「高级设置」折叠状态的页面基类。"""
+    """带「高级设置」与「特殊情况」折叠状态的页面基类。"""
 
     adv_open = BooleanProperty(False)
+    special_open = BooleanProperty(False)
 
     def toggle_adv(self) -> None:
         self.adv_open = not self.adv_open

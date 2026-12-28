@@ -47,6 +47,7 @@ from .actions_backup import BackupMixin
 from .actions_edit import EditMixin
 from .actions_export import ExportMixin
 from .actions_home import HomeMixin
+from .actions_pickers import PickerMixin
 from .actions_quick import QuickMixin
 from .actions_task import TaskMixin
 from .controller import MobileController, open_session
@@ -171,7 +172,7 @@ KV = KV_STYLES + KV_HOME + KV_QUICK + KV_TASK + KV_EDIT
 _KV_LOADED = False
 
 
-class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, App):
+class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, PickerMixin, App):
     font_name = StringProperty("Roboto")
     debtor_display = ListProperty(DEBTOR_DISPLAY)
     priority_display = ListProperty(PRIORITY_DISPLAY)
@@ -214,7 +215,20 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._fund_cache: dict | None = None
 
     # ---------- 生命周期 ----------
+    @staticmethod
+    def _reset_kv_app_proxy() -> None:
+        try:
+            from kivy.lang.builder import global_idmap
+
+            proxy = global_idmap.get("app")
+            if proxy is not None:
+                object.__setattr__(proxy, "_obj", None)
+        except Exception:
+            pass
+
     def build(self):
+        App._running_app = self
+        self._reset_kv_app_proxy()
         self.font_name = register_cjk_font()
         self.title = "执行款核算与分配工具"
         self._setup_window()
@@ -264,6 +278,11 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 Window.canvas.ask_update()
         except Exception:
             pass
+
+    def _schedule_redraw(self, *_args) -> bool:
+        """供 Popup.on_dismiss 绑定的重绘调度：必须返回 False，避免 Kivy 把真值当作取消关闭。"""
+        Clock.schedule_once(self._request_redraw, 0)
+        return False
 
     def _dismiss_open_popups(self) -> int:
         """关闭当前挂在 Window 上的全部弹窗（避免切屏、锁定或返回时弹窗滞留遮挡）。"""
@@ -378,6 +397,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 self.session.store.close()
             except Exception:
                 pass
+        self.session = None
+        self.controller = None
+        self._reset_kv_app_proxy()
 
     # ---------- 主题 ----------
     def apply_theme(self, key: str | None, *, persist: bool = True) -> None:
@@ -711,7 +733,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         next_btn.bind(on_release=lambda *_: shift(1))
         today_btn.bind(on_release=lambda *_: choose(date.today()))
         close_btn.bind(on_release=lambda *_: popup.dismiss())
-        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
+        popup.bind(on_dismiss=self._schedule_redraw)
         render()
         popup.open()
 
@@ -744,7 +766,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         box.add_widget(close)
         popup = AppPopup(title=title, content=box, size_hint=(0.95, 0.9))
         close.bind(on_release=lambda *_: popup.dismiss())
-        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
+        popup.bind(on_dismiss=self._schedule_redraw)
         popup.open()
 
     def confirm(self, title: str, text: str, on_yes) -> None:
@@ -778,7 +800,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
         yes.bind(on_release=_yes)
         no.bind(on_release=lambda *_: popup.dismiss())
-        popup.bind(on_dismiss=lambda *_: Clock.schedule_once(self._request_redraw, 0))
+        popup.bind(on_dismiss=self._schedule_redraw)
         popup.open()
 
     def toast(self, text: str) -> None:
