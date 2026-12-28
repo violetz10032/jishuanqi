@@ -81,6 +81,7 @@ def run_workflow(
     assets: list | None = None,
     liabilities: list | None = None,
     funds: list | None = None,
+    use_asset_engine: bool | None = None,
 ) -> WorkflowResult:
     confirmations = confirmations or {}
     params = params or EngineParams()
@@ -98,13 +99,14 @@ def run_workflow(
     if request is not None:
         if not request.rank_map:
             request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
+        engine_funds = fund_list if use_asset_engine is not False else []
         distribution = distribute(
             results,
             request,
             rank_of=rule_set.priority_rank,
             assets=asset_list,
             relations=relation_list,
-            pool_sources=fund_list,
+            pool_sources=engine_funds,
         )
 
     debtors: list[str] = []

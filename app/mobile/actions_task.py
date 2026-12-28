@@ -420,12 +420,33 @@ class TaskMixin:
                 "单池分配模式下可按法律依据控制是否优先清偿；若存在优先债权却关闭，复核将报错阻断。"
             )
 
+    def _sync_fund_input_mode(self) -> None:
+        """同步普通到账快捷框与逐笔资金来源的互斥状态，防止重复计入。"""
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            return
+        if not self.sm.has_screen("task_fund"):
+            return
+        screen = self.sm.get_screen("task_fund")
+        if self.controller.common_fund_mode() == "itemized":
+            itemized = self.controller.itemized_common_total()
+            screen.ids.fund_amount.text = "0"
+            screen.ids.fund_amount.disabled = True
+            screen.ids.fund_amount_hint.text = (
+                f"已启用逐笔普通资金来源明细（合计 {format_money(itemized)} 元），"
+                "此处快捷输入框已自动清零并停用，不会重复计算；如需改回单笔输入，请先删除普通类逐笔明细。"
+            )
+        else:
+            screen.ids.fund_amount.disabled = False
+            screen.ids.fund_amount_hint.text = (
+                "填除标的物处置款以外的普通到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
+            )
+
     def sync_fund_form(self) -> None:
         if self.sm is None or self.controller is None or self.controller.task is None:
             return
         task = self.controller.task
         screen = self.sm.get_screen("task_fund")
-        screen.ids.fund_amount.text = task.amount
+        screen.ids.fund_amount.text = "0" if self.controller.common_fund_mode() == "itemized" else task.amount
         screen.ids.fund_unknown.text = task.unknown_fund_amount or "0"
         screen.ids.fund_fee.text = task.execution_fee
         screen.ids.fund_other.text = task.other_fees
@@ -433,6 +454,7 @@ class TaskMixin:
         screen.ids.fund_basis.text = "按剩余债权总额" if task.basis == "total" else "按尚未清偿本金"
         screen.ids.fee_offsets.active = task.fee_offsets
         screen.ids.fee_case_no.text = task.fee_case_no
+        self._sync_fund_input_mode()
         self._sync_priority_toggle()
 
     def on_mode_change(self, label: str) -> None:
@@ -445,11 +467,17 @@ class TaskMixin:
 
     def _fund_values(self) -> dict:
         screen = self.sm.get_screen("task_fund")
-        amount = parse_money(screen.ids.fund_amount.text or "0", "普通到账执行款")
+        if self.controller.common_fund_mode() == "itemized" and screen.ids.fund_amount.disabled:
+            amount = Decimal("0")
+        else:
+            amount = parse_money(screen.ids.fund_amount.text or "0", "普通到账执行款")
         if amount < 0:
             raise ValueError("普通到账执行款不能为负数")
         unknown_raw = screen.ids.fund_unknown.text.strip()
         unknown = parse_money(unknown_raw, "来源不明款项") if unknown_raw else Decimal("0")
+        conflict = self.controller.common_fund_conflict(amount, unknown)
+        if conflict:
+            raise ValueError(conflict)
         fee = parse_money(screen.ids.fund_fee.text or "0", "执行费用")
         other = parse_money(screen.ids.fund_other.text or "0", "其他扣除费用")
         confirmed_available = self.controller.confirmed_available_funds(amount)
@@ -707,6 +735,68 @@ class TaskMixin:
             screen.ids.rule_actor.text = self.controller.repo.get_setting("operator", "")
         if not screen.ids.review_actor.text:
             screen.ids.review_actor.text = self.controller.repo.get_setting("operator", "")
+        self._refresh_fund_verify_card()
+
+    def _refresh_fund_verify_card(self) -> None:
+        if self.sm is None or self.controller is None or not self.sm.has_screen("task_review"):
+            return
+        screen = self.sm.get_screen("task_review")
+        st = self.controller.common_fund_status()
+        if st["mode"] == "itemized":
+            screen.ids.fund_verify_status.text = (
+                f"已采用逐笔资金来源明细（共 {st['itemized_count']} 笔，待核实 {st['itemized_unverified']} 笔）。"
+                "请点下方按钮打开资金来源明细逐笔核实。"
+            )
+            screen.ids.fund_verify_btn.text = "打开资金来源明细逐笔核实"
+            screen.ids.fund_verify_btn.disabled = False
+        elif st["amount"] <= Decimal("0"):
+            screen.ids.fund_verify_status.text = "本次普通到账金额为 0（资金来源于标的物处置款，请在标的物台账核对）。"
+            screen.ids.fund_verify_btn.text = "无需核实单笔普通到账"
+            screen.ids.fund_verify_btn.disabled = True
+        elif st["verified"]:
+            ver = st["verification"]
+            screen.ids.fund_verify_status.text = (
+                f"已核实：普通到账 {format_money(st['amount'])} 元 · 归属被执行人 {st['debtor'] or '未填'}\n"
+                f"来源：{st['source_name'] or '普通到账执行款'} · 核对人 {ver.get('actor', '')}（{ver.get('at', '')}）"
+            )
+            screen.ids.fund_verify_btn.text = "已核实（可更新来源说明）"
+            screen.ids.fund_verify_btn.disabled = False
+        else:
+            screen.ids.fund_verify_status.text = (
+                f"待核实（阻断正式文书）：普通到账 {format_money(st['amount'])} 元 · 归属被执行人 {st['debtor'] or '未填'}\n"
+                "单一被执行人不代表资金已核实，请核对银行回单/案款专户流水后点击下方按钮确认。"
+            )
+            screen.ids.fund_verify_btn.text = "确认普通到账资金已核实"
+            screen.ids.fund_verify_btn.disabled = False
+
+    def verify_common_fund_now(self) -> None:
+        """在复核页直接人工核实普通到账资金（若为逐笔明细模式则打开逐笔明细弹窗）。"""
+        if not self.require_login() or self.sm is None:
+            return
+        st = self.controller.common_fund_status()
+        if st["mode"] == "itemized":
+            self.open_fund_source_form()
+            return
+        screen = self.sm.get_screen("task_review")
+        actor = (
+            screen.ids.review_actor.text.strip()
+            or screen.ids.rule_actor.text.strip()
+            or self.controller.repo.get_setting("operator", "")
+        )
+        if not actor:
+            screen.ids.review_msg.text = "请先填写复核人或确认人，再确认资金来源已核实"
+            self.toast("请先填写复核人/确认人")
+            return
+        desc = screen.ids.fund_source_desc.text.strip()
+        try:
+            self.controller.verify_common_fund(actor, note="复核页人工核实资金到账与来源", source_name=desc)
+        except Exception as exc:
+            screen.ids.review_msg.text = str(exc)
+            self.toast(str(exc))
+            return
+        screen.ids.review_msg.text = ""
+        self.refresh_review()
+        self.toast("资金来源已核实确认")
 
     def toggle_rule_item(self, rule_id: str, item: str, confirmed: bool) -> None:
         """逐项确认/取消规则事项：记录确认人、时间、事项与说明，并即时刷新复核结论。"""

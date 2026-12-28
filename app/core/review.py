@@ -333,7 +333,7 @@ def run_review(
 
     # ---- 3. 优先权审查 ----
     asset_list = list(assets or [])
-    asset_mode = bool((distribution is not None and distribution.asset_mode) or asset_list or relation_list_all or fund_list)
+    asset_mode = bool((distribution is not None and distribution.asset_mode) or asset_list or relation_list_all)
     asset_map = {a.asset_id: a for a in asset_list}
     asset_ids = set(asset_map.keys())
     has_priority = any(r.is_priority for r in results)
@@ -608,11 +608,20 @@ def run_review(
                 )
 
     # ---- 4.5 资金来源审查 ----
+    fund_combos: dict[tuple, int] = {}
     for f in fund_list:
         ftype = getattr(f, "source_type", FUND_SOURCE_COMMON)
         famount = q2(D(getattr(f, "amount", ZERO)))
         if famount <= ZERO:
             continue
+        combo = (
+            ftype,
+            (getattr(f, "debtor", "") or "").strip(),
+            str(famount),
+            (getattr(f, "source_name", "") or "").strip(),
+            (getattr(f, "asset_id", "") or "").strip(),
+        )
+        fund_combos[combo] = fund_combos.get(combo, 0) + 1
         fsubject = f"资金来源 {getattr(f, 'source_id', '')}"
         if ftype == FUND_SOURCE_UNKNOWN:
             report.add_once(
@@ -628,7 +637,8 @@ def run_review(
                 "FUND_SOURCE_UNVERIFIED",
                 LEVEL_BLOCKER,
                 "资金来源尚未经人工核实",
-                f"{fsubject}（被执行人 {getattr(f, 'debtor', '') or '未填'}，金额 {famount} 元）尚未经承办人核实确认。",
+                f"{fsubject}（归属被执行人：{getattr(f, 'debtor', '') or '未填'}，金额 {famount} 元）尚未经承办人核实确认；"
+                "单一被执行人仅说明归属对象，不代表资金到账与来源已经核实，核实前只能生成草稿。",
                 fsubject,
             )
         if ftype == FUND_SOURCE_COMMON and not (getattr(f, "debtor", "") or "").strip():
@@ -668,6 +678,14 @@ def run_review(
                         f"{fsubject} 金额 {famount} 元与标的物「{linked.asset_name}」实际到账 {q2(linked.actual_received_amount)} 元不一致。",
                         fsubject,
                     )
+    for combo, count in fund_combos.items():
+        if count > 1:
+            report.add(
+                "DUPLICATE_FUND_SOURCE",
+                LEVEL_WARNING,
+                "疑似重复录入资金来源",
+                f"同一类型、同一被执行人、同一金额的资金来源出现 {count} 笔：{combo[1] or '未填主体'} / {combo[2]} 元，请核实是否重复录入。",
+            )
 
     # ---- 5. 分配结果校验 ----
     if distribution is not None:

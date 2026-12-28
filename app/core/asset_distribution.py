@@ -457,6 +457,18 @@ def distribute_with_assets(
                 reason="已确认并入普通分配",
             )
         )
+    seen_source_ids: set[str] = set()
+    deduped_sources: list[FundSource] = []
+    for s in source_list:
+        sid = (s.source_id or "").strip()
+        if sid and sid in seen_source_ids:
+            warnings.append(f"资金来源编号 {sid} 重复出现，后一条已忽略，避免重复计入，请核对。")
+            continue
+        if sid:
+            seen_source_ids.add(sid)
+        deduped_sources.append(s)
+    source_list = deduped_sources
+
     for s in source_list:
         if s.source_type == FUND_SOURCE_COMMON:
             if s.amount <= ZERO:
@@ -480,7 +492,11 @@ def distribute_with_assets(
                     debtor=s.debtor,
                     amount=q2(s.amount),
                     included=True,
-                    reason="权属明确，进入普通分配资金池",
+                    reason=(
+                        "已核实，进入普通分配资金池"
+                        if getattr(s, "verified", False)
+                        else "归属已登记但尚未人工核实，仅作草稿试算，阻断正式导出"
+                    ),
                 )
             )
         elif s.source_type == FUND_SOURCE_UNKNOWN:

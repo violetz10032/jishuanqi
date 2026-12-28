@@ -190,6 +190,10 @@ def test_facts_switch_to_verified_allows_formal_export(session, tmp_path):
     assert any(i.code == "RULE_UNCONFIRMED" and i.level == "blocker" for i in c.workflow.review.items)
 
     confirm_all_rules(c)
+    # 单一被执行人不代表资金已核实：未核实资金来源前仍阻断正式导出
+    assert c.workflow.review.formal_ready is False
+    assert "FUND_SOURCE_UNVERIFIED" in c.review_blockers()
+    c.verify_common_fund("测试复核人", "已核对银行回单")
     assert c.workflow.review.formal_ready is True
     # 尚未记录复核人/时间/说明 → 仍不能正式导出
     assert c.formal_ready() is False
@@ -236,6 +240,7 @@ def test_review_signoff_recorded_in_snapshot_and_audit(session):
     with pytest.raises(RuntimeError, match="阻断"):
         c.confirm_review("张三", "尚未确认规则")
     confirm_all_rules(c, actor="张三")
+    c.verify_common_fund("张三", "已核对银行到账流水")
     with pytest.raises(RuntimeError, match="复核人"):
         c.confirm_review("")
     snapshot_id = c.confirm_review("张三", "已核对判决主文与清偿记录")

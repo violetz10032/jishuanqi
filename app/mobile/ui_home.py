@@ -185,8 +185,12 @@ KV_HOME = """
                         text: "继续上次未完成的核算 →"
                         on_release: app.resume_last_task()
                 PrimaryButton:
-                    text: "＋ 新建核算"
+                    text: "快速计算（默认入口 · 常见案件一页算完）"
                     height: dp(56)
+                    on_release: app.goto_quick_calc()
+                GhostButton:
+                    text: "＋ 新建核算（完整计算 · 多标的物/多主体）"
+                    height: dp(52)
                     on_release: app.goto_task_new()
                 GhostButton:
                     text: "历史核算"

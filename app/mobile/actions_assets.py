@@ -161,6 +161,7 @@ class AssetsMixin:
         fund_sources = self.controller.task_fund_sources()
         grid = screen.ids.asset_list
         grid.clear_widgets()
+        self._sync_fund_input_mode()
         self._sync_priority_toggle()
         extra_src = (
             f"；资金来源明细 {len(fund_sources)} 笔（未核实 {sum(1 for f in fund_sources if not f.verified)} 笔）"
@@ -569,8 +570,8 @@ class AssetsMixin:
 
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(5))
         hint = self._msg_label(
-            "多被执行人分别提供不同资金时，请逐笔登记金额、来源、对应被执行人、对应标的物（如有）并人工核实；"
-            "不同被执行人的资金不得自动混合分配。",
+            "普通到账快捷输入框与逐笔普通资金来源为互斥方式、不会叠加：一旦添加普通类逐笔明细，"
+            "普通到账合计完全以逐笔明细为准并自动清零快捷输入框；每笔资金均须经人工核实后方可进入正式分配。",
             size=11,
             color=self.c_muted,
         )
@@ -618,7 +619,7 @@ class AssetsMixin:
             existing_box.clear_widgets()
             items = self.controller.task_fund_sources()
             if not items:
-                existing_box.add_widget(self._msg_label("尚未录入逐笔资金来源；单被执行人可直接填普通到账款。", size=11, color=self.c_muted))
+                existing_box.add_widget(self._msg_label("尚未录入逐笔资金来源；单被执行人可直接填普通到账款（仍须人工核实）。", size=11, color=self.c_muted))
                 return
             for item in items:
                 asset_tag = f" · 标的物 {item.asset_id}" if item.asset_id else ""
@@ -670,17 +671,21 @@ class AssetsMixin:
                     source_name=source_name_in.text.strip(),
                     note=note_in.text.strip(),
                 )
+                if stype == FUND_SOURCE_COMMON and self.controller.task is not None and self.controller.task.amount not in ("", "0", "0.00"):
+                    self.controller.save_task(amount="0")
             except Exception as exc:
                 msg.text = str(exc)
                 return
             msg.text = ""
             amount_in.text = ""
             render_list()
-            self.toast("资金来源已添加，请核实后点「确认已核实」")
+            self.toast("资金来源已添加（快捷普通到账已停用以防重复），请核实后点「确认已核实」")
 
         def _close_src(*_args) -> None:
             popup.dismiss()
             self.refresh_assets()
+            if self.sm is not None and self.sm.current == "task_review":
+                self.refresh_review()
 
         add_btn.bind(on_release=add_source)
         close_btn.bind(on_release=_close_src)

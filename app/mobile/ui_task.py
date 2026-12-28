@@ -201,7 +201,8 @@ KV_TASK = """
                         hint_text: "如 60000；仅有标的物处置款可填 0"
                         on_text: app.on_task_field("amount", self.text)
                     FieldHint:
-                        text: "填除标的物处置款以外的普通到账/扣划款（可填 0）；标的物处置款与多被执行人逐笔资金在下方录入，保证总可分配资金大于 0 即可。"
+                        id: fund_amount_hint
+                        text: "填除标的物处置款以外的普通到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
                     FieldLabel:
                         text: "来源或归属尚未明确的款项（元）"
                     FormInput:
@@ -452,6 +453,27 @@ KV_TASK = """
                 spacing: dp(8)
                 size_hint_y: None
                 height: self.minimum_height
+                Card:
+                    SectionHead:
+                        text: "资金来源核实（单一被执行人也须核实，未核实阻断正式文书）"
+                    Label:
+                        id: fund_verify_status
+                        text: "尚未核实资金来源"
+                        font_name: app.font_name
+                        font_size: dp(11.5)
+                        color: app.c_text
+                        size_hint_y: None
+                        height: self.texture_size[1] + dp(4)
+                        text_size: self.width, None
+                        halign: "left"
+                    FormInput:
+                        id: fund_source_desc
+                        hint_text: "资金来源说明（如：银行扣划 / 案款专户到账，选填）"
+                    GhostButton:
+                        id: fund_verify_btn
+                        text: "确认普通到账资金已核实"
+                        height: dp(42)
+                        on_release: app.verify_common_fund_now()
                 Card:
                     SectionHead:
                         text: "法律事实（未核实前阻断正式文书）"

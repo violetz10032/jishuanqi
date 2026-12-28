@@ -32,9 +32,11 @@ def confirm_all_rules(controller, actor: str = "测试复核人", note: str = "�
 
 
 def complete_formal_review(controller, *, actor: str = "测试复核人", note: str = "已核对判决主文与清偿依据") -> str:
-    """完成正式导出前的全部人工复核动作：核实关键事实 → 确认适用规则 → 复核签署。"""
+    """完成正式导出前的全部人工复核动作：核实资金来源 → 核实关键事实 → 确认适用规则 → 复核签署。"""
     controller.set_key_fact("bankruptcy_accepted", "no")
     controller.set_key_fact("cross_criminal", "no")
+    if getattr(controller, "needs_common_fund_verification", None) and controller.needs_common_fund_verification():
+        controller.verify_common_fund(actor, note="已核对银行到账凭证")
     confirm_all_rules(controller, actor)
     return controller.confirm_review(actor, note)
 

@@ -47,6 +47,7 @@ from .actions_backup import BackupMixin
 from .actions_edit import EditMixin
 from .actions_export import ExportMixin
 from .actions_home import HomeMixin
+from .actions_quick import QuickMixin
 from .actions_task import TaskMixin
 from .controller import MobileController, open_session
 from .store import VaultError
@@ -60,6 +61,7 @@ from .ui_home import (
     LoginScreen,
     SettingsScreen,
 )
+from .ui_quick import KV_QUICK, QuickCalcScreen
 from .ui_task import (
     KV_TASK,
     TaskCasesScreen,
@@ -165,10 +167,10 @@ PRIORITY_DISPLAY = [PRIORITY_LABELS[k] for k in PRIORITY_VALUES]
 
 _PALETTE = theme.palette(theme.DEFAULT_ACCENT)
 
-KV = KV_STYLES + KV_HOME + KV_TASK + KV_EDIT
+KV = KV_STYLES + KV_HOME + KV_QUICK + KV_TASK + KV_EDIT
 
 
-class ExecFundApp(HomeMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, App):
+class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, ExportMixin, App):
     font_name = StringProperty("Roboto")
     debtor_display = ListProperty(DEBTOR_DISPLAY)
     priority_display = ListProperty(PRIORITY_DISPLAY)
@@ -220,6 +222,7 @@ class ExecFundApp(HomeMixin, TaskMixin, AssetsMixin, EditMixin, BackupMixin, Exp
         for cls in (
             LoginScreen,
             HomeScreen,
+            QuickCalcScreen,
             HistoryScreen,
             BackupScreen,
             SettingsScreen,

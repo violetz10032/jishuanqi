@@ -263,6 +263,8 @@ def _complete_all(c):
         for idx, claim in enumerate(case.claims):
             if not claim.priority.is_none:
                 c.verify_priority(case.id, idx, "核对人甲", "核对登记与顺位")
+    if c.needs_common_fund_verification():
+        c.verify_common_fund("核对人甲", "已核对普通到账回单")
     confirm_all_rules(c, actor="核对人甲")
     return c.confirm_review("复核人乙", "已核对判决主文、抵押登记与到账凭证")
 

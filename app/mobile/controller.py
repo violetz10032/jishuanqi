@@ -158,7 +158,8 @@ REVIEW_ACTIONS: dict[str, str] = {
     "LIABILITY_ASSET_SCOPE": "该标的物不在责任关系确认的责任财产范围内，请核对或调整责任财产范围。",
     "MIXED_DEBTORS": "不同被执行人的案件不得自动合并：请在「责任关系」中逐项录入并确认，或分开建任务核算。",
     "FUND_SOURCE_UNKNOWN": "来源不明的款项未参与分配：请核实到账来源并改为明确归属，或从本次到位款中剔除后重新核算。",
-    "FUND_SOURCE_UNVERIFIED": "在「输入执行款 → 资金来源明细」中核对每笔资金的金额、来源与对应被执行人并确认已核实。",
+    "FUND_SOURCE_UNVERIFIED": "单一被执行人仅说明归属对象，不代表资金已核实：请在「人工复核 → 资金来源核实」或「输入执行款 → 资金来源明细」中核对到账金额、来源与归属后确认已核实。",
+    "DUPLICATE_FUND_SOURCE": "检查是否存在普通到账与逐笔资金来源重复录入或同一回单录了两次，确认后删除重复项。",
     "FUND_DEBTOR_UNKNOWN": "为款项填写归属被执行人；归属不明的款项不参与分配。",
     "FUND_ASSET_MISMATCH": "核对资金来源关联的标的物编号、归属被执行人与金额，确保与标的物台账一致。",
     "UNATTRIBUTED_FUNDS": "先解决责任关系/款项归属的阻断项，滞留资金才会进入分配。",
@@ -230,6 +231,10 @@ class MobileController:
         self._confirm_scope: str = DEFAULT_CONFIRM_SCOPE
         self._last_funds: list[FundSource] = []
         self._last_common_amount: Decimal | None = None
+        self._last_asset_mode: bool = False
+        self._common_fund_verified: bool = False
+        self._common_fund_verification: dict[str, Any] = {}
+        self._common_fund_source_name: str = ""
         self.last_error: str = ""
         self.refresh()
 
@@ -343,6 +348,7 @@ class MobileController:
         cutoff: date | None = None,
         amount: str = "0",
         note: str = "",
+        entry_mode: str = "full",
     ) -> MobileTask:
         task = MobileTask(
             id=new_task_id(),
@@ -351,6 +357,7 @@ class MobileController:
             cutoff=(cutoff or date.today()).isoformat(),
             amount=str(amount or "0"),
             note=note,
+            entry_mode=entry_mode if entry_mode in ("quick", "full") else "full",
         )
         # P1 第二阶段：不再按被执行人姓名自动把案件纳入任务。
         # 同一被执行人的案件只在「选择已有案件」里作为候选展示，由承办人核对后勾选。
@@ -444,6 +451,10 @@ class MobileController:
         self.last_request = None
         self._last_funds = []
         self._last_common_amount = None
+        self._last_asset_mode = False
+        self._common_fund_verified = bool(task.common_fund_verified)
+        self._common_fund_verification = dict(task.common_fund_verification or {})
+        self._common_fund_source_name = task.common_fund_source_name or ""
         self.refresh()
         self.selected_case_ids = {cid for cid in task.case_ids if any(c.id == cid for c in self.cases)}
         try:
@@ -456,10 +467,12 @@ class MobileController:
         """保存任务草稿：界面上的输入即时落盘，退出后可以接着编辑。
 
         修改会影响核算结果或文书内容的字段时，自动清除人工复核签署（旧签名不再有效），
-        避免「改了数据仍沿用已复核状态」。
+        避免「改了数据仍沿用已复核状态」；修改普通到账金额或被执行人时，同时清除单笔普通到账核实状态。
         """
         if self.task is None:
             return None
+        old_amount = self.task.amount
+        old_debtor = (self.task.debtor or "").strip()
         data_changed = any(key in DATA_TASK_FIELDS for key in changes)
         for key, value in changes.items():
             if not hasattr(self.task, key):
@@ -467,6 +480,18 @@ class MobileController:
             if getattr(self.task, key) != value and key in DATA_TASK_FIELDS:
                 data_changed = True
             setattr(self.task, key, value)
+        amount_changed = False
+        if "amount" in changes:
+            try:
+                amount_changed = q2(D(old_amount or "0")) != q2(D(self.task.amount or "0"))
+            except Exception:
+                amount_changed = str(old_amount) != str(self.task.amount)
+        debtor_changed = "debtor" in changes and old_debtor != (self.task.debtor or "").strip()
+        if amount_changed or debtor_changed:
+            self.task.common_fund_verified = False
+            self.task.common_fund_verification = {}
+            self._common_fund_verified = False
+            self._common_fund_verification = {}
         if data_changed:
             self._invalidate_review()
         self.repo.save_task(self.task, log=log)
@@ -478,6 +503,10 @@ class MobileController:
         self.last_request = None
         self._last_funds = []
         self._last_common_amount = None
+        self._last_asset_mode = False
+        self._common_fund_verified = False
+        self._common_fund_verification = {}
+        self._common_fund_source_name = ""
         self.signoff = None
 
     def tasks(self) -> list[MobileTask]:
@@ -794,8 +823,194 @@ class MobileController:
         self._invalidate_review()
         self.repo.save_task(self.task, log=True)
 
+    def common_fund_mode(self) -> str:
+        """普通到账款录入方式：存在逐笔普通资金明细时为 'itemized'，否则为 'single'（两种方式互斥，不叠加）。"""
+        if self.itemized_common_total() > ZERO:
+            return "itemized"
+        return "single"
+
+    def itemized_common_total(self) -> Decimal:
+        """逐笔资金来源明细中普通到账款（source_type == common）的金额合计。"""
+        return q2(
+            sum(
+                (s.amount for s in self.task_fund_sources() if s.source_type == FUND_SOURCE_COMMON and s.amount > ZERO),
+                ZERO,
+            )
+        )
+
+    def itemized_unknown_total(self) -> Decimal:
+        """逐笔资金来源明细中来源不明款（source_type == unknown）的金额合计。"""
+        return q2(
+            sum(
+                (s.amount for s in self.task_fund_sources() if s.source_type == FUND_SOURCE_UNKNOWN and s.amount > ZERO),
+                ZERO,
+            )
+        )
+
+    def common_fund_conflict(
+        self,
+        common_amount: Decimal | str | None,
+        unknown_amount: Decimal | str | None = None,
+    ) -> str:
+        """检测快捷输入框与逐笔资金来源明细是否存在冲突输入（两种方式互斥，绝不叠加）。"""
+        common_in = q2(D(common_amount)) if common_amount not in (None, "") else ZERO
+        itemized_common = self.itemized_common_total()
+        if itemized_common > ZERO and common_in > ZERO and common_in != itemized_common:
+            return (
+                f"普通到账金额（{common_in} 元）与逐笔资金来源中的普通资金合计（{itemized_common} 元）不一致："
+                "普通到账金额与逐笔资金来源为互斥录入方式，不得叠加。请将普通到账金额填 0（以逐笔明细为准），"
+                "或删除普通类逐笔明细后改用单笔录入。"
+            )
+        if unknown_amount is None and self.task is not None:
+            unknown_amount = self.task.unknown_fund_amount or "0"
+        unknown_in = q2(D(unknown_amount)) if unknown_amount not in (None, "") else ZERO
+        itemized_unknown = self.itemized_unknown_total()
+        if itemized_unknown > ZERO and unknown_in > ZERO and unknown_in != itemized_unknown:
+            return (
+                f"来源不明款快捷金额（{unknown_in} 元）与逐笔资金来源中的来源不明合计（{itemized_unknown} 元）不一致："
+                "两种录入方式互斥，不得叠加，请将快捷栏清零后以逐笔明细为准。"
+            )
+        return ""
+
+    def _is_common_fund_verified(self, amount: Decimal, debtor: str) -> bool:
+        """检查单笔普通到账款是否已经人工核实（单一被执行人绝不自动视为已核实）。"""
+        verified = bool(self.task.common_fund_verified) if self.task is not None else bool(self._common_fund_verified)
+        if not verified:
+            return False
+        ver = (self.task.common_fund_verification if self.task is not None else self._common_fund_verification) or {}
+        if not (ver.get("actor") or "").strip():
+            return False
+        if ver.get("amount") not in (None, ""):
+            if q2(D(ver["amount"])) != q2(amount):
+                return False
+        if (ver.get("debtor") or "").strip() != (debtor or "").strip():
+            return False
+        return True
+
+    def _active_common_fund_amount(self) -> Decimal:
+        if self.common_fund_mode() == "itemized":
+            return ZERO
+        if self._last_common_amount is not None:
+            return q2(self._last_common_amount)
+        if self.task is not None:
+            return q2(D(self.task.amount or "0"))
+        return ZERO
+
+    def _active_common_fund_debtor(self, cases: list | None = None) -> str:
+        task_cases = list(cases) if cases is not None else (self.workflow.cases if self.workflow is not None else self.task_cases())
+        debtor_names = self._task_debtor_names(task_cases)
+        if self.task is not None and (self.task.debtor or "").strip():
+            return self.task.debtor.strip()
+        if len(debtor_names) == 1:
+            return debtor_names[0]
+        return ""
+
+    def needs_common_fund_verification(self) -> bool:
+        """当前是否存在尚未经人工核实的单笔普通到账款（F-COMMON）。"""
+        if self.common_fund_mode() != "single":
+            return False
+        amount = self._active_common_fund_amount()
+        if amount <= ZERO:
+            return False
+        debtor = self._active_common_fund_debtor()
+        return not self._is_common_fund_verified(amount, debtor)
+
+    def common_fund_status(self) -> dict[str, Any]:
+        """返回当前资金来源核实摘要，供复核页与快速计算页展示。"""
+        mode = self.common_fund_mode()
+        itemized = self.task_fund_sources()
+        amount = self._active_common_fund_amount()
+        debtor = self._active_common_fund_debtor()
+        ver = (self.task.common_fund_verification if self.task is not None else self._common_fund_verification) or {}
+        source_name = (self.task.common_fund_source_name if self.task is not None else self._common_fund_source_name) or ""
+        return {
+            "mode": mode,
+            "amount": amount,
+            "debtor": debtor,
+            "verified": self._is_common_fund_verified(amount, debtor) if mode == "single" and amount > ZERO else False,
+            "verification": dict(ver),
+            "source_name": source_name,
+            "itemized_count": len(itemized),
+            "itemized_unverified": sum(1 for item in itemized if not item.verified),
+        }
+
+    def _rerun_current_workflow(self) -> None:
+        """核实资金或标的物后立即刷新当前工作流与复核阻断列表（不改变分配金额）。"""
+        if self.workflow is None or self.last_request is None:
+            return
+        facts = {"lpr_verified": self.repo.get_setting("lpr_verified") == "1"}
+        if self.task is not None:
+            facts.update(self.task.facts_bool())
+        elif self._facts:
+            facts.update({k: v for k, v in self._facts.items() if k != "lpr_verified"})
+        else:
+            facts.update({item["field"]: None for item in KEY_FACTS})
+        wf = self._run(self.workflow.cases, self.cutoff, facts, request=self.last_request)
+        if wf is not None:
+            self.workflow = wf
+            if self.task is not None:
+                self.task.review_open = self.pending_review_total()
+                self.repo.save_task(self.task)
+
+    def verify_common_fund(self, actor: str, note: str = "", source_name: str = "") -> FundSource:
+        """人工核实单笔普通到账执行款（资金归属与资金核实分离：单一被执行人也必须显式核实）。"""
+        if self.common_fund_mode() == "itemized":
+            raise ValueError("当前已采用逐笔资金来源明细，请在「资金来源明细」中逐笔核实，不能整笔核实")
+        amount = self._active_common_fund_amount()
+        if amount <= ZERO:
+            raise ValueError("当前普通到账金额为 0，无需核实单笔普通到账款")
+        who = (actor or "").strip() or self.repo.get_setting("operator", "")
+        if not who:
+            raise ValueError("请填写核对人（可在「设置」中保存操作人）")
+        task_cases = self.workflow.cases if self.workflow is not None else self.task_cases()
+        debtor_names = self._task_debtor_names(task_cases)
+        if len(debtor_names) > 1:
+            raise ValueError("多被执行人任务须在「资金来源明细」中逐笔登记对应被执行人并分别核实，不能整笔核实")
+        debtor = self._active_common_fund_debtor(task_cases)
+        if not debtor:
+            raise ValueError("请先填写该笔资金对应的被执行人")
+        desc = (source_name or "").strip() or (
+            self.task.common_fund_source_name if self.task is not None else self._common_fund_source_name
+        ) or "普通到账执行款（已核实）"
+        ver = {
+            "actor": who,
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "note": (note or "").strip(),
+            "amount": str(amount),
+            "debtor": debtor,
+            "source_name": desc,
+        }
+        self._common_fund_verified = True
+        self._common_fund_verification = dict(ver)
+        self._common_fund_source_name = desc
+        if self.task is not None:
+            self.task.common_fund_verified = True
+            self.task.common_fund_verification = dict(ver)
+            self.task.common_fund_source_name = desc
+        self.repo.log(
+            "核实资金来源",
+            f"F-COMMON（{debtor} / {amount} 元）",
+            f"核对人 {who}；来源 {desc}；说明：{note or '无'}",
+        )
+        self._invalidate_review()
+        if self.task is not None:
+            self.repo.save_task(self.task, log=True)
+        self._rerun_current_workflow()
+        return FundSource(
+            source_id="F-COMMON",
+            source_type=FUND_SOURCE_COMMON,
+            amount=amount,
+            debtor=debtor,
+            source_name=desc,
+            verified=True,
+            verification=dict(ver),
+            note=(note or "").strip() or "经人工核实的普通到账/扣划款项",
+        )
+
     def verify_fund_source(self, source_id: str, actor: str, note: str = "") -> FundSource:
         """人工核实单笔资金来源（金额、来源、对应被执行人、对应标的物）。"""
+        if source_id == "F-COMMON":
+            return self.verify_common_fund(actor, note)
         if self.task is None:
             raise ValueError("请先新建核算")
         sources = self.task_fund_sources()
@@ -834,6 +1049,7 @@ class MobileController:
         )
         self._invalidate_review()
         self.repo.save_task(self.task, log=True)
+        self._rerun_current_workflow()
         return fund
 
     # ---------- 多被执行人责任关系 ----------
@@ -1158,12 +1374,15 @@ class MobileController:
         *,
         cases: list | None = None,
     ) -> tuple[list[FundSource], Decimal, Decimal]:
-        """构造本次到位款的非标的物来源（逐笔资金来源明细 + 普通到账 + 来源不明）。
+        """构造本次到位款的非标的物来源（逐笔资金来源明细 / 单笔普通到账 / 来源不明）。
 
-        返回 (sources, common_gross, unknown_gross)，其中：
-        - common_gross 仅统计 source_type == common 的金额（不含标的物处置款，避免重复计算）；
-        - unknown_gross 仅统计 source_type == unknown 的金额；
-        - source_type == asset 的明细保留用于核验与追溯，金额以标的物台账为准，不计入 common_gross。
+        两种普通到账录入方式互斥，绝不重复计入：
+        - 若 task.fund_sources 中存在 source_type == common 的逐笔明细，则普通到账完全以逐笔明细为准，
+          不再追加 F-COMMON，绝不与快捷普通到账金额叠加；
+        - 若无逐笔普通明细且 amount > 0，则生成单笔 F-COMMON；
+        - 资金归属与资金核实严格分离：单一被执行人仅明确归属对象（debtor），绝不自动标记 verified=True，
+          必须经人工调用 verify_common_fund / verify_fund_source 核实后方可进入正式分配。
+        - 若 task.fund_sources 中存在 source_type == unknown 的逐笔明细，同样不再叠加 task.unknown_fund_amount。
         """
         sources: list[FundSource] = []
         common_gross = ZERO
@@ -1171,6 +1390,8 @@ class MobileController:
         task_cases = list(cases) if cases is not None else self.task_cases()
         debtor_names = self._task_debtor_names(task_cases)
         multi_debtor = len(debtor_names) > 1
+        has_itemized_common = False
+        has_itemized_unknown = False
 
         if self.task is not None:
             for item in self.task_fund_sources():
@@ -1178,29 +1399,55 @@ class MobileController:
                     continue
                 sources.append(item)
                 if item.source_type == FUND_SOURCE_COMMON:
+                    has_itemized_common = True
                     common_gross = q2(common_gross + item.amount)
                 elif item.source_type == FUND_SOURCE_UNKNOWN:
+                    has_itemized_unknown = True
                     unknown_gross = q2(unknown_gross + item.amount)
 
         common_amount = q2(D(amount)) if amount not in (None, "") else ZERO
-        if common_amount > ZERO:
-            task_debtor = (self.task.debtor or "").strip() if self.task is not None else (debtor_names[0] if len(debtor_names) == 1 else "")
-            # 单一被执行人任务下普通到账归属唯一明确；多被执行人任务下批量填报普通到账须人工核实归属
-            verified_common = bool(not multi_debtor and task_debtor)
+        if not has_itemized_common and common_amount > ZERO:
+            task_debtor = (
+                (self.task.debtor or "").strip()
+                if self.task is not None and (self.task.debtor or "").strip()
+                else (debtor_names[0] if len(debtor_names) == 1 else "")
+            )
+            # 资金归属与资金核实分离：单一被执行人绝不自动标记已核实
+            verified_common = False if multi_debtor else self._is_common_fund_verified(common_amount, task_debtor)
+            ver_record = (
+                dict(self.task.common_fund_verification or {})
+                if self.task is not None
+                else dict(self._common_fund_verification or {})
+            )
+            source_desc = (
+                (self.task.common_fund_source_name or "").strip()
+                if self.task is not None
+                else (self._common_fund_source_name or "").strip()
+            )
+            if multi_debtor:
+                default_name = "普通到账款项（多被执行人待逐笔核实归属）"
+                default_note = "多被执行人任务须在资金来源明细中逐笔核实归属被执行人"
+            elif verified_common:
+                default_name = source_desc or "普通到账执行款（已核实）"
+                default_note = (ver_record.get("note") or "").strip() or "经人工核实的普通到账/扣划款项"
+            else:
+                default_name = source_desc or "普通到账执行款（待核实）"
+                default_note = "归属已登记但尚未人工核实，仅作草稿试算，核实后方可正式分配"
             sources.append(
                 FundSource(
                     source_id="F-COMMON",
                     source_type=FUND_SOURCE_COMMON,
                     amount=common_amount,
                     debtor=task_debtor,
-                    source_name="权属明确的普通到账款项" if verified_common else "普通到账款项（多被执行人待核实归属）",
+                    source_name=default_name,
                     verified=verified_common,
-                    note="明确归属的到账/扣划款项" if verified_common else "多被执行人任务须逐笔核实归属被执行人",
+                    verification=ver_record if verified_common else {},
+                    note=default_note,
                 )
             )
             common_gross = q2(common_gross + common_amount)
 
-        if self.task is not None:
+        if self.task is not None and not has_itemized_unknown:
             unknown = q2(D(self.task.unknown_fund_amount or "0"))
             if unknown > ZERO:
                 sources.append(
@@ -1344,6 +1591,7 @@ class MobileController:
         self.last_request = None
         self._last_funds = []
         self._last_common_amount = None
+        self._last_asset_mode = False
         if self.task is not None:
             self.task.cutoff = cutoff.isoformat()
             self.task.status = STATUS_COMPUTED
@@ -1360,19 +1608,27 @@ class MobileController:
         funds: list | None = None,
         assets: list | None = None,
         liabilities: list | None = None,
+        use_asset_engine: bool | None = None,
     ):
         task_assets = list(assets) if assets is not None else (self.task_assets() if self.task is not None else [])
         relations = list(liabilities) if liabilities is not None else (self.liabilities() if self.task is not None else [])
+        asset_engine = (
+            use_asset_engine
+            if use_asset_engine is not None
+            else (self._needs_asset_mode(cases, task_assets, relations) if request is not None else False)
+        )
         if funds is None:
-            if request is not None and self.task is not None and self._needs_asset_mode(cases, task_assets, relations):
-                rebuilt, _c, _u = self._fund_sources_for(
-                    self._last_common_amount if self._last_common_amount is not None else self.task.amount,
-                    cases=cases,
+            if request is not None:
+                raw_common = (
+                    self._last_common_amount
+                    if self._last_common_amount is not None
+                    else (self.task.amount if self.task is not None else request.amount)
                 )
+                rebuilt, _c, _u = self._fund_sources_for(raw_common, cases=cases)
                 funds = rebuilt
                 self._last_funds = list(rebuilt)
             else:
-                funds = self._last_funds if request is not None else []
+                funds = []
         meta: dict[str, Any] = {
             "platform": "android",
             "operator": self.repo.get_setting("operator", ""),
@@ -1381,6 +1637,7 @@ class MobileController:
             meta["task_id"] = self.task.id
             meta["task_name"] = self.task.display_name
             meta["key_facts"] = dict(self.task.facts)
+            meta["entry_mode"] = self.task.entry_mode
         if self.signoff:
             meta["review_signoff"] = dict(self.signoff)
         try:
@@ -1397,6 +1654,7 @@ class MobileController:
                 assets=task_assets,
                 liabilities=relations,
                 funds=list(funds or []),
+                use_asset_engine=asset_engine if request is not None else None,
             )
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
@@ -1431,10 +1689,14 @@ class MobileController:
         if fee_val < ZERO or costs_val < ZERO:
             self.last_error = "执行费用与诉讼费不能为负数"
             return None
+        conflict = self.common_fund_conflict(common_in)
+        if conflict:
+            self.last_error = conflict
+            return None
         sources, common_gross, unknown_gross = self._fund_sources_for(common_in, cases=cases)
         asset_mode = self._needs_asset_mode(cases, assets, relations)
         totals = self.fund_totals_summary(common_in, cases=cases, assets=assets)
-        confirmed_available = totals["confirmed_available"] if asset_mode else common_in
+        confirmed_available = totals["confirmed_available"] if asset_mode else common_gross
         if confirmed_available <= ZERO:
             self.last_error = "本次实际可分配资金总额必须大于 0（普通到账款与标的物净处置款合计不能为 0，来源不明款项不计入可分配资金）"
             return None
@@ -1448,7 +1710,7 @@ class MobileController:
             # 统一资金总额口径：普通到账款 + 标的物处置款 + 来源不明款，绝不重复计入
             request_amount = totals["gross_funds"]
         else:
-            request_amount = common_in
+            request_amount = common_gross
         request = DistributionRequest(
             amount=request_amount,
             execution_fee=fee_val,
@@ -1474,21 +1736,333 @@ class MobileController:
             self.cutoff,
             facts,
             request=request,
-            funds=sources if asset_mode else [],
+            funds=sources,
             assets=assets,
             liabilities=relations,
+            use_asset_engine=asset_mode,
         )
         if workflow is None:
             return None
         self.workflow = workflow
         self.last_request = request
         self._last_common_amount = common_in
-        self._last_funds = sources if asset_mode else []
+        self._last_funds = list(sources)
+        self._last_asset_mode = asset_mode
         if self.task is not None:
             self.task.status = STATUS_COMPUTED
             self.task.review_open = self.pending_review_total()
             self.repo.save_task(self.task)
         return self.workflow.distribution
+
+    # ---------- 快速计算（默认入口 · 与完整计算共用同一引擎） ----------
+    def quick_debtor_options(self, cutoff: date | None = None) -> list[dict[str, Any]]:
+        """自动汇总本机已有案件（按被执行人分组），供快速计算页直接读取，不要求重复录入。"""
+        self.refresh()
+        target_cutoff = cutoff or self.cutoff or date.today()
+        try:
+            lpr = self.repo.load_lpr()
+        except Exception:
+            lpr = LprTable([])
+        grouped: dict[str, list[Case]] = {}
+        for case in self.cases:
+            if not case.claims:
+                continue
+            name = (case.debtor or "").strip() or "（未填被执行人）"
+            grouped.setdefault(name, []).append(case)
+        out: list[dict[str, Any]] = []
+        from ..core.settlement import compute_cases
+
+        for name, clist in grouped.items():
+            try:
+                balance = q2(sum((r.total_outstanding for r in compute_cases(clist, target_cutoff, lpr)), ZERO))
+            except Exception:
+                balance = ZERO
+            has_priority = any(not cl.priority.is_none for c in clist for cl in c.claims)
+            latest = max((c.updated_at or "" for c in clist), default="")
+            out.append(
+                {
+                    "debtor": name,
+                    "case_ids": [c.id for c in clist],
+                    "case_count": len(clist),
+                    "claim_count": sum(len(c.claims) for c in clist),
+                    "balance": fmt(balance),
+                    "balance_raw": balance,
+                    "has_priority": has_priority,
+                    "updated_at": latest,
+                }
+            )
+        out.sort(key=lambda r: (r["updated_at"], r["debtor"]), reverse=True)
+        return out
+
+    def quick_read_cases(
+        self,
+        debtor: str = "",
+        case_ids: list[str] | None = None,
+        cutoff: date | None = None,
+    ) -> dict[str, Any]:
+        """自动读取已有案件、债权及估算余额，并返回是否符合快速计算边界。"""
+        self.refresh()
+        target_cutoff = cutoff or self.cutoff or date.today()
+        target_debtor = (debtor or "").strip()
+        if case_ids is not None:
+            selected = set(case_ids)
+            cases = [c for c in self.cases if c.id in selected]
+        elif target_debtor:
+            cases = [c for c in self.cases if (c.debtor or "").strip() == target_debtor and c.claims]
+        elif self.task is not None and self.task.case_ids:
+            cases = [c for c in self.task_cases() if c.claims]
+        else:
+            debtors = sorted({(c.debtor or "").strip() for c in self.cases if c.claims and (c.debtor or "").strip()})
+            if len(debtors) == 1:
+                target_debtor = debtors[0]
+                cases = [c for c in self.cases if (c.debtor or "").strip() == target_debtor and c.claims]
+            else:
+                cases = [c for c in self.cases if c.claims]
+        try:
+            lpr = self.repo.load_lpr()
+        except Exception:
+            lpr = LprTable([])
+        from ..core.settlement import compute_cases
+
+        results = compute_cases(cases, target_cutoff, lpr) if cases else []
+        total_outstanding = q2(sum((r.total_outstanding for r in results), ZERO))
+        items = [
+            {
+                "case_id": r.case_id,
+                "case_no": r.case_no,
+                "debtor": r.debtor,
+                "creditor": r.creditor,
+                "principal": fmt(r.outstanding_principal),
+                "outstanding": fmt(r.total_outstanding),
+                "is_priority": r.is_priority,
+            }
+            for r in results
+        ]
+        # 若调用方显式指定其他被执行人或案件集，不误把旧任务的标的物/责任关系套到新被执行人上
+        same_as_task = (
+            self.task is not None
+            and set(self.task.case_ids) == {c.id for c in cases}
+            and bool(cases)
+        )
+        eligibility = self.quick_mode_check(
+            cases=cases,
+            assets=self.task_assets() if same_as_task else [],
+            relations=self.liabilities() if same_as_task else [],
+            fund_sources=self.task_fund_sources() if same_as_task else [],
+            unknown_amount=(self.task.unknown_fund_amount if same_as_task and self.task is not None else "0"),
+        )
+        resolved_debtors = sorted({(c.debtor or "").strip() for c in cases if (c.debtor or "").strip()})
+        resolved_debtor = target_debtor or (resolved_debtors[0] if len(resolved_debtors) == 1 else "、".join(resolved_debtors))
+        return {
+            "debtor": resolved_debtor,
+            "cases": cases,
+            "case_ids": [c.id for c in cases],
+            "case_count": len(cases),
+            "claim_count": len(results),
+            "total_outstanding": total_outstanding,
+            "items": items,
+            "eligibility": eligibility,
+        }
+
+    def quick_mode_check(
+        self,
+        *,
+        cases: list | None = None,
+        assets: list | None = None,
+        relations: list | None = None,
+        fund_sources: list | None = None,
+        unknown_amount: Decimal | str | None = None,
+    ) -> dict[str, Any]:
+        """判断当前案件与资金是否符合「快速计算」边界；复杂情形一律提示转入完整计算。"""
+        case_list = list(cases) if cases is not None else self.task_cases()
+        asset_list = list(assets) if assets is not None else (self.task_assets() if self.task is not None else [])
+        rel_list = list(relations) if relations is not None else (self.liabilities() if self.task is not None else [])
+        src_list = list(fund_sources) if fund_sources is not None else (self.task_fund_sources() if self.task is not None else [])
+        unk = (
+            q2(D(unknown_amount))
+            if unknown_amount not in (None, "")
+            else (q2(D(self.task.unknown_fund_amount or "0")) if self.task is not None else ZERO)
+        )
+        reasons: list[str] = []
+        debtors: list[str] = []
+        for c in case_list:
+            d = (c.debtor or "").strip()
+            if d and d not in debtors:
+                debtors.append(d)
+        for a in asset_list:
+            d = (a.debtor or "").strip()
+            if d and d not in debtors:
+                debtors.append(d)
+        for s in src_list:
+            if s.source_type != FUND_SOURCE_UNKNOWN:
+                d = (s.debtor or "").strip()
+                if d and d not in debtors:
+                    debtors.append(d)
+
+        if not case_list or not any(c.claims for c in case_list):
+            reasons.append("尚未找到可核算的案件与债权，请先添加案件或转入「完整计算」。")
+        elif len(debtors) == 0:
+            reasons.append("案件未填写被执行人，资金归属不明，请补充被执行人或转入「完整计算」。")
+        elif len(debtors) > 1:
+            reasons.append(
+                f"涉及多个被执行人（{'、'.join(debtors)}），须明确责任关系与各自资金归属，请转入「完整计算」。"
+            )
+        if asset_list:
+            reasons.append(f"已录入 {len(asset_list)} 项执行标的物，涉及标的物处置款与剩余款项处理，请转入「完整计算」。")
+        if len(src_list) > 1 or any(s.source_type != FUND_SOURCE_COMMON for s in src_list) or unk > ZERO:
+            reasons.append("存在多笔资金来源、标的物资金或来源不明款项，请转入「完整计算」逐笔登记并核实。")
+        if any(not cl.priority.is_none for c in case_list for cl in c.claims):
+            reasons.append("存在优先权债权（抵押/质押/留置/工程款等），须关联标的物并核对顺位与限额，请转入「完整计算」。")
+        if rel_list:
+            reasons.append("已录入多主体责任关系，请转入「完整计算」核对确认。")
+        return {
+            "eligible": not reasons,
+            "reasons": reasons,
+            "recommend_full": bool(reasons),
+            "debtors": debtors,
+        }
+
+    def quick_calculate(
+        self,
+        amount: Decimal | str,
+        execution_fee: Decimal | str = "0",
+        *,
+        other_fees: Decimal | str = "0",
+        mode: str = MODE_PROPORTIONAL,
+        basis: str = BASIS_PRINCIPAL,
+        cutoff: date | None = None,
+        debtor: str = "",
+        case_ids: list[str] | None = None,
+        task_name: str = "",
+    ) -> dict[str, Any]:
+        """快速计算入口：单页输入到位金额与费用，与完整计算共用同一引擎与复核/闭合规则。
+
+        边界约束：
+        - 遇多被执行人、多笔资金来源、标的物、优先权或责任关系时，提示转入完整计算；
+        - 不跳过资金核实、法律事实确认、规则确认与金额闭合检查；
+        - 计算结果默认标记为草稿（formal_ready == False），完成复核后方可正式导出。
+        """
+        target_cutoff = cutoff or self.cutoff or date.today()
+        loaded = self.quick_read_cases(debtor=debtor, case_ids=case_ids, cutoff=target_cutoff)
+        cases = loaded["cases"]
+        resolved_ids = loaded["case_ids"]
+        resolved_debtor = loaded["debtor"]
+        eligibility = loaded["eligibility"]
+
+        same_as_current = (
+            self.task is not None
+            and set(self.task.case_ids) == set(resolved_ids)
+            and bool(resolved_ids)
+        )
+        if not eligibility["eligible"]:
+            if not same_as_current and resolved_ids:
+                title = (task_name or "").strip() or f"核算-{resolved_debtor or '未命名'}-{target_cutoff.isoformat()}"
+                self.new_task(
+                    name=title,
+                    debtor=resolved_debtor,
+                    cutoff=target_cutoff,
+                    amount=str(amount or "0"),
+                    entry_mode="full",
+                )
+                self.attach_cases(resolved_ids)
+            if self.task is not None:
+                self.save_task(
+                    amount=str(amount or "0"),
+                    execution_fee=str(execution_fee or "0"),
+                    other_fees=str(other_fees or "0"),
+                    mode=mode,
+                    basis=basis,
+                    cutoff=target_cutoff.isoformat(),
+                )
+            self.last_error = "；".join(eligibility["reasons"])
+            return {
+                "ok": False,
+                "escalate_to_full": True,
+                "reasons": list(eligibility["reasons"]),
+                "workflow": None,
+                "distribution": None,
+                "draft": True,
+                "closure_ok": False,
+                "consistency_errors": [],
+            }
+
+        # 复用或准备快速计算任务，确保改金额重算不堆积重复草稿
+        reuse = same_as_current and self.task.entry_mode == "quick"
+        if not reuse and resolved_ids:
+            title = (task_name or "").strip() or f"快速核算-{resolved_debtor or '未命名'}-{target_cutoff.isoformat()}"
+            self.new_task(
+                name=title,
+                debtor=resolved_debtor,
+                cutoff=target_cutoff,
+                amount=str(amount or "0"),
+                entry_mode="quick",
+            )
+            self.attach_cases(resolved_ids)
+
+        self.save_task(
+            debtor=resolved_debtor,
+            amount=str(amount or "0"),
+            execution_fee=str(execution_fee or "0"),
+            other_fees=str(other_fees or "0"),
+            mode=mode,
+            basis=basis,
+            priority_first=True,
+            cutoff=target_cutoff.isoformat(),
+            entry_mode="quick",
+            step=4,
+        )
+        wf = self.compute(target_cutoff, case_ids=resolved_ids)
+        if wf is None:
+            return {
+                "ok": False,
+                "escalate_to_full": False,
+                "reasons": [self.last_error or "债权核算失败"],
+                "workflow": None,
+                "distribution": None,
+                "draft": True,
+                "closure_ok": False,
+                "consistency_errors": [],
+            }
+        dist = self.distribute(
+            amount,
+            execution_fee,
+            mode=mode,
+            priority_first=True,
+            court_costs=other_fees,
+            basis=basis,
+        )
+        if dist is None:
+            return {
+                "ok": False,
+                "escalate_to_full": False,
+                "reasons": [self.last_error or "分配计算失败"],
+                "workflow": self.workflow,
+                "distribution": None,
+                "draft": True,
+                "closure_ok": False,
+                "consistency_errors": [],
+            }
+        from ..export.snapshot import validate_consistency
+
+        consistency_errors = validate_consistency(self.workflow.snapshot)
+        closure_ok = (dist.allocated_total + dist.unallocated == dist.distributable) and not consistency_errors
+        return {
+            "ok": True,
+            "escalate_to_full": False,
+            "reasons": [],
+            "workflow": self.workflow,
+            "distribution": dist,
+            "draft": not self.formal_ready(),
+            "closure_ok": closure_ok,
+            "consistency_errors": consistency_errors,
+        }
+
+    def switch_to_full_mode(self) -> MobileTask | None:
+        """将当前快速计算任务平滑转入完整计算（保留全部已选案件、金额与费用）。"""
+        if self.task is None:
+            return None
+        self.save_task(entry_mode="full", step=3 if self.task.case_ids else 2)
+        return self.task
 
     # ---------- 关键法律事实 ----------
     def set_key_fact(self, field: str, value: str):

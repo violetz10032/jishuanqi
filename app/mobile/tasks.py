@@ -93,6 +93,11 @@ class MobileTask:
     unknown_fund_amount: str = "0"                              # 来源/归属尚未明确的到位款
     # ---- 第三阶段新增 ----
     fund_sources: list[dict[str, Any]] = field(default_factory=list)  # 逐笔资金来源明细（FundSource.to_dict）
+    # ---- 第四阶段新增 ----
+    common_fund_verified: bool = False                          # 单笔普通到账款是否已人工核实（不得因单被执行人自动为 True）
+    common_fund_verification: dict[str, Any] = field(default_factory=dict)  # {actor, at, note, amount, debtor, source_name}
+    common_fund_source_name: str = ""                           # 单笔普通到账具体来源说明（如银行扣划、主动履行）
+    entry_mode: str = "full"                                    # 入口模式：quick（快速计算）/ full（完整计算）
 
     # ---------- 展示 ----------
     @property
@@ -162,6 +167,10 @@ class MobileTask:
             "liabilities": [dict(x) for x in (self.liabilities or [])],
             "unknown_fund_amount": str(self.unknown_fund_amount or "0"),
             "fund_sources": [dict(x) for x in (self.fund_sources or [])],
+            "common_fund_verified": bool(self.common_fund_verified),
+            "common_fund_verification": dict(self.common_fund_verification or {}),
+            "common_fund_source_name": self.common_fund_source_name or "",
+            "entry_mode": self.entry_mode if self.entry_mode in ("quick", "full") else "full",
         }
 
     @classmethod
@@ -170,6 +179,7 @@ class MobileTask:
         for key, value in (data.get("facts") or {}).items():
             if key in facts and value in (FACT_UNKNOWN, FACT_YES, FACT_NO):
                 facts[key] = value
+        mode_raw = data.get("entry_mode", "full")
         return cls(
             id=data["id"],
             name=data.get("name", ""),
@@ -196,4 +206,8 @@ class MobileTask:
             liabilities=[dict(x) for x in (data.get("liabilities") or []) if isinstance(x, dict)],
             unknown_fund_amount=str(data.get("unknown_fund_amount", "0") or "0"),
             fund_sources=[dict(x) for x in (data.get("fund_sources") or []) if isinstance(x, dict)],
+            common_fund_verified=bool(data.get("common_fund_verified", False)),
+            common_fund_verification=dict(data.get("common_fund_verification") or {}),
+            common_fund_source_name=str(data.get("common_fund_source_name", "") or ""),
+            entry_mode=mode_raw if mode_raw in ("quick", "full") else "full",
         )

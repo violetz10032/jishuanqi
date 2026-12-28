@@ -68,6 +68,8 @@ def _complete_review_all(c, *, actor: str = "复核法官甲"):
     for src in c.task_fund_sources():
         if src.source_type != FUND_SOURCE_UNKNOWN and not src.verified:
             c.verify_fund_source(src.source_id, actor, "已核对银行到账流水")
+    if c.needs_common_fund_verification():
+        c.verify_common_fund(actor, "已核对普通到账银行回单")
     for rel in c.liabilities():
         if not rel.verified:
             c.verify_liability(rel.id, actor, "已核对生效执行依据")

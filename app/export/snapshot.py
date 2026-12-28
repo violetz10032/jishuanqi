@@ -236,4 +236,12 @@ def validate_consistency(snapshot: dict[str, Any]) -> list[str]:
         )
         if asset_sum != net_sum:
             errors.append(f"标的物净处置款去向不一致：净额 {net_sum}，优先受偿+剩余 {asset_sum}")
+    else:
+        funds = snapshot.get("funds") or []
+        common_funds = [f for f in funds if f.get("source_type") == "common" and _dec(f.get("amount")) > ZERO]
+        if common_funds:
+            common_sum = _q(sum((_dec(f.get("amount")) for f in common_funds), ZERO))
+            req_amount = _q(_dec((dist.get("request") or {}).get("amount")))
+            if common_sum != req_amount:
+                errors.append(f"资金来源合计与到位款项不一致：来源明细 {common_sum}，到位款项 {req_amount}")
     return errors
