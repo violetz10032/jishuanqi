@@ -172,6 +172,8 @@ REVIEW_ACTIONS: dict[str, str] = {
     "FEE_OVER_AMOUNT": "核对到位金额与执行费、诉讼费：费用不应超过到位款项。",
     "BASIS_ZERO": "检查分配基数；请确认各债权金钱债务、一般利息或加倍利息是否已录入完整。",
     "NON_DEFAULT_BASIS": "当前采用非默认分配基数，旧基数仅在当事人另有约定时选用，请确认并留存约定依据。",
+    "LEGAL_PERSON_PROPORTIONAL_FORBIDDEN": "被执行人为企业法人（未进入破产）时应按查封、扣押、冻结先后顺序受偿，请改选「按执行措施先后顺序受偿」。",
+    "MIXED_DEBTOR_TYPES": "任务混合了企业法人与自然人/其他组织，请核实是否应按主体类型拆分核算。",
     "OVER_ALLOCATED": "重新执行分配；若仍出现，请保留快照并联系技术支持核对引擎版本。",
     "UNALLOCATED": "确认未分配余额是否为待处理款项；如需分配请检查分配方式与费用设置。",
     "CLAIM_NOT_IN_DISTRIBUTION": "确认该债权是否应参与本次分配，或先把债权金额补录正确。",
@@ -2042,13 +2044,14 @@ class MobileController:
 
         # 1) 单笔普通债权：无多债权清偿顺序冲突，系统自动确定，无需用户选择
         if len(claims) == 1:
+            single_mode = MODE_SEQUENTIAL if dtype == DEBTOR_LEGAL_PERSON else MODE_PROPORTIONAL
             base.update(
                 {
                     "status": "single_claim",
                     "auto_determined": True,
                     "can_user_choose_mode": False,
-                    "allowed_modes": [MODE_PROPORTIONAL],
-                    "recommended_mode": MODE_PROPORTIONAL,
+                    "allowed_modes": [single_mode],
+                    "recommended_mode": single_mode,
                     "rule_ref": "单一普通债权（无多债权顺位竞争）",
                     "summary": f"已自动识别：被执行人为{dtype_label}，仅 1 笔普通债权（无优先权），无需选择多债权分配顺序，系统自动核算。",
                     "verify_hint": "",

@@ -38,6 +38,8 @@ from .models import (
     ASSET_OWNER_THIRD_PARTY,
     ASSET_OWNER_UNKNOWN,
     ASSET_STATUS_FAILED,
+    DEBTOR_LEGAL_PERSON,
+    DEBTOR_TYPE_LABELS,
     FUND_SOURCE_ASSET,
     FUND_SOURCE_COMMON,
     FUND_SOURCE_UNKNOWN,
@@ -805,7 +807,42 @@ def run_review(
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
         _add_blocked_reasons(report, distribution)
 
-    # ---- 6. 多被执行人与责任关系 ----
+    # ---- 6. 多被执行人与责任关系 + 主体类型与分配方式匹配 ----
+    raw_debtor_types = params.get("debtor_types")
+    if raw_debtor_types is not None:
+        debtor_types = list(dict.fromkeys(str(dt).strip() for dt in raw_debtor_types if str(dt).strip()))
+    else:
+        debtor_types = list(
+            dict.fromkeys(
+                (getattr(c, "debtor_type", "") or "").strip()
+                for c in case_list
+                if (getattr(c, "debtor_type", "") or "").strip()
+            )
+        )
+    if len(debtor_types) > 1:
+        labels = "、".join(DEBTOR_TYPE_LABELS.get(dt, dt) for dt in debtor_types)
+        report.add_once(
+            "MIXED_DEBTOR_TYPES",
+            LEVEL_WARNING,
+            "被执行人主体类型混合",
+            f"本次任务同时包含多种主体类型（{labels}），适用的参与分配与清偿顺序规则不同，请人工核实是否需要拆分核算。",
+            labels,
+            "请核对各案主体类型（自然人、其他组织、企业法人），必要时按主体分别核算。",
+        )
+    elif (
+        debtor_types == [DEBTOR_LEGAL_PERSON]
+        and distribution is not None
+        and distribution.request.mode == MODE_PROPORTIONAL
+    ):
+        report.add_once(
+            "LEGAL_PERSON_PROPORTIONAL_FORBIDDEN",
+            LEVEL_ERROR,
+            "企业法人不得直接选用「按比例分配」",
+            "被执行人为企业法人（未进入破产）时，依法不适用参与分配按比例受偿，应按查封、扣押、冻结先后顺序受偿；当前不能正式导出。",
+            "企业法人",
+            "请将分配方式改为「按执行措施先后顺序受偿」（或如已裁定受理破产，移交破产程序）。",
+        )
+
     debtors = [d for d in (params.get("debtors") or []) if d]
     if len(debtors) > 1:
         relation_list = list(liabilities or [])

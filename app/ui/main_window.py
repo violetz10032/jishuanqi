@@ -286,7 +286,9 @@ class MainWindow(QMainWindow):
         self.ed_debtor = QLineEdit()
         self.ed_debtor.setPlaceholderText("被执行人姓名或单位全称")
         self.cb_debtor_type = QComboBox()
-        self.cb_debtor_type.setToolTip("关键项：自然人多为顺序受偿，企业法人适用参与分配，将影响规则提示")
+        self.cb_debtor_type.setToolTip(
+            "自然人、其他组织：可申请参与分配，普通债权原则上按比例；企业法人（未进入破产）：按查封、扣押、冻结先后受偿。"
+        )
         for key in DEBTOR_CHOICES:
             self.cb_debtor_type.addItem(DEBTOR_TYPE_LABELS[key], key)
         self.ed_court = QLineEdit()

@@ -536,6 +536,8 @@ class TaskMixin:
         else:
             # 复杂标的物/多主体模式或条件待核实：禁止随意切换法定顺序，提示按复核/规则核实
             screen.ids.fund_mode.values = allowed_labels or ("按债权比例分配", "按执行措施先后顺序受偿")
+            if assess.get("debtor_types") == ["legal_person"] and not allowed_labels:
+                screen.ids.fund_mode.text = "按执行措施先后顺序受偿"
             screen.ids.fund_mode.disabled = not bool(allowed_labels)
 
         parts = []

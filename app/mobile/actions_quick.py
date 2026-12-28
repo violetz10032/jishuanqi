@@ -127,7 +127,9 @@ class QuickMixin:
                 screen.ids.quick_mode.disabled = len(screen.ids.quick_mode.values) <= 1
             else:
                 screen.ids.quick_mode.values = allowed_labels or ("待核实适用条件",)
-                if screen.ids.quick_mode.text not in ("按债权比例分配", "按执行措施先后顺序受偿"):
+                if assess.get("debtor_types") == ["legal_person"]:
+                    screen.ids.quick_mode.text = "按执行措施先后顺序受偿"
+                elif screen.ids.quick_mode.text not in ("按债权比例分配", "按执行措施先后顺序受偿"):
                     screen.ids.quick_mode.text = "按债权比例分配"
                 screen.ids.quick_mode.disabled = True
         finally:

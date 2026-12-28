@@ -138,6 +138,12 @@ def run_workflow(
         for seg in claim.rate_segments
     )
 
+    debtor_types: list[str] = []
+    for c in cases:
+        dt = (getattr(c, "debtor_type", "") or "").strip()
+        if dt and dt not in debtor_types:
+            debtor_types.append(dt)
+
     key_facts = {item["field"]: facts.get(item["field"]) for item in KEY_FACTS}
     review = run_review(
         results,
@@ -148,6 +154,7 @@ def run_workflow(
             "lpr_used": lpr_used,
             "params": params.to_dict(),
             "debtors": debtors,
+            "debtor_types": debtor_types,
         },
         key_facts=key_facts,
         cases=cases,
