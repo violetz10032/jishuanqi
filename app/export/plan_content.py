@@ -354,28 +354,19 @@ def _sections(snapshot: dict[str, Any], court: str, debtor: str) -> list[dict[st
                     f"第二段加倍部分债务利息基数合计{fmt(s2_basis)}元，"
                     f"分配{fmt(s2_alloc)}元（清偿率{s2_pct or '—'}）。"
                 )
-            elif priority_paid > 0:
-                ord_basis = sum(
-                    (
-                        min(
-                            D(l.get("basis_weight", "0")),
-                            D(l.get("remaining_before", "0")) - D(l.get("fee_offset", "0")) - D(l.get("priority_amount", "0")),
-                        )
-                        for l in dist.get("lines") or []
-                        if D(l.get("remaining_before", "0")) - D(l.get("fee_offset", "0")) - D(l.get("priority_amount", "0")) > 0
-                    ),
-                    D("0"),
-                )
-                if ord_basis > 0 and ordinary_pool > 0:
-                    sentence += (
-                        f"普通债权参与分配基数合计为：{fmt(ord_basis)}元。"
-                        f"普通债权清偿率为{fmt(min(ordinary_pool, ord_basis))}÷{fmt(ord_basis)}≈{ratio}。"
-                    )
             else:
-                sentence += (
-                    f"参与分配基数合计为：{fmt(basis_total)}元。"
-                    f"清偿率为{fmt(distributable)}÷{fmt(basis_total)}≈{ratio}。"
-                )
+                # 算式直接取引擎实际使用的基数和分配额，保证与明细表、清偿率一致
+                ord_basis = D(dist.get("ordinary_basis_total", "0"))
+                ord_alloc = D(dist.get("ordinary_allocated", "0"))
+                if ord_basis > 0 and ord_alloc > 0:
+                    head = "普通债权" if priority_paid > 0 else ""
+                    sentence += (
+                        f"{head}参与分配基数合计为：{fmt(ord_basis)}元。"
+                        f"{head}清偿率为{fmt(ord_alloc)}÷{fmt(ord_basis)}≈{ratio}。"
+                    )
+            left = D(dist.get("unallocated", "0"))
+            if left > 0:
+                sentence += f"尚有未分配余额{fmt(left)}元。"
         elif mode == "sequential":
             sentence += (
                 f"按执行措施先后顺序分配合计{fmt(dist.get('allocated_total', '0'))}元，"

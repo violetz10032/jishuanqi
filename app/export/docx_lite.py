@@ -17,6 +17,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .plan_content import DRAFT_FULL, build_minutes_blocks, build_plan_blocks
 from .snapshot import validate_consistency
+from .text_safety import clean_text
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -50,7 +51,7 @@ def _header_xml(text: str) -> str:
         f'<w:hdr xmlns:w="{W_NS}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
         '<w:r><w:rPr><w:rFonts w:ascii="黑体" w:eastAsia="黑体"/><w:b/><w:color w:val="C00000"/>'
         '<w:sz w:val="21"/></w:rPr>'
-        f'<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p></w:hdr>'
+        f'<w:t xml:space="preserve">{escape(clean_text(text))}</w:t></w:r></w:p></w:hdr>'
     )
 
 # 1 厘米 = 567 twips
@@ -65,7 +66,7 @@ def _p(text: str, *, size: int = 24, bold: bool = False, align: str = "left", in
         "<w:b/>" if bold else ""
     ) + "</w:rPr>"
     lines = []
-    for i, line in enumerate(str(text).split("\n")):
+    for i, line in enumerate(clean_text(text).split("\n")):
         prefix = '<w:br/>' if i else ""
         lines.append(f'{prefix}<w:t xml:space="preserve">{escape(line)}</w:t>')
     return f'<w:p><w:pPr>{jc}{ind}</w:pPr><w:r>{rpr}{"".join(lines)}</w:r></w:p>'
@@ -77,7 +78,7 @@ def _cell(text: str, width: int = 1600, bold: bool = False) -> str:
         f'<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:rPr>'
         f'<w:rFonts w:ascii="仿宋" w:eastAsia="仿宋"/><w:sz w:val="18"/>'
         f"{'<w:b/>' if bold else ''}</w:rPr>"
-        f'<w:t xml:space="preserve">{escape(str(text))}</w:t></w:r></w:p></w:tc>'
+        f'<w:t xml:space="preserve">{escape(clean_text(text))}</w:t></w:r></w:p></w:tc>'
     )
 
 

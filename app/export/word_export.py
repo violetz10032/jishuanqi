@@ -11,6 +11,7 @@ from typing import Any
 from ..core.money import fmt
 from .plan_content import DRAFT_FULL, build_minutes_blocks, build_plan_blocks
 from .snapshot import validate_consistency
+from .text_safety import clean_text
 
 # python-docx 依赖 lxml；安卓打包时可能不可用，因此改为可选导入，
 # 由调用方决定是否降级到 app/export/docx_lite.py。
@@ -50,7 +51,7 @@ def _para(doc, text: str, *, size: float = 12, bold: bool = False, font: str = B
     if indent:
         p.paragraph_format.first_line_indent = Pt(size * 2)
     p.paragraph_format.space_after = Pt(space_after)
-    run = p.add_run(text)
+    run = p.add_run(clean_text(text))
     _set_font(run, font, size, bold)
     return p
 
@@ -79,7 +80,7 @@ def _table(doc, headers: list[str], rows: list[list[str]], widths: list[float] |
             cells[i].text = ""
             p = cells[i].paragraphs[0]
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if i > 0 and _is_number(value) else WD_ALIGN_PARAGRAPH.LEFT
-            _set_font(p.add_run(str(value)), BODY_FONT, 9, False)
+            _set_font(p.add_run(clean_text(value)), BODY_FONT, 9, False)
     if widths:
         for i, w in enumerate(widths):
             for row in table.rows:

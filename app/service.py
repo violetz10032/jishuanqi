@@ -195,6 +195,14 @@ def run_workflow(
     )
 
 
+class ExportPaths(dict):
+    """导出文件路径表；warnings 记录未能生成的可选材料及原因。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.warnings: list[str] = []
+
+
 def write_reports(
     snapshot: dict[str, Any],
     out_dir: str | Path,
@@ -219,21 +227,21 @@ def write_reports(
     else:
         build_docx(snapshot, word_path, debtor=debtor, court=court)
         build_docx(snapshot, minutes_path, debtor=debtor, court=court, kind="minutes")
-    result = {
+    result = ExportPaths({
         "word": word_path,
         "minutes": minutes_path,
         "excel": export_excel(snapshot, out / f"{base}.xlsx"),
-    }
-    # 安卓包不内置 reportlab（其配方依赖的下载源对 CI 不可用），此时用纯 Python
-    # 的 fpdf2 方案生成同一份快照的 PDF，保证手机端也能出齐 Word/Excel/PDF 三种材料。
+    })
+    # 安卓包不内置 reportlab，改用纯 Python 的 fpdf2。PDF 是可选材料：
+    # 缺库、缺中文字体或排版失败时保留已生成的 Word / Excel，并把原因告诉使用人。
+    pdf_path = out / f"{base}.pdf"
     try:
-        from .export.pdf_export import export_pdf
-    except ImportError:
         try:
-            from .export.pdf_lite import export_pdf_lite
+            from .export.pdf_export import export_pdf as make_pdf
         except ImportError:
-            return result
-        result["pdf"] = export_pdf_lite(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
-        return result
-    result["pdf"] = export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
+            from .export.pdf_lite import export_pdf_lite as make_pdf
+        result["pdf"] = make_pdf(snapshot, pdf_path, debtor=debtor, court=court)
+    except Exception as exc:
+        pdf_path.unlink(missing_ok=True)
+        result.warnings.append(f"PDF 未生成（{type(exc).__name__}：{exc}）")
     return result

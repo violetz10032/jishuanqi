@@ -1245,6 +1245,9 @@ class TaskMixin:
                         else f"保存目录：{out}"
                     )
                 )
+                notes = getattr(paths, "warnings", None)
+                if notes:
+                    screen.ids.export_status.text += "\n" + "\n".join(notes)
             self.toast("草稿材料已生成" if draft else "材料已生成")
         finally:
             self._end_op("export")

@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 
 from ..core.money import D
 from .snapshot import validate_consistency
+from .text_safety import clean_text
 
 DRAFT_SHEET_BANNER = "草稿／待复核，不得作为正式分配方案使用"
 
@@ -38,6 +39,8 @@ def _num(value: Any) -> float:
 
 def _write_cell(ws, row: int, col: int, value: Any):
     """安全写入单元格，防止以 =/+/-/@ 开头的业务文本触发 Excel 公式注入。"""
+    if isinstance(value, str):
+        value = clean_text(value)
     if isinstance(value, str) and value.startswith(_FORMULA_TRIGGERS):
         cell = ws.cell(row=row, column=col)
         cell.value = value
@@ -135,8 +138,8 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
     # ---- 债权核算明细 ----
     headers = [
         "案号", "债权人", "判决本金", "诉讼费等费用", "一般债务利息",
-        "加倍部分利息", "债权总额", "已清偿", "剩余本金", "剩余一般利息",
-        "剩余加倍利息", "剩余债权合计", "优先权",
+        "加倍部分利息", "固定违约金", "连续违约金", "债权总额", "已清偿", "剩余本金", "剩余费用", "剩余一般利息",
+        "剩余加倍利息", "剩余固定违约金", "剩余连续违约金", "剩余债权合计", "优先权",
     ]
     rows = []
     for r in snapshot.get("results", []):
@@ -148,20 +151,25 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
                 _num(r["court_costs_in"]),
                 _num(r["general_interest"]),
                 _num(r["double_interest"]),
+                _num(r.get("fixed_penalty_in")),
+                _num(r.get("continuous_penalty")),
                 _num(r["total_claim"]),
                 _num(r["total_paid"]),
                 _num(r["outstanding_principal"]),
+                _num(r.get("outstanding_costs")),
                 _num(r["outstanding_general_interest"]),
                 _num(r["outstanding_double_interest"]),
+                _num(r.get("outstanding_fixed_penalty")),
+                _num(r.get("outstanding_continuous_penalty")),
                 _num(r["total_outstanding"]),
                 r.get("priority_type", "none"),
             ]
         )
-    _sheet(wb, "债权核算明细", headers, [18, 16, 14, 14, 14, 14, 14, 12, 14, 14, 14, 14, 14], rows)
+    _sheet(wb, "债权核算明细", headers, [18, 16] + [14] * 16, rows)
 
     # ---- 利息分段明细 ----
     headers = ["案号", "债权人", "起始日", "截止日", "天数", "计息基数", "年利率(%)",
-               "一般利息", "加倍计息基数", "加倍利息"]
+               "一般利息", "加倍计息基数", "加倍利息", "连续违约金"]
     rows = []
     for r in snapshot.get("results", []):
         for it in r.get("intervals", []):
@@ -169,21 +177,24 @@ def export_excel(snapshot: dict[str, Any], path: str | Path) -> Path:
                 r["case_no"], r["creditor"], it["start"], it["end"], int(it["days"]),
                 _num(it["principal_base"]), float(D(it["annual_rate"])) * 100,
                 _num(it["general_interest"]), _num(it["double_base"]), _num(it["double_interest"]),
+                _num(it.get("continuous_penalty")),
             ])
-    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 12, 14, 16, 14], rows, col_formats={7: RATE_FMT})
+    _sheet(wb, "利息分段明细", headers, [18, 16, 12, 12, 8, 16, 12, 14, 16, 14, 14], rows, col_formats={7: RATE_FMT})
 
     # ---- 清偿流水 ----
     headers = ["案号", "债权人", "清偿日期", "清偿金额", "方式",
-               "冲抵费用", "冲抵一般利息", "冲抵本金", "冲抵加倍利息", "未分配"]
+               "冲抵费用", "冲抵一般利息", "冲抵本金", "冲抵加倍利息",
+               "冲抵固定违约金", "冲抵连续违约金", "未分配"]
     rows = []
     for r in snapshot.get("results", []):
         for a in r.get("applications", []):
             rows.append([
                 r["case_no"], r["creditor"], a["date"], _num(a["amount"]), a["kind"],
                 _num(a["to_cost"]), _num(a["to_general_interest"]), _num(a["to_principal"]),
-                _num(a["to_double_interest"]), _num(a["unapplied"]),
+                _num(a["to_double_interest"]), _num(a.get("to_fixed_penalty")),
+                _num(a.get("to_continuous_penalty")), _num(a["unapplied"]),
             ])
-    _sheet(wb, "清偿流水", headers, [18, 16, 12, 14, 12, 12, 14, 12, 14, 12], rows)
+    _sheet(wb, "清偿流水", headers, [18, 16, 12, 14, 12, 12, 14, 12, 14, 16, 16, 12], rows)
 
     # ---- 分配结果 ----
     dist = snapshot.get("distribution")
