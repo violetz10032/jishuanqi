@@ -21,6 +21,7 @@ from ..core.models import (
     DEBTOR_TYPE_LABELS,
     LENDING_TYPE_LABELS,
     PRIORITY_LABELS,
+    Case,
     Claim,
     ExclusionPeriod,
     Payment,
@@ -28,8 +29,9 @@ from ..core.models import (
     RateSegment,
     new_entity_id,
 )
+from . import accessibility
 from . import guide as guide_content
-from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, MoneyInput, PrimaryButton, RowButton
 from .ui_util import parse_date, parse_money
 
 DEBTOR_LABELS = list(DEBTOR_TYPE_LABELS.values())
@@ -69,6 +71,9 @@ class EditMixin:
         screen.ids.fee.text = str(case.execution_fee)
         screen.ids.case_msg.text = ""
         screen.ids.draft_hint.text = ""
+        for err_id in ("case_no_err", "effective_err", "expiry_err", "measure_err", "case_fee_err"):
+            if err_id in screen.ids:
+                screen.ids[err_id].text = ""
         self._case_draft = {}
         draft = self.controller.repo.get_draft(self._case_draft_key(case.id))
         if draft:
@@ -101,7 +106,30 @@ class EditMixin:
         if label in DEBTOR_LABELS:
             screen.ids.debtor_type.text = label
 
+    def _validate_case_field_inline(self, field: str, text: str) -> None:
+        if self.sm is None or not self.sm.has_screen("case_edit"):
+            return
+        s = self.sm.get_screen("case_edit")
+        if field == "case_no" and "case_no_err" in s.ids:
+            s.ids.case_no_err.text = "" if text.strip() else "原因：执行案号不能为空。修改方法：照立案通知书或裁定书抄录案号。"
+        elif field == "effective_date" and "effective_err" in s.ids:
+            ok, err = accessibility.validate_date_field(text, "生效日", required=False)
+            s.ids.effective_err.text = "" if ok else err
+        elif field == "expiry_date" and "expiry_err" in s.ids:
+            ok, err = accessibility.validate_date_field(text, "履行期限届满日", required=False)
+            s.ids.expiry_err.text = "" if ok else err
+        elif field == "perform_days" and "expiry_err" in s.ids:
+            ok, err = accessibility.validate_int_field(text, "履行天数", min_value=0)
+            s.ids.expiry_err.text = "" if ok else err
+        elif field == "measure_date" and "measure_err" in s.ids:
+            ok, err = accessibility.validate_date_field(text, "执行措施日期", required=False)
+            s.ids.measure_err.text = "" if ok else err
+        elif field == "execution_fee" and "case_fee_err" in s.ids:
+            ok, err = accessibility.validate_money_field(text, "执行费用", allow_empty=True, allow_zero=True)
+            s.ids.case_fee_err.text = "" if ok else err
+
     def on_case_field(self, field: str, text: str) -> None:
+        self._validate_case_field_inline(field, text)
         if not self.current_case or self.controller is None:
             return
         self._case_draft[field] = text
@@ -127,19 +155,18 @@ class EditMixin:
         claims = self.current_case.claims
         screen.ids.claim_title.text = f"债权（{len(claims)} 条）· 点一条修改"
         if not claims:
-            grid.add_widget(
-                Label(
-                    text="还没有债权。点下面「＋ 新增债权」录入申请执行人、本金与利息起算日。",
-                    font_name=self.font_name,
-                    font_size=dp(11.5),
-                    color=self.c_muted,
-                    size_hint_y=None,
-                    height=dp(38),
-                    halign="left",
-                    valign="middle",
-                    text_size=(dp(300), dp(38)),
-                )
+            lbl = Label(
+                text="还没有债权。点下面「＋ 新增债权」录入申请执行人、本金与利息起算日。",
+                font_name=self.font_name,
+                font_size=self.fs_hint,
+                color=self.c_muted,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
             )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(6), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(34), ts[1] + dp(6))))
+            grid.add_widget(lbl)
             return
         for i, claim in enumerate(claims):
             text = f"{claim.creditor}　本金 {claim.principal}"
@@ -183,17 +210,31 @@ class EditMixin:
         if not self.current_case or self.controller is None:
             return
         case = self.current_case
+        case_snap = case.to_dict()
+        was_in_task = bool(self.controller.task is not None and case.id in (self.controller.task.case_ids or []))
+        case_no = case.case_no
 
         def _do() -> None:
             self.controller.repo.clear_draft(self._case_draft_key(case.id))
             self.controller.delete_case(case.id)
             self.current_case = None
+
+            def _undo() -> None:
+                if self.controller is None:
+                    return
+                restored = Case.from_dict(case_snap)
+                self.controller.save_case(restored)
+                if was_in_task and self.controller.task is not None:
+                    self.controller.attach_cases([restored.id])
+                self.refresh_task_cases()
+
+            self.record_undo(f"删除案件「{case_no}」", _undo)
             self.back_to_task_cases()
-            self.toast("案件已删除")
+            self.toast("案件已删除（可点上方「撤销」立即恢复）")
 
         self.confirm(
             "删除案件",
-            f"确定删除案件「{case.case_no}」及其 {len(case.claims)} 条债权吗？\n删除后无法恢复。",
+            f"确定删除案件「{case_no}」及其 {len(case.claims)} 条债权吗？\n删除后支持通过上方「撤销」恢复。",
             _do,
         )
 
@@ -358,7 +399,22 @@ class EditMixin:
         if isinstance(segments, list) and segments:
             self._segments = [dict(seg) for seg in segments if isinstance(seg, dict)]
 
+    def _validate_claim_field_inline(self, field: str, text: str) -> None:
+        if self.sm is None or not self.sm.has_screen("claim_edit"):
+            return
+        s = self.sm.get_screen("claim_edit")
+        if field == "principal" and "principal_err" in s.ids:
+            ok, err = accessibility.validate_money_field(text, "债权本金", allow_empty=True, allow_zero=True)
+            s.ids.principal_err.text = "" if ok else err
+        elif field == "interest_start" and "interest_start_err" in s.ids:
+            ok, err = accessibility.validate_date_field(text, "利息起算日", required=False)
+            s.ids.interest_start_err.text = "" if ok else err
+        elif field == "interest_end" and "interest_end_err" in s.ids:
+            ok, err = accessibility.validate_date_field(text, "利息止算日", required=False)
+            s.ids.interest_end_err.text = "" if ok else err
+
     def on_claim_field(self, field: str, text: str) -> None:
+        self._validate_claim_field_inline(field, text)
         if not self.current_case or self.controller is None:
             return
         self._claim_draft[field] = text
@@ -406,26 +462,27 @@ class EditMixin:
         table = self.sm.get_screen("claim_edit").ids.segment_list
         table.clear_widgets()
         if not self._segments:
-            table.add_widget(
-                Label(
-                    text="暂无利率段：不填即按「不计一般利息」处理。",
-                    font_name=self.font_name,
-                    font_size=dp(12),
-                    color=self.c_muted,
-                    size_hint_y=None,
-                    height=dp(28),
-                    halign="left",
-                    valign="middle",
-                    text_size=(dp(300), dp(28)),
-                )
+            lbl = Label(
+                text="暂无利率段：不填即按「不计一般利息」处理。",
+                font_name=self.font_name,
+                font_size=self.fs_hint,
+                color=self.c_muted,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
             )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(6), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(28), ts[1] + dp(4))))
+            table.add_widget(lbl)
             return
+        row_h = max(dp(58), self.btn_sm_h + dp(14))
+        del_w = dp(76) if self.elder_mode else dp(62)
         for index, seg in enumerate(self._segments):
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(58), spacing=dp(6))
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=row_h, spacing=self.gap_sm)
             btn = RowButton(text=self._segment_summary(seg))
-            btn.height = dp(58)
+            btn.height = row_h
             btn.bind(on_release=lambda _b, i=index: self.edit_segment(i))
-            remove = DangerButton(text="删除", size_hint_x=None, width=dp(62), height=dp(58))
+            remove = DangerButton(text="删除", size_hint_x=None, width=del_w, height=row_h)
             remove.bind(on_release=lambda _b, i=index: self.delete_segment(i))
             row.add_widget(btn)
             row.add_widget(remove)
@@ -449,10 +506,28 @@ class EditMixin:
         self.edit_segment(len(self._segments) - 1)
 
     def delete_segment(self, index: int) -> None:
-        if 0 <= index < len(self._segments):
+        if not (0 <= index < len(self._segments)):
+            return
+        seg_copy = dict(self._segments[index])
+        summary = self._segment_summary(seg_copy).replace("\n", " ")
+
+        def _do() -> None:
+            if not (0 <= index < len(self._segments)):
+                return
             del self._segments[index]
             self.render_segments()
             self._persist_claim_draft()
+
+            def _undo() -> None:
+                pos = min(index, len(self._segments))
+                self._segments.insert(pos, dict(seg_copy))
+                self.render_segments()
+                self._persist_claim_draft()
+
+            self.record_undo("删除利率分段", _undo)
+            self.toast("已删除利率分段（可点上方「撤销」恢复）")
+
+        self.confirm("删除利率分段", f"确定删除该利率段吗？\n{summary}", _do)
 
     def edit_segment(self, index: int) -> None:
         if not (0 <= index < len(self._segments)) or self.sm is None:
@@ -738,19 +813,40 @@ class EditMixin:
             self.back_to_case()
             return
         index = self.claim_index
+        case_id = self.current_case.id
         claim = self.current_case.claims[index] if index < len(self.current_case.claims) else None
+        claim_snap = claim.to_dict() if claim is not None else None
+        creditor_name = claim.creditor if claim else "该债权"
 
         def _do() -> None:
             self.controller.repo.clear_draft(self._claim_draft_key())
             self.controller.remove_claim(self.current_case, index)
             self.claim_index = None
-            self.current_case = self.controller.case(self.current_case.id)
+            self.current_case = self.controller.case(case_id)
+
+            if claim_snap is not None:
+
+                def _undo() -> None:
+                    if self.controller is None:
+                        return
+                    target_case = self.controller.case(case_id)
+                    if target_case is None:
+                        return
+                    restored = Claim.from_dict(claim_snap)
+                    pos = min(index, len(target_case.claims))
+                    target_case.claims.insert(pos, restored)
+                    self.controller.save_case(target_case)
+                    self.current_case = self.controller.case(case_id)
+                    self.refresh_claims()
+
+                self.record_undo(f"删除债权「{creditor_name}」", _undo)
+
             self.refresh_claims()
             self.sm.current = "case_edit"
-            self.toast("债权已删除")
+            self.toast("债权已删除（可点上方「撤销」立即恢复）")
 
         self.confirm(
             "删除债权",
-            f"确定删除「{claim.creditor if claim else '该债权'}」吗？删除后无法恢复。",
+            f"确定删除「{creditor_name}」吗？删除后支持通过上方「撤销」恢复。",
             _do,
         )

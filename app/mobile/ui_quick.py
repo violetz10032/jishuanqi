@@ -24,8 +24,9 @@ KV_QUICK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_home()
@@ -34,18 +35,20 @@ KV_QUICK = """
             GhostButton:
                 text: "完整计算"
                 size_hint_x: None
-                width: dp(84)
-                height: dp(38)
+                width: dp(104) if app.elder_mode else dp(84)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.escalate_quick_to_full()
         HintBar:
-            text: "常见案件精简入口：核对案件 → 填到账金额 → 系统按已识别规则自动试算（复杂情形明确提示转完整计算）"
+            text: "常见案件精简入口：核对案件 → 填到账金额 → 汇总确认后试算（复杂情形明确提示转完整计算）"
+        UndoBar:
         ScrollView:
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 Card:
@@ -53,8 +56,8 @@ KV_QUICK = """
                         text: "① 选择被执行人与参与案件（自动读取余额）"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(46)
-                        spacing: dp(6)
+                        height: max(app.input_h, app.btn_sm_h)
+                        spacing: app.gap_sm
                         FormSpinner:
                             id: quick_debtor
                             text: "请选择被执行人"
@@ -63,8 +66,8 @@ KV_QUICK = """
                         GhostButton:
                             text: "搜索选人"
                             size_hint_x: None
-                            width: dp(84)
-                            height: dp(46)
+                            width: dp(100) if app.elder_mode else dp(84)
+                            height: max(app.input_h, app.btn_sm_h)
                             on_release: app.open_quick_debtor_picker()
                     FieldHint:
                         text: "自动读取本机已有案件与剩余债权；同名字不等于同一主体，点下方「勾选案件」可逐案核对详情。"
@@ -72,7 +75,7 @@ KV_QUICK = """
                         id: quick_cases_summary
                         text: "正在读取已有案件与债权余额…"
                         font_name: app.font_name
-                        font_size: dp(11.5)
+                        font_size: app.fs_hint
                         color: app.c_muted
                         size_hint_y: None
                         height: self.texture_size[1] + dp(4)
@@ -80,15 +83,15 @@ KV_QUICK = """
                         halign: "left"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(42)
-                        spacing: dp(6)
+                        height: max(app.btn_sm_h, q_pick_btn.height, q_manage_btn.height)
+                        spacing: app.gap_sm
                         GhostButton:
+                            id: q_pick_btn
                             text: "勾选案件 / 看详情"
-                            height: dp(42)
                             on_release: app.open_quick_case_picker()
                         GhostButton:
+                            id: q_manage_btn
                             text: "新增 / 管理案件"
-                            height: dp(42)
                             on_release: app.quick_manage_cases()
                 Card:
                     SectionHead:
@@ -97,8 +100,8 @@ KV_QUICK = """
                         text: "例如：房产/车辆等处置款、多个被执行人、抵押/工程款等优先权、来源不明款项、破产或刑事涉案。"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(42)
-                        spacing: dp(6)
+                        height: max(app.pill_h, quick_sp_no.height, quick_sp_yes.height, quick_sp_unknown.height)
+                        spacing: app.gap_sm
                         ChoicePill:
                             id: quick_sp_no
                             text: "没有"
@@ -126,7 +129,6 @@ KV_QUICK = """
                             text: "【发现问题】您已标记存在特殊情况（标的物/多主体/优先权/不明款/破产或刑民交叉）。\\n【为何不能直接计算】特殊情形不能按单一普通到账款直接简单分摊，否则会违反法定受偿顺序。\\n【需要核实】请核对标的物权属与处置费用、优先权登记与限额、多主体责任关系或破产/刑事裁定。\\n【下一步操作】点击下方按钮带入当前案件与金额，转入「完整计算」第 3 步逐项登记核实。"
                         PrimaryButton:
                             text: "带入当前数据，转入完整计算 →"
-                            height: dp(44)
                             on_release: app.escalate_quick_to_full()
                 AlertBanner:
                     id: quick_alert
@@ -135,47 +137,76 @@ KV_QUICK = """
                 Card:
                     SectionHead:
                         text: "③ 输入到账金额并自动试算"
-                    FieldLabel:
-                        text: "本次实际到账金额（元）"
-                    FormInput:
-                        id: quick_amount
-                        input_type: "number"
-                        input_filter: "float"
-                        hint_text: "如 60000"
-                        on_text: app.on_quick_input_change()
-                    FieldHint:
-                        text: "填本次真正到账的钱；不要把还没到账的评估价或全部债权总额填进来。"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(76)
-                        spacing: dp(6)
+                        height: max(q_amt_lbl.height, q_amt_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: q_amt_lbl
+                            text: "本次实际到账金额（元）"
+                        HelpBtn:
+                            id: q_amt_help
+                            text: "说明"
+                            on_release: app.open_field_help("quick_amount")
+                    MoneyInput:
+                        id: quick_amount
+                        hint_text: "只填数字，如 60000"
+                        next_focus_widget: quick_fee
+                        a11y_label: "本次实际到账金额输入框，单位元"
+                        on_text: app.on_quick_input_change()
+                    FieldError:
+                        id: quick_amount_err
+                        text: ""
+                    FieldHint:
+                        text: "填本次真正到账的钱（示例：60000 或 60000.50）；不要填评估价或全部债权总额。"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(fee_col.height, other_col.height)
+                        spacing: app.gap_sm
                         BoxLayout:
+                            id: fee_col
                             orientation: "vertical"
-                            spacing: dp(2)
-                            FieldLabel:
-                                text: "执行费用（默认 0）"
-                            FormInput:
+                            size_hint_y: None
+                            height: self.minimum_height
+                            spacing: dp(4)
+                            BoxLayout:
+                                size_hint_y: None
+                                height: max(q_fee_lbl.height, q_fee_help.height)
+                                spacing: dp(4)
+                                FieldLabel:
+                                    id: q_fee_lbl
+                                    text: "执行费用（默认 0）"
+                                HelpBtn:
+                                    id: q_fee_help
+                                    text: "说明"
+                                    on_release: app.open_field_help("quick_fee")
+                            MoneyInput:
                                 id: quick_fee
                                 text: "0"
-                                input_type: "number"
-                                input_filter: "float"
-                                hint_text: "0"
+                                hint_text: "如 0 或 500"
+                                next_focus_widget: quick_other
+                                a11y_label: "执行费用输入框，默认0元"
                                 on_text: app.on_quick_input_change()
                         BoxLayout:
+                            id: other_col
                             orientation: "vertical"
-                            spacing: dp(2)
+                            size_hint_y: None
+                            height: self.minimum_height
+                            spacing: dp(4)
                             FieldLabel:
                                 text: "其他扣除（默认 0）"
-                            FormInput:
+                            MoneyInput:
                                 id: quick_other
                                 text: "0"
-                                input_type: "number"
-                                input_filter: "float"
-                                hint_text: "0"
+                                hint_text: "如 0"
+                                a11y_label: "其他扣除费用输入框，默认0元"
                                 on_text: app.on_quick_input_change()
+                    FieldError:
+                        id: quick_fee_err
+                        text: ""
                     FieldHint:
                         id: quick_net_preview
-                        text: "没有要扣除的费用保持 0 即可；填好到账金额后会自动试算。"
+                        text: "没有要扣除的费用保持 0 即可；填好到账金额后会自动保存并试算。"
                     InfoRow:
                         id: quick_mode_guide
                         text: "正在识别案件主体类型与适用分配条件…"
@@ -188,8 +219,8 @@ KV_QUICK = """
                             text: "自然人/其他组织财产不能清偿全部债务且有债权人依法申请参与分配时，方可审查适用参与分配（R-01）。"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(40)
-                            spacing: dp(6)
+                            height: max(app.pill_h, quick_part_yes.height, quick_part_no.height, quick_part_unknown.height)
+                            spacing: app.gap_sm
                             ChoicePill:
                                 id: quick_part_yes
                                 text: "符合参与分配"
@@ -212,17 +243,25 @@ KV_QUICK = """
                     GhostButton:
                         id: quick_more_toggle
                         text: "更多设置（适用方式说明、分配基数、截止日期） ▾"
-                        height: dp(40)
                         on_release: root.toggle_adv()
                     CollapsibleBox:
                         id: quick_more_box
                         open: root.adv_open
-                        FieldLabel:
-                            text: "适用分配方式（按已识别规则确定，不可随意切换）"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(46)
-                            spacing: dp(6)
+                            height: max(q_mode_lbl.height, q_mode_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: q_mode_lbl
+                                text: "适用分配方式（按已识别规则确定）"
+                            HelpBtn:
+                                id: q_mode_help
+                                text: "说明"
+                                on_release: app.open_field_help("quick_mode")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(app.input_h, app.btn_sm_h)
+                            spacing: app.gap_sm
                             FormSpinner:
                                 id: quick_mode
                                 text: "按债权比例分配"
@@ -231,18 +270,27 @@ KV_QUICK = """
                             GhostButton:
                                 text: "查看依据"
                                 size_hint_x: None
-                                width: dp(84)
-                                height: dp(46)
+                                width: dp(100) if app.elder_mode else dp(84)
+                                height: max(app.input_h, app.btn_sm_h)
                                 on_release: app.open_quick_mode_picker()
                         FieldHint:
                             id: quick_mode_hint
                             text: "法定清偿顺序由主体类型、参与分配条件与相关权利决定；点「查看依据」核对适用条件。"
-                        FieldLabel:
-                            text: "分配基数"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(46)
-                            spacing: dp(6)
+                            height: max(q_basis_lbl.height, q_basis_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: q_basis_lbl
+                                text: "分配基数"
+                            HelpBtn:
+                                id: q_basis_help
+                                text: "说明"
+                                on_release: app.open_field_help("quick_basis")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(app.input_h, app.btn_sm_h)
+                            spacing: app.gap_sm
                             FormSpinner:
                                 id: quick_basis
                                 text: "按判决确定的金钱债务（分段清偿加倍利息）"
@@ -251,34 +299,46 @@ KV_QUICK = """
                             GhostButton:
                                 text: "选基数"
                                 size_hint_x: None
-                                width: dp(74)
-                                height: dp(46)
+                                width: dp(92) if app.elder_mode else dp(74)
+                                height: max(app.input_h, app.btn_sm_h)
                                 on_release: app.open_quick_basis_picker()
                         FieldHint:
                             text: "按比例试算时的基数口径，须结合生效文书及法院实务核对。"
-                        FieldLabel:
-                            text: "核算截止日期"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(44)
-                            spacing: dp(6)
+                            height: max(q_cut_lbl.height, q_cut_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: q_cut_lbl
+                                text: "核算截止日期"
+                            HelpBtn:
+                                id: q_cut_help
+                                text: "说明"
+                                on_release: app.open_field_help("quick_cutoff")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(app.input_h, app.btn_sm_h)
+                            spacing: app.gap_sm
                             FormInput:
                                 id: quick_cutoff
-                                hint_text: "YYYY-MM-DD（默认今天）"
+                                hint_text: "点右侧「选日期」（默认今天）"
+                                a11y_label: "核算截止日期输入框，建议点选日期按钮"
                                 on_text: app.on_quick_input_change()
                             GhostButton:
                                 text: "选日期"
                                 size_hint_x: None
-                                width: dp(72)
-                                height: dp(44)
+                                width: dp(92) if app.elder_mode else dp(74)
+                                height: max(app.input_h, app.btn_sm_h)
                                 on_release: app.open_date_picker(quick_cutoff)
+                        FieldError:
+                            id: quick_cutoff_err
+                            text: ""
                         FieldHint:
-                            text: "一般填案款到账日或评议日，利息算到这一天为止。"
+                            text: "一般填案款到账日或评议日，利息算到这一天为止；建议点「选日期」避免输错。"
                     PrimaryButton:
                         id: quick_calc_btn
-                        text: "计算 / 重新计算"
-                        height: dp(50)
-                        on_release: app.run_quick_calc()
+                        text: "核对金额并计算"
+                        on_release: app.confirm_and_run_quick_calc()
                 Card:
                     SectionHead:
                         text: "④ 分配结果（草稿 · 同源引擎）"
@@ -289,7 +349,7 @@ KV_QUICK = """
                         id: quick_review_hint
                         text: "输入到账金额后会自动更新草稿结果；正式导出前须核实资金来源并完成复核。"
                         font_name: app.font_name
-                        font_size: dp(11.5)
+                        font_size: app.fs_hint
                         color: app.c_muted
                         size_hint_y: None
                         height: self.texture_size[1] + dp(4)
@@ -302,13 +362,12 @@ KV_QUICK = """
                     GridLayout:
                         id: quick_result_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                     GhostButton:
                         id: quick_detail_btn
                         text: "查看详细计算过程（本金 / 利息 / 抵充 / 依据）"
-                        height: dp(42)
                         on_release: app.open_calc_process_popup()
         StepActionBar:
             GhostButton:

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from kivy.clock import Clock
 
+from . import accessibility
 from .actions_pickers import basis_key_from_label
 from .ui_base import InfoRow, RowButton
 from .ui_util import format_money, parse_date, parse_money
@@ -41,11 +42,23 @@ class QuickMixin:
         self._reset_rule_prereqs("quick")
         self._quick_assessment: dict = {}
         self._quick_syncing = True
+        restored_draft = False
         try:
             screen = self.sm.get_screen("quick_calc")
             screen.adv_open = False
             screen.special_open = False
             screen.part_open = False
+            draft = self.controller.repo.get_draft("__quick_calc__") or {}
+            if draft and not screen.ids.quick_amount.text.strip():
+                if draft.get("amount"):
+                    screen.ids.quick_amount.text = str(draft["amount"])
+                    restored_draft = True
+                if draft.get("fee"):
+                    screen.ids.quick_fee.text = str(draft["fee"])
+                if draft.get("other"):
+                    screen.ids.quick_other.text = str(draft["other"])
+                if draft.get("cutoff"):
+                    screen.ids.quick_cutoff.text = str(draft["cutoff"])
             if not screen.ids.quick_cutoff.text.strip():
                 cutoff_text = (
                     self.controller.task.cutoff
@@ -57,12 +70,17 @@ class QuickMixin:
                 screen.ids.quick_fee.text = "0"
             if not screen.ids.quick_other.text.strip():
                 screen.ids.quick_other.text = "0"
+            screen.ids.quick_amount_err.text = ""
+            screen.ids.quick_fee_err.text = ""
+            screen.ids.quick_cutoff_err.text = ""
             self._apply_quick_special_ui("unknown")
             self.refresh_quick_cases()
             self._update_quick_net_preview()
         finally:
             self._quick_syncing = False
         self.sm.current = "quick_calc"
+        if restored_draft:
+            self.toast("已自动恢复上次未完成的快速计算金额")
         # 若已有金额且案件符合边界，进入页面即自动算一次草稿结果
         self._schedule_quick_auto_calc(delay=0.08)
 
@@ -327,31 +345,53 @@ class QuickMixin:
         self._render_quick_case_preview(debtor, self._quick_cutoff_date())
         self._schedule_quick_auto_calc(delay=0.05)
 
-    # ---------- 实时净额预览与自动重算 ----------
+    # ---------- 实时净额预览、就地纠错与自动重算 ----------
     def _update_quick_net_preview(self) -> bool:
-        """实时计算并提示本次可分配净额（金额 - 执行费用 - 其他扣除）；合法且 > 0 返回 True。"""
+        """实时校验并提示本次可分配净额（金额 - 执行费用 - 其他扣除）；合法且 > 0 返回 True。"""
         if self.sm is None or not self.sm.has_screen("quick_calc"):
             return False
         screen = self.sm.get_screen("quick_calc")
         raw_amount = screen.ids.quick_amount.text.strip()
+        raw_fee = screen.ids.quick_fee.text.strip()
+        raw_other = screen.ids.quick_other.text.strip()
+        raw_cutoff = screen.ids.quick_cutoff.text.strip()
+
+        screen.ids.quick_amount_err.text = ""
+        screen.ids.quick_fee_err.text = ""
+        screen.ids.quick_cutoff_err.text = ""
+
+        ok_cut, err_cut = accessibility.validate_date_field(raw_cutoff, "核算截止日期", required=False)
+        if not ok_cut:
+            screen.ids.quick_cutoff_err.text = err_cut
+
         if not raw_amount:
-            screen.ids.quick_net_preview.text = "没有要扣除的费用保持 0 即可；填好到账金额后会自动试算。"
+            screen.ids.quick_net_preview.text = "没有要扣除的费用保持 0 即可；填好到账金额后会自动保存并试算。"
             return False
-        try:
-            amount = parse_money(raw_amount, "到账金额")
-            fee = parse_money(screen.ids.quick_fee.text.strip() or "0", "执行费用")
-            other = parse_money(screen.ids.quick_other.text.strip() or "0", "其他扣除")
-        except ValueError:
-            screen.ids.quick_net_preview.text = "请输入有效数字金额（如 60000 或 500.50）。"
+
+        ok_amt, err_amt = accessibility.validate_money_field(
+            raw_amount, "本次实际到账金额", allow_empty=False, allow_zero=False
+        )
+        if not ok_amt:
+            screen.ids.quick_amount_err.text = err_amt
+            screen.ids.quick_net_preview.text = "请先按上方红色提示修改到账金额。"
             return False
-        if amount <= Decimal("0"):
-            screen.ids.quick_net_preview.text = "到账金额需大于 0；若仅有房产/车辆等标的物处置款，请转入完整计算。"
+
+        ok_fee, err_fee = accessibility.validate_money_field(raw_fee or "0", "执行费用", allow_empty=True, allow_zero=True)
+        ok_oth, err_oth = accessibility.validate_money_field(raw_other or "0", "其他扣除费用", allow_empty=True, allow_zero=True)
+        if not ok_fee or not ok_oth:
+            screen.ids.quick_fee_err.text = err_fee or err_oth
+            screen.ids.quick_net_preview.text = "请先按上方红色提示修改扣除费用。"
             return False
-        if fee < Decimal("0") or other < Decimal("0"):
-            screen.ids.quick_net_preview.text = "执行费用与其他扣除不能填负数。"
-            return False
+
+        amount = parse_money(raw_amount, "到账金额")
+        fee = parse_money(raw_fee or "0", "执行费用")
+        other = parse_money(raw_other or "0", "其他扣除")
         net = amount - fee - other
         if net < Decimal("0"):
+            screen.ids.quick_fee_err.text = (
+                f"原因：执行费用与其他扣除合计（{format_money(fee + other)} 元）超过了到账金额（{format_money(amount)} 元）。"
+                "修改方法：请核对扣除金额或补正实际到账金额。"
+            )
             screen.ids.quick_net_preview.text = (
                 f"注意：扣除合计 {format_money(fee + other)} 元已超过到账金额 {format_money(amount)} 元，请检查！"
             )
@@ -360,12 +400,31 @@ class QuickMixin:
             f"本次可分配净额预估：{format_money(net)} 元"
             + (f"（到账 {format_money(amount)} - 扣除 {format_money(fee + other)}）" if (fee + other) > 0 else "（无扣除费用）")
         )
-        return True
+        return ok_cut
+
+    def _persist_quick_draft(self, *_args) -> None:
+        if self.controller is None or self.sm is None or not self.sm.has_screen("quick_calc"):
+            return
+        screen = self.sm.get_screen("quick_calc")
+        try:
+            self.controller.repo.save_draft(
+                "__quick_calc__",
+                {
+                    "amount": screen.ids.quick_amount.text.strip(),
+                    "fee": screen.ids.quick_fee.text.strip(),
+                    "other": screen.ids.quick_other.text.strip(),
+                    "cutoff": screen.ids.quick_cutoff.text.strip(),
+                },
+            )
+        except Exception:
+            pass
 
     def on_quick_input_change(self) -> None:
-        """金额、费用、基数或截止日变化时：实时预览净额并防抖自动重算。"""
+        """金额、费用、基数或截止日变化时：就地校验、自动保存草稿并防抖重算。"""
         if getattr(self, "_quick_syncing", False) or self.controller is None or self.sm is None:
             return
+        Clock.unschedule(self._persist_quick_draft)
+        Clock.schedule_once(self._persist_quick_draft, 0.35)
         valid = self._update_quick_net_preview()
         if valid:
             self._schedule_quick_auto_calc(delay=0.35)
@@ -445,6 +504,52 @@ class QuickMixin:
         else:
             self.goto_task_cases()
         self.toast("已转入完整计算，原有案件与金额参数已保留")
+
+    def confirm_and_run_quick_calc(self):
+        """点击「核对金额并计算」时，先集中汇总展示本次重要金额请用户确认，防止少输或错输。"""
+        if not self.require_login() or self.sm is None:
+            return None
+        screen = self.sm.get_screen("quick_calc")
+        if getattr(self, "_quick_special_state", "unknown") == "yes":
+            screen.ids.quick_alert.text = self._special_case_issue_text()
+            screen.ids.quick_alert.level = "warn"
+            self.toast("存在特殊情况，请按提示转入完整计算")
+            return None
+        if not self._update_quick_net_preview():
+            if not screen.ids.quick_amount.text.strip():
+                screen.ids.quick_amount_err.text = (
+                    "原因：本次实际到账金额尚未填写。修改方法：请输入大于 0 的数字金额（例如 60000）。"
+                )
+            self.toast("请先按输入框下方的红色提示修正金额或日期")
+            return None
+        amount = parse_money(screen.ids.quick_amount.text.strip(), "本次实际到账金额")
+        fee = parse_money(screen.ids.quick_fee.text.strip() or "0", "执行费用")
+        other = parse_money(screen.ids.quick_other.text.strip() or "0", "其他扣除费用")
+        net = amount - fee - other
+        cutoff = self._quick_cutoff_date()
+        debtor = self._quick_selected_debtor() or "（未选）"
+        active_ids = list(getattr(self, "_quick_active_case_ids", []) or [])
+        cases = [c for c in self.controller.cases if c.id in set(active_ids)]
+        claim_cnt = sum(len(c.claims) for c in cases)
+        summary = (
+            "请核对本次参与计算的关键金额：\n\n"
+            f"· 被执行人：{debtor}\n"
+            f"· 参与案件：{len(cases)} 个案件，共 {claim_cnt} 笔债权\n"
+            f"· 本次实际到账金额：{format_money(amount)} 元\n"
+            f"· 执行费用扣除：{format_money(fee)} 元\n"
+            f"· 其他扣除费用：{format_money(other)} 元\n"
+            f"· 预计本次可分配净额：{format_money(net)} 元\n"
+            f"· 核算截止日期：{cutoff.isoformat()}\n\n"
+            "提醒：确认后将调用统一核算引擎生成草稿；正式导出前仍须人工核实资金来源与法律事实。"
+        )
+        return self.confirm(
+            "计算前金额汇总确认",
+            summary,
+            lambda: self.run_quick_calc(silent=False),
+            confirm_text="确认金额并计算",
+            cancel_text="返回修改",
+            primary=True,
+        )
 
     def run_quick_calc(self, *, silent: bool = False) -> None:
         """一页内直接执行核算与分配，展示草稿结果；改金额后自动或点击即可重算。"""

@@ -121,16 +121,29 @@ class HomeMixin:
         task = self.controller.repo.get_task(task_id) if self.controller else None
         if task is None:
             return
+        from .tasks import Task
+
+        snapshot_dict = task.to_dict()
+        display_name = task.display_name
 
         def _do() -> None:
             self.controller.delete_task(task_id)
+
+            def _undo() -> None:
+                if self.controller is None:
+                    return
+                self.controller.repo.save_task(Task.from_dict(snapshot_dict))
+                self.refresh_history()
+                self.refresh_home()
+
+            self.record_undo(f"删除任务「{display_name}」", _undo)
             self.refresh_history()
             self.refresh_home()
-            self.toast("任务已删除（案件与快照仍保留在历史中）")
+            self.toast("任务已删除（可点上方「撤销」立即恢复）")
 
         self.confirm(
             "删除核算任务",
-            f"确定删除「{task.display_name}」吗？\n删除只移除任务进度，已保存的案件与快照不会丢失。",
+            f"确定删除「{display_name}」吗？\n删除只移除任务进度，已保存的案件与快照不会丢失；删除后支持撤销。",
             _do,
         )
 
@@ -146,9 +159,23 @@ class HomeMixin:
     def clear_history_search(self) -> None:
         if self.sm is None:
             return
-        self.sm.get_screen("history").ids.search_input.text = ""
+        screen = self.sm.get_screen("history")
+        prev = screen.ids.search_input.text.strip() or getattr(self, "_history_keyword", "")
+        if not prev:
+            return
+        screen.ids.search_input.text = ""
         self._history_keyword = ""
         self.refresh_history()
+
+        def _undo() -> None:
+            if self.sm is None:
+                return
+            self.sm.get_screen("history").ids.search_input.text = prev
+            self._history_keyword = prev
+            self.refresh_history()
+
+        self.record_undo(f"清空历史筛选（{prev}）", _undo)
+        self.toast("已清空搜索条件（可点「撤销」恢复）")
 
     def refresh_history(self) -> None:
         if self.sm is None or self.controller is None or not self.sm.has_screen("history"):
@@ -160,8 +187,10 @@ class HomeMixin:
         grid.clear_widgets()
         if not tasks:
             grid.add_widget(InfoRow(text="没有匹配的核算记录。换个关键词，或回首页新建核算。"))
+        btn_h = max(dp(40), self.btn_sm_h)
+        del_w = dp(96) if self.elder_mode else dp(84)
         for task in tasks[:40]:
-            card = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+            card = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
             card.bind(minimum_height=card.setter("height"))
             btn = RowButton(
                 text=f"{task.display_name}　{task.status_label}\n"
@@ -169,10 +198,10 @@ class HomeMixin:
                 f"到位 {format_money(task.amount)} 元 · 更新 {task.updated_at.replace('T', ' ')}"
             )
             btn.bind(on_release=lambda _b, tid=task.id: self.open_task_ui(tid))
-            ops = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
-            copy_btn = GhostButton(text="复制为新任务", height=dp(40))
+            ops = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+            copy_btn = GhostButton(text="复制为新任务", height=btn_h)
             copy_btn.bind(on_release=lambda _b, tid=task.id: self.choose_copy_options(tid))
-            del_btn = DangerButton(text="删除", height=dp(40), size_hint_x=None, width=dp(84))
+            del_btn = DangerButton(text="删除", height=btn_h, size_hint_x=None, width=del_w)
             del_btn.bind(on_release=lambda _b, tid=task.id: self.delete_task_ui(tid))
             ops.add_widget(copy_btn)
             ops.add_widget(del_btn)
@@ -391,6 +420,7 @@ class HomeMixin:
         if not self.controller or self.sm is None:
             return
         from ..core.settlement import ALLOCATION_ORDER_OPTIONS
+        from . import theme
 
         s = self.sm.get_screen("settings")
         cfg = self.controller.settings()
@@ -402,6 +432,15 @@ class HomeMixin:
         order_map = dict(ALLOCATION_ORDER_OPTIONS)
         s.ids.alloc_order.text = order_map.get(order_val, ALLOCATION_ORDER_OPTIONS[0][1])
         s.ids.accent_spinner.text = self.accent_label(cfg.get("ui_accent"))
+        if "a11y_status_hint" in s.ids:
+            mode_txt = "长辈友好模式" if self.elder_mode else "标准模式"
+            tier_txt = theme.font_tier_label(self.font_tier)
+            hc_txt = "高对比度已开启" if self.high_contrast else "默认对比度"
+            voice_txt = "离线语音已开启" if self.voice_help_enabled else "离线语音已关闭"
+            sys_pct = int(round(float(self.system_font_scale or 1.0) * 100))
+            s.ids.a11y_status_hint.text = (
+                f"当前：{mode_txt} · {tier_txt}字体 · {hc_txt} · {voice_txt}（已适配系统缩放 {sys_pct}% 与 TalkBack；全程纯离线）。"
+            )
 
     def save_settings(self) -> None:
         if not self.controller or self.sm is None:
@@ -428,27 +467,29 @@ class HomeMixin:
             return
         from .ui_base import FormInput
 
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_md)
         old_pw = FormInput(hint_text="原口令", password=True)
         new_pw1 = FormInput(hint_text="新口令（至少 6 位）", password=True)
         new_pw2 = FormInput(hint_text="确认新口令", password=True)
+        old_pw.next_focus_widget = new_pw1
+        new_pw1.next_focus_widget = new_pw2
         msg_lbl = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(12),
+            font_size=self.fs_hint,
             color=self.c_danger,
             size_hint_y=None,
             height=dp(30),
         )
         for widget in (old_pw, new_pw1, new_pw2, msg_lbl):
             box.add_widget(widget)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        ok = PrimaryButton(text="确认修改", height=dp(44))
-        cancel = GhostButton(text="取消", height=dp(44))
+        btns = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
+        ok = PrimaryButton(text="确认修改", height=self.btn_sm_h)
+        cancel = GhostButton(text="取消", height=self.btn_sm_h)
         btns.add_widget(ok)
         btns.add_widget(cancel)
         box.add_widget(btns)
-        popup = Popup(title="修改存储口令", content=box, size_hint=(0.95, 0.62), title_size=dp(15))
+        popup = Popup(title="修改存储口令", content=box, size_hint=(0.95, 0.68), title_size=self.fs_title)
 
         def _submit(*_args) -> None:
             if new_pw1.text != new_pw2.text:
@@ -469,11 +510,11 @@ class HomeMixin:
     def open_lpr_manager(self) -> None:
         if not self.require_login():
             return
-        from .ui_base import FormInput, FormSpinner  # noqa: F401
+        from .ui_base import FormInput, FormSpinner, MoneyInput  # noqa: F401
 
-        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         sv = ScrollView(do_scroll_x=False)
-        grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
+        grid = GridLayout(cols=1, spacing=self.gap_sm, size_hint_y=None)
         grid.bind(minimum_height=grid.setter("height"))
         sv.add_widget(grid)
 
@@ -482,44 +523,73 @@ class HomeMixin:
             entries = list(reversed(self.controller.lpr_entries()))
             if not entries:
                 grid.add_widget(InfoRow(text="LPR 表为空，请至少录入一条（如 2026-01-20 / 2.95）。"))
+            row_h = max(dp(42), self.btn_sm_h)
             for entry in entries:
-                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
+                row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
                 five = f" / 5Y:{float(entry.five_year) * 100:.2f}%" if entry.five_year else ""
                 lbl = Label(
                     text=f"{entry.effective_date}　1Y:{float(entry.one_year) * 100:.2f}%{five}",
                     font_name=self.font_name,
-                    font_size=dp(12),
+                    font_size=self.fs_label,
                     color=self.c_text,
                     halign="left",
                     valign="middle",
                 )
                 lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
-                del_btn = GhostButton(text="删", size_hint_x=None, width=dp(52), height=dp(36))
-                del_btn.bind(
-                    on_release=lambda _b, d=entry.effective_date: (
-                        self.controller.delete_lpr_entry(d),
-                        _reload(),
+                del_btn = DangerButton(text="删除", size_hint_x=None, width=dp(72) if self.elder_mode else dp(58), height=row_h)
+
+                def _ask_del(_b, ent=entry) -> None:
+                    d_str = ent.effective_date
+                    one_pct = f"{float(ent.one_year) * 100:.4f}".rstrip("0").rstrip(".")
+                    five_pct = (
+                        f"{float(ent.five_year) * 100:.4f}".rstrip("0").rstrip(".")
+                        if ent.five_year is not None
+                        else None
                     )
-                )
+
+                    def _do_del() -> None:
+                        self.controller.delete_lpr_entry(d_str)
+                        _reload()
+
+                        def _undo() -> None:
+                            if self.controller is None:
+                                return
+                            d_obj = parse_date(d_str, "生效日")
+                            if d_obj is not None:
+                                self.controller.upsert_lpr_entry(d_obj, one_pct, five_pct)
+
+                        self.record_undo(f"删除 LPR（{d_str}）", _undo)
+                        self.toast(f"已删除 {d_str} 的 LPR 记录（可撤销）")
+
+                    self.confirm("删除 LPR 记录", f"确定删除生效日为 {d_str} 的 LPR 参数吗？", _do_del)
+
+                del_btn.bind(on_release=_ask_del)
                 row.add_widget(lbl)
                 row.add_widget(del_btn)
                 grid.add_widget(row)
 
         _reload()
         box.add_widget(sv)
+        date_row = BoxLayout(size_hint_y=None, height=max(self.input_h, self.btn_sm_h), spacing=self.gap_sm)
         ed_date = FormInput(hint_text="生效日 YYYY-MM-DD")
-        add_row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
-        ed_1y = FormInput(hint_text="1年期%", input_type="number", input_filter="float")
-        ed_5y = FormInput(hint_text="5年期%(可空)", input_type="number", input_filter="float")
+        pick_d = GhostButton(text="选日期", size_hint_x=None, width=dp(90) if self.elder_mode else dp(72), height=max(self.input_h, self.btn_sm_h))
+        pick_d.bind(on_release=lambda *_: self.open_date_picker(ed_date))
+        date_row.add_widget(ed_date)
+        date_row.add_widget(pick_d)
+
+        add_row = BoxLayout(size_hint_y=None, height=self.input_h, spacing=self.gap_sm)
+        ed_1y = MoneyInput(hint_text="1年期%，如 3.0", max_decimals=4)
+        ed_5y = MoneyInput(hint_text="5年期%(可空)", max_decimals=4)
+        ed_1y.next_focus_widget = ed_5y
         add_row.add_widget(ed_1y)
         add_row.add_widget(ed_5y)
-        msg_lbl = Label(text="", font_name=self.font_name, font_size=dp(12), color=self.c_danger, size_hint_y=None, height=dp(26))
-        box.add_widget(ed_date)
+        msg_lbl = Label(text="", font_name=self.font_name, font_size=self.fs_hint, color=self.c_danger, size_hint_y=None, height=dp(28))
+        box.add_widget(date_row)
         box.add_widget(add_row)
         box.add_widget(msg_lbl)
-        btn_row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_add = PrimaryButton(text="新增/更新", height=dp(44))
-        b_close = GhostButton(text="关闭", height=dp(44))
+        btn_row = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
+        b_add = PrimaryButton(text="新增/更新", height=self.btn_sm_h)
+        b_close = GhostButton(text="关闭", height=self.btn_sm_h)
         btn_row.add_widget(b_add)
         btn_row.add_widget(b_close)
         box.add_widget(btn_row)
@@ -528,7 +598,7 @@ class HomeMixin:
             try:
                 d = parse_date(ed_date.text, "生效日")
                 if d is None:
-                    raise ValueError("请填写生效日")
+                    raise ValueError("请填写或选择生效日")
                 self.controller.upsert_lpr_entry(d, ed_1y.text.strip(), ed_5y.text.strip() or None)
                 ed_date.text = ""
                 ed_1y.text = ""
@@ -538,7 +608,7 @@ class HomeMixin:
             except Exception as exc:
                 msg_lbl.text = str(exc)
 
-        popup = Popup(title="LPR 参数维护（单位：%）", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        popup = Popup(title="LPR 参数维护（单位：%）", content=box, size_hint=(0.95, 0.92), title_size=self.fs_title)
         b_add.bind(on_release=_on_add)
         b_close.bind(on_release=lambda *_: popup.dismiss())
         popup.open()

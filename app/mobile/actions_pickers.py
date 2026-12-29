@@ -87,10 +87,12 @@ class PickerMixin:
     """通用弹窗选择与计算明细弹窗（由 ExecFundApp 组装）。"""
 
     def _picker_label(self, text: str = "", *, color=None, size: float = 11.5, bold: bool = False) -> Label:
+        scale = max(1.0, float(getattr(self, "ui_scale", 1.0) or 1.0))
+        scaled_size = min(size * scale, 19.5)
         lbl = Label(
             text=text,
             font_name=self.font_name,
-            font_size=dp(size),
+            font_size=dp(scaled_size),
             bold=bold,
             color=color or self.c_text,
             size_hint_y=None,
@@ -98,7 +100,7 @@ class PickerMixin:
             valign="top",
         )
         lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(6), dp(80)), None)))
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(20), ts[1] + dp(6))))
         return lbl
 
     # ---------- 通用单选弹窗（点选即自动回填，无需二次确认） ----------
@@ -112,22 +114,26 @@ class PickerMixin:
         searchable: bool = False,
         on_pick: Callable[[str], None] | None = None,
     ) -> Popup:
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        gap = getattr(self, "gap_sm", dp(6))
+        in_h = getattr(self, "input_h", dp(46))
+        btn_h = getattr(self, "btn_sm_h", dp(44))
+        t_size = getattr(self, "fs_title", dp(16))
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=gap)
         if subtitle:
-            box.add_widget(self._picker_label(subtitle, color=self.c_muted, size=11))
+            box.add_widget(self._picker_label(subtitle, color=self.c_muted, size=11.5))
         use_search = searchable or len(options) >= 6
-        search = FormInput(hint_text="输入关键词筛选…", size_hint_y=None, height=dp(42)) if use_search else None
+        search = FormInput(hint_text="输入关键词筛选…", size_hint_y=None, height=in_h) if use_search else None
         if search is not None:
             box.add_widget(search)
         scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
-        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=gap)
         grid.bind(minimum_height=grid.setter("height"))
         scroll.add_widget(grid)
         box.add_widget(scroll)
-        close_btn = GhostButton(text="取消", height=dp(42))
+        close_btn = GhostButton(text="取消", height=btn_h)
         box.add_widget(close_btn)
 
-        popup = Popup(title=title, content=box, size_hint=(0.95, 0.84), title_size=dp(15))
+        popup = Popup(title=title, content=box, size_hint=(0.96, 0.88), title_size=t_size)
 
         def _render(*_args) -> None:
             grid.clear_widgets()
@@ -259,27 +265,31 @@ class PickerMixin:
         current_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
         state: dict[str, Any] = {"selected": set(current_ids), "only_current_debtor": bool(cur_debtor)}
 
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        gap = getattr(self, "gap_sm", dp(6))
+        in_h = getattr(self, "input_h", dp(46))
+        btn_h = getattr(self, "btn_sm_h", dp(44))
+        t_size = getattr(self, "fs_title", dp(16))
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=gap)
         box.add_widget(
             self._picker_label(
                 "勾选本次要参与分配的案件（不会因同时录入就自动合并，不同被执行人不能直接混算）。点右侧「详情」可看每笔债权与余额。",
                 color=self.c_muted,
-                size=11,
+                size=11.5,
             )
         )
-        search = FormInput(hint_text="搜索案号 / 申请执行人 / 被执行人", size_hint_y=None, height=dp(42))
+        search = FormInput(hint_text="搜索案号 / 申请执行人 / 被执行人", size_hint_y=None, height=in_h)
         scope_btn = GhostButton(
             text=f"当前筛选：仅看「{cur_debtor}」（点此看全部案件）" if cur_debtor else "当前显示：全部已有案件",
-            height=dp(38),
+            height=btn_h,
         )
         scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
-        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=gap)
         grid.bind(minimum_height=grid.setter("height"))
         scroll.add_widget(grid)
-        msg = self._picker_label("", color=self.c_warn, size=11)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        ok_btn = PrimaryButton(text="应用已选案件", height=dp(44))
-        close_btn = GhostButton(text="取消", height=dp(44), size_hint_x=None, width=dp(84))
+        msg = self._picker_label("", color=self.c_warn, size=11.5)
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=gap)
+        ok_btn = PrimaryButton(text="应用已选案件", height=btn_h)
+        close_btn = GhostButton(text="取消", height=btn_h, size_hint_x=None, width=dp(96) if getattr(self, "elder_mode", False) else dp(84))
         btns.add_widget(ok_btn)
         btns.add_widget(close_btn)
 
@@ -289,7 +299,7 @@ class PickerMixin:
         box.add_widget(scroll)
         box.add_widget(msg)
         box.add_widget(btns)
-        popup = Popup(title="选择参与本次核算的案件", content=box, size_hint=(0.96, 0.92), title_size=dp(15))
+        popup = Popup(title="选择参与本次核算的案件", content=box, size_hint=(0.96, 0.92), title_size=t_size)
 
         def _update_msg() -> None:
             ids = sorted(state["selected"])
@@ -318,22 +328,23 @@ class PickerMixin:
                 grid.add_widget(InfoRow(text="没有符合条件的案件，可清空搜索词或切换查看全部案件。"))
                 _update_msg()
                 return
+            det_w = dp(76) if getattr(self, "elder_mode", False) else dp(60)
             for row in rows:
                 cid = row["id"]
                 case_obj = self.controller.case(cid)
                 has_prio = bool(case_obj and any(not cl.priority.is_none for cl in case_obj.claims))
                 mark = "☑" if cid in state["selected"] else "☐"
                 prio_tag = " [优先权]" if has_prio else ""
-                line = BoxLayout(size_hint_y=None, spacing=dp(6))
+                line = BoxLayout(size_hint_y=None, spacing=gap)
                 pick_btn = RowButton(
                     text=(
                         f"{mark} {row['case_no']} · {row['debtor'] or '未填被执行人'}{prio_tag}\n"
                         f"债权人：{row['creditors']}｜余额约 {row['balance']} 元"
                     )
                 )
-                detail_btn = GhostButton(text="详情", size_hint_x=None, width=dp(58), height=dp(44))
-                line.height = max(dp(58), pick_btn.height)
-                pick_btn.bind(height=lambda w, h, ln=line: setattr(ln, "height", max(dp(56), h)))
+                detail_btn = GhostButton(text="详情", size_hint_x=None, width=det_w, height=btn_h)
+                line.height = max(dp(58), btn_h, pick_btn.height)
+                pick_btn.bind(height=lambda w, h, ln=line, bh=btn_h: setattr(ln, "height", max(dp(56), bh, h)))
 
                 def _toggle(_b, target_id=cid) -> None:
                     if target_id in state["selected"]:

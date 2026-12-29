@@ -18,8 +18,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_home()
@@ -32,69 +33,122 @@ KV_TASK = """
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 Card:
-                    FieldLabel:
-                        text: "本次核算名称（必填）"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(tn_name_lbl.height, tn_name_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tn_name_lbl
+                            text: "本次核算名称（必填）"
+                        HelpBtn:
+                            id: tn_name_help
+                            text: "说明"
+                            on_release: app.open_field_help("task_name")
                     FormInput:
                         id: name
                         hint_text: "如：2026年1月张某执行款分配"
+                        next_focus_widget: debtor
+                        a11y_label: "本次核算名称输入框"
                         on_text: app.on_task_field("name", self.text)
-                    FieldLabel:
-                        text: "被执行人（必填）"
+                    FieldError:
+                        id: task_name_err
+                        text: ""
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(46)
-                        spacing: dp(6)
+                        height: max(tn_debtor_lbl.height, tn_debtor_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tn_debtor_lbl
+                            text: "被执行人（必填）"
+                        HelpBtn:
+                            id: tn_debtor_help
+                            text: "说明"
+                            on_release: app.open_field_help("task_debtor")
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(app.input_h, app.btn_sm_h)
+                        spacing: app.gap_sm
                         FormInput:
                             id: debtor
                             hint_text: "姓名或单位全称"
+                            next_focus_widget: amount
+                            a11y_label: "被执行人输入框"
                             on_text: app.on_task_field("debtor", self.text)
                         GhostButton:
                             text: "选已有"
                             size_hint_x: None
-                            width: dp(76)
-                            height: dp(46)
+                            width: dp(92) if app.elder_mode else dp(76)
+                            height: max(app.input_h, app.btn_sm_h)
                             on_release: app.open_task_debtor_picker()
+                    FieldError:
+                        id: task_debtor_err
+                        text: ""
                     FieldHint:
                         text: "点「选已有」可直接选择本机已录入的被执行人，免去重复输入；第 2 步可逐一勾选案件。"
                 Card:
-                    FieldLabel:
-                        text: "本次到位执行款（元）"
-                    FormInput:
-                        id: amount
-                        input_type: "number"
-                        input_filter: "float"
-                        hint_text: "如 60000；仅有标的物处置款可填 0"
-                        on_text: app.on_task_field("amount", self.text)
-                    FieldHint:
-                        text: "填本次真正到账的普通执行款；如仅有房产/车辆等拍卖变卖款可填 0，不要填未到账的评估价。"
-                    FieldLabel:
-                        text: "核算截止日期"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(46)
-                        spacing: dp(6)
+                        height: max(tn_amt_lbl.height, tn_amt_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tn_amt_lbl
+                            text: "本次到位执行款（元）"
+                        HelpBtn:
+                            id: tn_amt_help
+                            text: "说明"
+                            on_release: app.open_field_help("fund_amount")
+                    MoneyInput:
+                        id: amount
+                        hint_text: "只填数字，如 60000；仅有标的物处置款填 0"
+                        next_focus_widget: cutoff
+                        a11y_label: "本次到位执行款输入框，单位元"
+                        on_text: app.on_task_field("amount", self.text)
+                    FieldError:
+                        id: task_amount_err
+                        text: ""
+                    FieldHint:
+                        text: "填本次真正到账的普通执行款；如仅有房产/车辆等拍卖变卖款可填 0，不要填未到账的评估价。"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(tn_cut_lbl.height, tn_cut_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tn_cut_lbl
+                            text: "核算截止日期"
+                        HelpBtn:
+                            id: tn_cut_help
+                            text: "说明"
+                            on_release: app.open_field_help("quick_cutoff")
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(app.input_h, app.btn_sm_h)
+                        spacing: app.gap_sm
                         FormInput:
                             id: cutoff
-                            hint_text: "YYYY-MM-DD（默认今天）"
+                            hint_text: "点右侧「选日期」（默认今天）"
+                            a11y_label: "核算截止日期输入框"
                             on_text: app.on_task_field("cutoff", self.text)
                         GhostButton:
                             text: "选日期"
                             size_hint_x: None
-                            width: dp(72)
-                            height: dp(46)
+                            width: dp(92) if app.elder_mode else dp(74)
+                            height: max(app.input_h, app.btn_sm_h)
                             on_release: app.open_date_picker(cutoff)
+                    FieldError:
+                        id: task_cutoff_err
+                        text: ""
                     FieldHint:
-                        text: "一般填执行款到账日或评议日，利息算到这一天为止。"
+                        text: "一般填执行款到账日或评议日，利息算到这一天为止；建议点「选日期」从日历挑选。"
                 Card:
                     FieldLabel:
                         text: "备注（选填）"
                     FormTextArea:
                         id: note
-                        height: dp(72)
+                        height: dp(92) if app.elder_mode else dp(72)
                         hint_text: "如：本次为第一次分配，剩余款项待下次处理"
                         on_text: app.on_task_field("note", self.text)
         StepActionBar:
@@ -116,8 +170,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_task_new()
@@ -126,21 +181,22 @@ KV_TASK = """
         HintBar:
             id: step_tag
             text: "第 2/6 步 · 添加案件与债权"
+        UndoBar:
         Label:
             id: case_summary
             text: "本次核算还没有案件"
             font_name: app.font_name
-            font_size: dp(11.5)
+            font_size: app.fs_hint
             color: app.c_muted
             size_hint_y: None
-            height: self.texture_size[1] + dp(2)
+            height: self.texture_size[1] + dp(4)
             text_size: self.width, None
             halign: "left"
         ScrollView:
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 GhostButton:
@@ -148,21 +204,24 @@ KV_TASK = """
                     on_release: app.open_case_picker()
                 BoxLayout:
                     size_hint_y: None
-                    height: dp(44)
-                    spacing: dp(6)
+                    height: max(app.btn_sm_h, tc_add_btn.height, tc_batch_btn.height, tc_copy_btn.height)
+                    spacing: app.gap_sm
                     GhostButton:
+                        id: tc_add_btn
                         text: "手动添加"
                         on_release: app.manual_add_case()
                     GhostButton:
+                        id: tc_batch_btn
                         text: "批量粘贴"
                         on_release: app.open_batch_import()
                     GhostButton:
+                        id: tc_copy_btn
                         text: "从历史复制"
                         on_release: app.open_copy_from_history()
                 GridLayout:
                     id: case_list
                     cols: 1
-                    spacing: dp(8)
+                    spacing: app.gap_md
                     size_hint_y: None
                     height: self.minimum_height
         StepActionBar:
@@ -184,8 +243,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_task_cases()
@@ -194,47 +254,83 @@ KV_TASK = """
         HintBar:
             id: step_tag
             text: "第 3/6 步 · 输入执行款"
+        UndoBar:
         ScrollView:
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 Card:
-                    FieldLabel:
-                        text: "本次普通到账执行款（元）"
-                    FormInput:
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(tf_amt_lbl.height, tf_amt_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tf_amt_lbl
+                            text: "本次普通到账执行款（元）"
+                        HelpBtn:
+                            id: tf_amt_help
+                            text: "说明"
+                            on_release: app.open_field_help("fund_amount")
+                    MoneyInput:
                         id: fund_amount
-                        input_type: "number"
-                        input_filter: "float"
-                        hint_text: "如 60000；仅有标的物处置款可填 0"
+                        hint_text: "只填数字，如 60000；仅有标的物处置款填 0"
+                        next_focus_widget: fund_fee
+                        a11y_label: "本次普通到账执行款输入框"
                         on_text: app.on_task_field("amount", self.text)
+                    FieldError:
+                        id: fund_amount_err
+                        text: ""
                     FieldHint:
                         id: fund_amount_hint
                         text: "填除标的物处置款以外的实际到账/扣划款（可填 0）；与下方逐笔普通资金来源互斥、不会叠加，且须人工核实后方可正式导出。"
-                    FieldLabel:
-                        text: "执行费用（元）"
-                    FormInput:
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(tf_fee_lbl.height, tf_fee_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tf_fee_lbl
+                            text: "执行费用（元）"
+                        HelpBtn:
+                            id: tf_fee_help
+                            text: "说明"
+                            on_release: app.open_field_help("quick_fee")
+                    MoneyInput:
                         id: fund_fee
-                        input_type: "number"
-                        input_filter: "float"
                         hint_text: "没有就填 0，如 500"
+                        next_focus_widget: fund_other
+                        a11y_label: "执行费用输入框"
                         on_text: app.on_task_field("execution_fee", self.text)
+                    FieldError:
+                        id: fund_fee_err
+                        text: ""
                     FieldHint:
                         text: "法院应先行扣除的执行费，没有填 0；别重复扣掉已扣除的费用。"
                     FieldLabel:
                         text: "其他依法需要扣除的费用（元）"
-                    FormInput:
+                    MoneyInput:
                         id: fund_other
-                        input_type: "number"
-                        input_filter: "float"
                         hint_text: "没有就保留 0"
+                        a11y_label: "其他依法需要扣除的费用输入框"
                         on_text: app.on_task_field("other_fees", self.text)
+                    FieldError:
+                        id: fund_other_err
+                        text: ""
                     FieldHint:
                         text: "如评估费、拍卖费、保管费等；费用按全部已确认资金来源核验，执行费先行扣除。"
-                    FieldLabel:
-                        text: "分配计算模式（按已识别规则与程序条件确定）"
+                    BoxLayout:
+                        size_hint_y: None
+                        height: max(tf_mode_lbl.height, tf_mode_help.height)
+                        spacing: app.gap_sm
+                        FieldLabel:
+                            id: tf_mode_lbl
+                            text: "分配计算模式（按已识别规则与程序条件确定）"
+                        HelpBtn:
+                            id: tf_mode_help
+                            text: "说明"
+                            on_release: app.open_field_help("quick_mode")
                     InfoRow:
                         id: fund_mode_guide
                         text: "系统会先识别被执行人主体类型、参与分配条件与优先权，再提示适用方式。"
@@ -245,8 +341,8 @@ KV_TASK = """
                             text: "是否符合参与分配条件？（自然人/其他组织多笔普通债权须先核实）"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(40)
-                            spacing: dp(6)
+                            height: max(app.pill_h, fund_part_yes.height, fund_part_no.height, fund_part_unknown.height)
+                            spacing: app.gap_sm
                             ChoicePill:
                                 id: fund_part_yes
                                 text: "符合参与分配"
@@ -264,8 +360,8 @@ KV_TASK = """
                                 on_release: app.set_fund_participation_status("unknown")
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(46)
-                        spacing: dp(6)
+                        height: max(app.input_h, app.btn_sm_h)
+                        spacing: app.gap_sm
                         FormSpinner:
                             id: fund_mode
                             text: "按债权比例分配"
@@ -274,8 +370,8 @@ KV_TASK = """
                         GhostButton:
                             text: "查看依据"
                             size_hint_x: None
-                            width: dp(84)
-                            height: dp(46)
+                            width: dp(100) if app.elder_mode else dp(84)
+                            height: max(app.input_h, app.btn_sm_h)
                             on_release: app.open_fund_mode_picker()
                     FieldHint:
                         id: fund_mode_hint
@@ -287,8 +383,8 @@ KV_TASK = """
                         text: "如：房产/车辆等标的物处置款、来源不明款项、多个被执行人、分别登记多笔资金来源。"
                     BoxLayout:
                         size_hint_y: None
-                        height: dp(42)
-                        spacing: dp(6)
+                        height: max(app.pill_h, fund_sp_no.height, fund_sp_yes.height, fund_sp_unknown.height)
+                        spacing: app.gap_sm
                         ChoicePill:
                             id: fund_sp_no
                             text: "没有"
@@ -310,14 +406,25 @@ KV_TASK = """
                     CollapsibleBox:
                         id: special_box
                         open: root.special_open
-                        FieldLabel:
-                            text: "来源或归属尚未明确的款项（元）"
-                        FormInput:
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(tf_unk_lbl.height, tf_unk_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: tf_unk_lbl
+                                text: "来源或归属尚未明确的款项（元）"
+                            HelpBtn:
+                                id: tf_unk_help
+                                text: "说明"
+                                on_release: app.open_field_help("fund_unknown")
+                        MoneyInput:
                             id: fund_unknown
-                            input_type: "number"
-                            input_filter: "float"
                             hint_text: "没有就填 0"
+                            a11y_label: "来源不明款项输入框"
                             on_text: app.on_task_field("unknown_fund_amount", self.text)
+                        FieldError:
+                            id: fund_unknown_err
+                            text: ""
                         FieldHint:
                             text: "来源不明的款项不参与任何分配，并阻断正式导出，需核实后再改填到明确的款项或标的物。"
                         SectionHead:
@@ -326,40 +433,41 @@ KV_TASK = """
                             id: asset_summary
                             text: "尚未录入执行标的物；如有房产、车辆、股权等处置款，请逐项添加。"
                             font_name: app.font_name
-                            font_size: dp(11)
+                            font_size: app.fs_hint
                             color: app.c_muted
                             size_hint_y: None
-                            height: self.texture_size[1] + dp(2)
+                            height: self.texture_size[1] + dp(4)
                             text_size: self.width, None
                             halign: "left"
                         GridLayout:
                             id: asset_list
                             cols: 1
-                            spacing: dp(6)
+                            spacing: app.gap_sm
                             size_hint_y: None
                             height: self.minimum_height
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(42)
-                            spacing: dp(6)
+                            height: max(app.btn_sm_h, tf_add_asset_btn.height, tf_lia_btn.height)
+                            spacing: app.gap_sm
                             GhostButton:
+                                id: tf_add_asset_btn
                                 text: "＋ 添加标的物"
                                 on_release: app.open_asset_form()
                             GhostButton:
+                                id: tf_lia_btn
                                 text: "责任关系（多被执行人）"
                                 on_release: app.open_liability_form()
                         GhostButton:
                             text: "资金来源明细（多被执行人 / 逐笔核实）"
-                            height: dp(42)
                             on_release: app.open_fund_source_form()
                         Label:
                             id: asset_msg
                             text: ""
                             font_name: app.font_name
-                            font_size: dp(11)
+                            font_size: app.fs_hint
                             color: app.c_warn
                             size_hint_y: None
-                            height: self.texture_size[1] + dp(2)
+                            height: self.texture_size[1] + dp(4)
                             text_size: self.width, None
                             halign: "left"
                         FieldHint:
@@ -372,12 +480,21 @@ KV_TASK = """
                     CollapsibleBox:
                         id: adv_box
                         open: root.adv_open
-                        FieldLabel:
-                            text: "分配基数"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(46)
-                            spacing: dp(6)
+                            height: max(tf_basis_lbl.height, tf_basis_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: tf_basis_lbl
+                                text: "分配基数"
+                            HelpBtn:
+                                id: tf_basis_help
+                                text: "说明"
+                                on_release: app.open_field_help("quick_basis")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(app.input_h, app.btn_sm_h)
+                            spacing: app.gap_sm
                             FormSpinner:
                                 id: fund_basis
                                 text: "按判决确定的金钱债务（分段清偿加倍利息）"
@@ -385,15 +502,24 @@ KV_TASK = """
                             GhostButton:
                                 text: "选基数"
                                 size_hint_x: None
-                                width: dp(74)
-                                height: dp(46)
+                                width: dp(92) if app.elder_mode else dp(74)
+                                height: max(app.input_h, app.btn_sm_h)
                                 on_release: app.open_fund_basis_picker()
-                        FieldLabel:
-                            text: "费用所属案号（可选）"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(46)
-                            spacing: dp(6)
+                            height: max(tf_fc_lbl.height, tf_fc_help.height)
+                            spacing: app.gap_sm
+                            FieldLabel:
+                                id: tf_fc_lbl
+                                text: "费用所属案号（可选）"
+                            HelpBtn:
+                                id: tf_fc_help
+                                text: "说明"
+                                on_release: app.open_field_help("fee_case_no")
+                        BoxLayout:
+                            size_hint_y: None
+                            height: max(app.input_h, app.btn_sm_h)
+                            spacing: app.gap_sm
                             FormInput:
                                 id: fee_case_no
                                 hint_text: "仅一个案件承担费用时填写"
@@ -401,47 +527,52 @@ KV_TASK = """
                             GhostButton:
                                 text: "选案号"
                                 size_hint_x: None
-                                width: dp(74)
-                                height: dp(46)
+                                width: dp(92) if app.elder_mode else dp(74)
+                                height: max(app.input_h, app.btn_sm_h)
                                 on_release: app.open_fee_case_picker()
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(40)
+                            height: max(dp(42), pf_lbl.texture_size[1] + dp(12))
                             spacing: dp(4)
                             CheckBox:
                                 id: priority_first
                                 active: True
                                 size_hint_x: None
-                                width: dp(34)
+                                width: dp(40) if app.elder_mode else dp(34)
                                 color: app.a_main
                             Label:
+                                id: pf_lbl
                                 text: "优先债权先行受偿"
                                 font_name: app.font_name
-                                font_size: dp(12)
+                                font_size: app.fs_label
                                 color: app.c_text
                                 halign: "left"
                                 valign: "middle"
-                                text_size: self.size
+                                text_size: self.width, None
+                            HelpBtn:
+                                text: "说明"
+                                on_release: app.open_field_help("priority_first")
                         FieldHint:
                             id: priority_first_hint
                             text: "标的物模式下依法须就对应标的物优先清偿有效优先权，不可关闭。"
                         BoxLayout:
                             size_hint_y: None
-                            height: dp(40)
+                            height: max(dp(42), fo_lbl.texture_size[1] + dp(12))
                             spacing: dp(4)
                             CheckBox:
                                 id: fee_offsets
                                 size_hint_x: None
-                                width: dp(34)
+                                width: dp(40) if app.elder_mode else dp(34)
                                 color: app.a_main
                             Label:
+                                id: fo_lbl
                                 text: "费用冲抵对应债权"
                                 font_name: app.font_name
-                                font_size: dp(12)
+                                font_size: app.fs_label
                                 color: app.c_text
                                 halign: "left"
                                 valign: "middle"
-                                text_size: self.size
+                                text_size: self.width, None
                 AlertBanner:
                     id: fund_msg
                     level: "danger"
@@ -451,8 +582,8 @@ KV_TASK = """
                 text: "上一步"
                 on_release: app.goto_task_cases()
             PrimaryButton:
-                text: "开始核算"
-                on_release: app.run_compute()
+                text: "核对金额并核算"
+                on_release: app.confirm_and_run_compute()
         StatusLabel:
             id: status
 
@@ -465,8 +596,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_task_fund()
@@ -480,9 +612,9 @@ KV_TASK = """
             text: "尚未核算"
         Label:
             id: progress
-            text: "点上一步「开始核算」，系统自动算出可分配总额、各案件分配额、清偿比例与剩余余额。"
+            text: "点上一步「核对金额并核算」，系统自动算出可分配总额、各案件分配额、清偿比例与剩余余额。"
             font_name: app.font_name
-            font_size: dp(11.5)
+            font_size: app.fs_hint
             color: app.c_muted
             size_hint_y: None
             height: self.texture_size[1] + dp(4)
@@ -496,18 +628,17 @@ KV_TASK = """
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(6)
+                spacing: app.gap_sm
                 size_hint_y: None
                 height: self.minimum_height
                 GridLayout:
                     id: result_list
                     cols: 1
-                    spacing: dp(6)
+                    spacing: app.gap_sm
                     size_hint_y: None
                     height: self.minimum_height
                 GhostButton:
                     text: "查看详细计算过程（本金 / 利息 / 抵充 / 依据）"
-                    height: dp(42)
                     on_release: app.open_calc_process_popup()
         StepActionBar:
             GhostButton:
@@ -528,8 +659,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_task_compute()
@@ -542,17 +674,17 @@ KV_TASK = """
             id: review_summary
             text: ""
             font_name: app.font_name
-            font_size: dp(11.5)
+            font_size: app.fs_hint
             color: app.c_muted
             size_hint_y: None
-            height: self.texture_size[1] + dp(2)
+            height: self.texture_size[1] + dp(4)
             text_size: self.width, None
             halign: "left"
         ScrollView:
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 Card:
@@ -562,7 +694,7 @@ KV_TASK = """
                         id: fund_verify_status
                         text: "尚未核实资金来源"
                         font_name: app.font_name
-                        font_size: dp(11.5)
+                        font_size: app.fs_hint
                         color: app.c_text
                         size_hint_y: None
                         height: self.texture_size[1] + dp(4)
@@ -574,7 +706,6 @@ KV_TASK = """
                     GhostButton:
                         id: fund_verify_btn
                         text: "确认普通到账资金已核实"
-                        height: dp(42)
                         on_release: app.verify_common_fund_now()
                 Card:
                     SectionHead:
@@ -582,7 +713,7 @@ KV_TASK = """
                     GridLayout:
                         id: fact_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -592,7 +723,7 @@ KV_TASK = """
                     GridLayout:
                         id: rule_list
                         cols: 1
-                        spacing: dp(4)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                     FormInput:
@@ -607,7 +738,7 @@ KV_TASK = """
                     GridLayout:
                         id: must_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -617,7 +748,7 @@ KV_TASK = """
                     GridLayout:
                         id: facts_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -627,7 +758,7 @@ KV_TASK = """
                     GridLayout:
                         id: money_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -637,7 +768,7 @@ KV_TASK = """
                     GridLayout:
                         id: warn_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -647,7 +778,7 @@ KV_TASK = """
                     GridLayout:
                         id: passed_list
                         cols: 1
-                        spacing: dp(6)
+                        spacing: app.gap_sm
                         size_hint_y: None
                         height: self.minimum_height
                 Card:
@@ -656,9 +787,10 @@ KV_TASK = """
                     FormInput:
                         id: review_actor
                         hint_text: "复核人姓名或工号（必填）"
+                        next_focus_widget: review_note
                     FormTextArea:
                         id: review_note
-                        height: dp(64)
+                        height: dp(84) if app.elder_mode else dp(64)
                         hint_text: "复核说明（选填，如：已核对判决主文与清偿凭证）"
                     PrimaryButton:
                         text: "复核通过并保存快照"
@@ -689,8 +821,9 @@ KV_TASK = """
             GhostButton:
                 text: "←"
                 size_hint_x: None
-                width: dp(48)
-                height: dp(38)
+                width: dp(56) if app.elder_mode else dp(48)
+                height: max(dp(38), app.btn_sm_h - dp(4))
+                pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
                 on_release: app.goto_task_review()
@@ -706,23 +839,23 @@ KV_TASK = """
             id: export_status
             text: ""
             font_name: app.font_name
-            font_size: dp(11.5)
+            font_size: app.fs_hint
             color: app.c_muted
             size_hint_y: None
-            height: self.texture_size[1] + dp(2)
+            height: self.texture_size[1] + dp(4)
             text_size: self.width, None
             halign: "left"
         ScrollView:
             do_scroll_x: False
             GridLayout:
                 cols: 1
-                spacing: dp(8)
+                spacing: app.gap_md
                 size_hint_y: None
                 height: self.minimum_height
                 PrimaryButton:
                     id: export_btn
                     text: "生成分配材料"
-                    height: dp(54)
+                    height: max(dp(54), app.btn_h + dp(4))
                     on_release: app.generate_materials()
                 GhostButton:
                     text: "系统分享已生成文件"
@@ -735,7 +868,7 @@ KV_TASK = """
                 GridLayout:
                     id: file_list
                     cols: 1
-                    spacing: dp(6)
+                    spacing: app.gap_sm
                     size_hint_y: None
                     height: self.minimum_height
         StepActionBar:

@@ -37,7 +37,7 @@ from ..core.models import (
     LIABILITY_UNKNOWN,
     AssetExpense,
 )
-from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, InfoRow, PrimaryButton, RowButton
+from .ui_base import AppPopup as Popup, DangerButton, FormInput, FormSpinner, GhostButton, InfoRow, MoneyInput, PrimaryButton, RowButton
 from .ui_util import parse_date, parse_money
 
 POLICY_LABELS = ["未确认（暂不分配）", "并入普通分配资金池", "不并入（另行处理）"]
@@ -50,17 +50,19 @@ class AssetsMixin:
 
     # ---------- 通用小部件 ----------
     def _msg_label(self, text: str = "", *, color=None, size: float = 11.5) -> Label:
+        scale = max(1.0, float(getattr(self, "ui_scale", 1.0) or 1.0))
+        scaled = min(size * scale, 19.5)
         lbl = Label(
             text=text,
             font_name=self.font_name,
-            font_size=dp(size),
+            font_size=dp(scaled),
             color=color or self.c_text,
             size_hint_y=None,
             halign="left",
             valign="top",
         )
         lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(6), dp(80)), None)))
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(4)))
+        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(20), ts[1] + dp(6))))
         return lbl
 
     # ---------- 候选案件勾选（P1） ----------
@@ -265,42 +267,38 @@ class AssetsMixin:
             size_hint_y=None,
             height=dp(42),
         )
-        disposal_in = FormInput(
+        disposal_in = MoneyInput(
             text=str(asset.disposal_amount) if asset and asset.disposal_amount is not None else "",
             hint_text="成交价 / 变价金额（可留空）",
-            input_type="number",
-            input_filter="float",
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
-        received_in = FormInput(
+        received_in = MoneyInput(
             text=str(asset.actual_received_amount) if asset and asset.actual_received_amount is not None else "",
             hint_text="实际到账金额（必填）",
-            input_type="number",
-            input_filter="float",
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
-        expense_in = FormInput(
+        expense_in = MoneyInput(
             text=str(asset.expense_total) if asset and asset.expense_total > 0 else "",
             hint_text="评估、拍卖辅助、税费等合计（无则留空）",
-            input_type="number",
-            input_filter="float",
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
+        disposal_in.next_focus_widget = received_in
+        received_in.next_focus_widget = expense_in
         policy_sp = FormSpinner(
             text=POLICY_LABELS[POLICY_VALUES.index(asset.remainder_to_common)] if asset else POLICY_LABELS[0],
             values=POLICY_LABELS,
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
-        note_in = FormInput(text=asset.note if asset else "", hint_text="备注（选填）", size_hint_y=None, height=dp(42))
+        note_in = FormInput(text=asset.note if asset else "", hint_text="备注（选填）", size_hint_y=None, height=self.input_h)
         actor_in = FormInput(
             text=self.controller.repo.get_setting("operator", ""),
             hint_text="核对人（点「保存并确认已核对」时必填）",
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
         for label, widget in (
             ("标的物名称（必填）", name_in),
@@ -318,13 +316,14 @@ class AssetsMixin:
             ("核对人", actor_in),
         ):
             field(label, widget)
-        msg = self._msg_label("", color=self.c_danger, size=11)
+        msg = self._msg_label("", color=self.c_danger, size=11.5)
         box.add_widget(msg)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        save_btn = GhostButton(text="仅保存", height=dp(44))
-        verify_btn = PrimaryButton(text="保存并确认已核对", height=dp(44))
-        del_btn = DangerButton(text="删除", height=dp(44), size_hint_x=None, width=dp(64))
-        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(54))
+        btn_h = max(dp(44), self.btn_sm_h)
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        save_btn = GhostButton(text="仅保存", height=btn_h)
+        verify_btn = PrimaryButton(text="保存并确认已核对", height=btn_h)
+        del_btn = DangerButton(text="删除", height=btn_h, size_hint_x=None, width=dp(74) if self.elder_mode else dp(64))
+        close_btn = GhostButton(text="关闭", height=btn_h, size_hint_x=None, width=dp(68) if self.elder_mode else dp(56))
         btns.add_widget(save_btn)
         btns.add_widget(verify_btn)
         if asset is not None:
@@ -335,7 +334,7 @@ class AssetsMixin:
             title="执行标的物" if asset is None else f"修改标的物：{asset.asset_name}",
             content=box,
             size_hint=(0.96, 0.94),
-            title_size=dp(14),
+            title_size=self.fs_title,
         )
 
         def _save_fields():
@@ -408,15 +407,28 @@ class AssetsMixin:
             if asset is None:
                 return
             aid = asset.asset_id
+            asset_snap = asset.to_dict()
+            asset_name = asset.asset_name
 
             def _do() -> None:
+                from ..core.models import Asset
+
                 self.controller.delete_asset(aid)
                 popup.dismiss()
+
+                def _undo() -> None:
+                    if self.controller is None:
+                        return
+                    self.controller.save_asset(Asset.from_dict(asset_snap))
+                    if self.sm is not None and self.sm.has_screen("task_fund"):
+                        self.refresh_assets()
+
+                self.record_undo(f"删除标的物「{asset_name}」", _undo)
                 if self.sm is not None and self.sm.has_screen("task_fund"):
                     self.refresh_assets()
-                self.toast("标的物已删除（引用它的优先权关联已清空）")
+                self.toast("标的物已删除（可点上方「撤销」恢复）")
 
-            self.confirm("删除标的物", f"删除「{asset.asset_name}」后，引用它的优先权关联会被清空，需重新选择。", _do)
+            self.confirm("删除标的物", f"删除「{asset_name}」后，引用它的优先权关联会被清空，删除后支持撤销。", _do)
 
         save_btn.bind(on_release=on_save)
         verify_btn.bind(on_release=on_verify)
@@ -433,33 +445,35 @@ class AssetsMixin:
             return
         type_keys = list(LIABILITY_LABELS.keys())
         type_labels = [LIABILITY_LABELS[k] for k in type_keys]
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(5))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         hint = self._msg_label(
             "责任关系必须根据执行依据由承办人录入并核对：只有经确认的共同/连带责任才合并分配；"
             "单独责任各自成组；保证责任在限额内归入主债务人组；未确认不得合并。",
-            size=11,
+            size=11.5,
             color=self.c_muted,
         )
         box.add_widget(hint)
         scroll = ScrollView(do_scroll_x=False)
-        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         form.bind(minimum_height=form.setter("height"))
         scroll.add_widget(form)
         box.add_widget(scroll)
 
-        list_head = self._msg_label("已录入的责任关系", size=11.5, color=self.c_text)
+        list_head = self._msg_label("已录入的责任关系", size=12, color=self.c_text)
         form.add_widget(list_head)
-        existing_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        existing_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         existing_box.bind(minimum_height=existing_box.setter("height"))
         form.add_widget(existing_box)
 
-        type_sp = FormSpinner(text=LIABILITY_LABELS[LIABILITY_UNKNOWN], values=type_labels, size_hint_y=None, height=dp(42))
-        debtors_in = FormInput(hint_text="被执行人（多人用顿号、逗号分隔；保证时填保证人）", size_hint_y=None, height=dp(42))
-        principal_in = FormInput(hint_text="主债务人（仅保证责任填）", size_hint_y=None, height=dp(42))
-        limit_in = FormInput(hint_text="责任限额（仅保证责任填）", input_type="number", input_filter="float", size_hint_y=None, height=dp(42))
-        basis_in = FormInput(hint_text="执行依据 / 共同执行依据文号（必填）", size_hint_y=None, height=dp(42))
-        scope_in = FormInput(hint_text="责任范围说明（选填）", size_hint_y=None, height=dp(42))
-        actor_in = FormInput(text=self.controller.repo.get_setting("operator", ""), hint_text="核对人（确认责任关系时必填）", size_hint_y=None, height=dp(42))
+        in_h = self.input_h
+        btn_h = max(dp(42), self.btn_sm_h)
+        type_sp = FormSpinner(text=LIABILITY_LABELS[LIABILITY_UNKNOWN], values=type_labels, size_hint_y=None, height=in_h)
+        debtors_in = FormInput(hint_text="被执行人（多人用顿号、逗号分隔；保证时填保证人）", size_hint_y=None, height=in_h)
+        principal_in = FormInput(hint_text="主债务人（仅保证责任填）", size_hint_y=None, height=in_h)
+        limit_in = MoneyInput(hint_text="责任限额（仅保证责任填）", size_hint_y=None, height=in_h)
+        basis_in = FormInput(hint_text="执行依据 / 共同执行依据文号（必填）", size_hint_y=None, height=in_h)
+        scope_in = FormInput(hint_text="责任范围说明（选填）", size_hint_y=None, height=in_h)
+        actor_in = FormInput(text=self.controller.repo.get_setting("operator", ""), hint_text="核对人（确认责任关系时必填）", size_hint_y=None, height=in_h)
         for label, widget in (
             ("责任类型", type_sp),
             ("承担责任的被执行人", debtors_in),
@@ -469,23 +483,23 @@ class AssetsMixin:
             ("责任范围说明", scope_in),
             ("核对人", actor_in),
         ):
-            form.add_widget(self._msg_label(label, size=11, color=self.c_text))
+            form.add_widget(self._msg_label(label, size=11.5, color=self.c_text))
             form.add_widget(widget)
-        msg = self._msg_label("", color=self.c_danger, size=11)
+        msg = self._msg_label("", color=self.c_danger, size=11.5)
         box.add_widget(msg)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        add_btn = GhostButton(text="添加责任关系", height=dp(44))
-        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(60))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        add_btn = GhostButton(text="添加责任关系", height=btn_h)
+        close_btn = GhostButton(text="关闭", height=btn_h, size_hint_x=None, width=dp(72) if self.elder_mode else dp(60))
         btns.add_widget(add_btn)
         btns.add_widget(close_btn)
         box.add_widget(btns)
-        popup = Popup(title="多被执行人责任关系", content=box, size_hint=(0.96, 0.94), title_size=dp(15))
+        popup = Popup(title="多被执行人责任关系", content=box, size_hint=(0.96, 0.94), title_size=self.fs_title)
 
         def render_list() -> None:
             existing_box.clear_widgets()
             relations = self.controller.liabilities()
             if not relations:
-                existing_box.add_widget(self._msg_label("尚未录入责任关系；单一被执行人无需录入。", size=11, color=self.c_muted))
+                existing_box.add_widget(self._msg_label("尚未录入责任关系；单一被执行人无需录入。", size=11.5, color=self.c_muted))
                 return
             for rel in relations:
                 state = "已核对" if rel.verified else "未核对（阻断正式导出）"
@@ -495,13 +509,13 @@ class AssetsMixin:
                         f"{rel.type_label}：{'、'.join(rel.debtors) or '（未填）'}"
                         + (f"　主债务人 {rel.principal_debtor}" if rel.principal_debtor else "")
                         + f"{limit}\n执行依据：{rel.basis or '未填'} · {state}",
-                        size=11,
+                        size=11.5,
                         color=self.c_text,
                     )
                 )
-                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
-                verify_btn = GhostButton(text="确认已核对", height=dp(40))
-                del_btn = DangerButton(text="删除", height=dp(40), size_hint_x=None, width=dp(64))
+                row = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+                verify_btn = GhostButton(text="确认已核对", height=btn_h)
+                del_btn = DangerButton(text="删除", height=btn_h, size_hint_x=None, width=dp(76) if self.elder_mode else dp(64))
                 row.add_widget(verify_btn)
                 row.add_widget(del_btn)
                 existing_box.add_widget(row)
@@ -516,10 +530,38 @@ class AssetsMixin:
                     render_list()
                     self.toast("责任关系已核对确认")
 
-                def _remove(_b=None, rid=rel.id) -> None:
-                    self.controller.remove_liability(rid)
-                    render_list()
-                    self.toast("责任关系已删除")
+                def _remove(_b=None, target_rel=rel) -> None:
+                    rid = target_rel.id
+                    snap = {
+                        "liability_type": target_rel.liability_type,
+                        "debtors": list(target_rel.debtors),
+                        "principal_debtor": target_rel.principal_debtor,
+                        "basis": target_rel.basis,
+                        "scope_note": target_rel.scope_note,
+                        "limit_amount": target_rel.limit_amount,
+                    }
+
+                    def _do_del() -> None:
+                        self.controller.remove_liability(rid)
+                        render_list()
+
+                        def _undo() -> None:
+                            if self.controller is None or self.controller.task is None:
+                                return
+                            self.controller.add_liability(
+                                snap["liability_type"],
+                                snap["debtors"],
+                                principal_debtor=snap["principal_debtor"],
+                                basis=snap["basis"],
+                                scope_note=snap["scope_note"],
+                                limit_amount=snap["limit_amount"],
+                            )
+                            self.refresh_assets()
+
+                        self.record_undo(f"删除责任关系（{'、'.join(snap['debtors'])}）", _undo)
+                        self.toast("责任关系已删除（可点「撤销」恢复）")
+
+                    self.confirm("删除责任关系", f"确定删除「{target_rel.type_label}：{'、'.join(target_rel.debtors)}」吗？", _do_del)
 
                 verify_btn.bind(on_release=_verify)
                 del_btn.bind(on_release=_remove)
@@ -575,32 +617,36 @@ class AssetsMixin:
             asset_map[f"{a.asset_name}（{a.asset_id[-6:]}）"] = a.asset_id
         asset_labels = list(asset_map.keys())
 
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(5))
+        in_h = self.input_h
+        btn_h = max(dp(42), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         hint = self._msg_label(
             "普通到账快捷输入框与逐笔普通资金来源为互斥方式、不会叠加：一旦添加普通类逐笔明细，"
             "普通到账合计完全以逐笔明细为准并自动清零快捷输入框；每笔资金均须经人工核实后方可进入正式分配。",
-            size=11,
+            size=11.5,
             color=self.c_muted,
         )
         box.add_widget(hint)
         scroll = ScrollView(do_scroll_x=False)
-        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         form.bind(minimum_height=form.setter("height"))
         scroll.add_widget(form)
         box.add_widget(scroll)
 
-        form.add_widget(self._msg_label("已录入的资金来源明细", size=11.5, color=self.c_text))
-        existing_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        form.add_widget(self._msg_label("已录入的资金来源明细", size=12, color=self.c_text))
+        existing_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         existing_box.bind(minimum_height=existing_box.setter("height"))
         form.add_widget(existing_box)
 
-        type_sp = FormSpinner(text=FUND_SOURCE_LABELS[FUND_SOURCE_COMMON], values=type_labels, size_hint_y=None, height=dp(42))
-        amount_in = FormInput(hint_text="金额（元，须大于 0）", input_type="number", input_filter="float", size_hint_y=None, height=dp(42))
-        source_name_in = FormInput(hint_text="具体来源（如：银行扣划、主动履行、拍卖款）", size_hint_y=None, height=dp(42))
-        debtor_in = FormInput(text=self.controller.task.debtor or "", hint_text="对应被执行人（来源明确时必填）", size_hint_y=None, height=dp(42))
-        asset_sp = FormSpinner(text=asset_labels[0], values=asset_labels, size_hint_y=None, height=dp(42))
-        note_in = FormInput(hint_text="备注（选填）", size_hint_y=None, height=dp(42))
-        actor_in = FormInput(text=self.controller.repo.get_setting("operator", ""), hint_text="核对人（确认已核实时必填）", size_hint_y=None, height=dp(42))
+        type_sp = FormSpinner(text=FUND_SOURCE_LABELS[FUND_SOURCE_COMMON], values=type_labels, size_hint_y=None, height=in_h)
+        amount_in = MoneyInput(hint_text="金额（元，须大于 0）", size_hint_y=None, height=in_h)
+        source_name_in = FormInput(hint_text="具体来源（如：银行扣划、主动履行、拍卖款）", size_hint_y=None, height=in_h)
+        debtor_in = FormInput(text=self.controller.task.debtor or "", hint_text="对应被执行人（来源明确时必填）", size_hint_y=None, height=in_h)
+        amount_in.next_focus_widget = source_name_in
+        source_name_in.next_focus_widget = debtor_in
+        asset_sp = FormSpinner(text=asset_labels[0], values=asset_labels, size_hint_y=None, height=in_h)
+        note_in = FormInput(hint_text="备注（选填）", size_hint_y=None, height=in_h)
+        actor_in = FormInput(text=self.controller.repo.get_setting("operator", ""), hint_text="核对人（确认已核实时必填）", size_hint_y=None, height=in_h)
         for label, widget in (
             ("资金来源类型", type_sp),
             ("金额（元）", amount_in),
@@ -610,23 +656,23 @@ class AssetsMixin:
             ("备注", note_in),
             ("核对人", actor_in),
         ):
-            form.add_widget(self._msg_label(label, size=11, color=self.c_text))
+            form.add_widget(self._msg_label(label, size=11.5, color=self.c_text))
             form.add_widget(widget)
-        msg = self._msg_label("", color=self.c_danger, size=11)
+        msg = self._msg_label("", color=self.c_danger, size=11.5)
         box.add_widget(msg)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        add_btn = GhostButton(text="添加资金来源", height=dp(44))
-        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(60))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        add_btn = GhostButton(text="添加资金来源", height=btn_h)
+        close_btn = GhostButton(text="关闭", height=btn_h, size_hint_x=None, width=dp(72) if self.elder_mode else dp(60))
         btns.add_widget(add_btn)
         btns.add_widget(close_btn)
         box.add_widget(btns)
-        popup = Popup(title="资金来源明细（多被执行人）", content=box, size_hint=(0.96, 0.94), title_size=dp(15))
+        popup = Popup(title="资金来源明细（多被执行人）", content=box, size_hint=(0.96, 0.94), title_size=self.fs_title)
 
         def render_list() -> None:
             existing_box.clear_widgets()
             items = self.controller.task_fund_sources()
             if not items:
-                existing_box.add_widget(self._msg_label("尚未录入逐笔资金来源；单被执行人可直接填普通到账款（仍须人工核实）。", size=11, color=self.c_muted))
+                existing_box.add_widget(self._msg_label("尚未录入逐笔资金来源；单被执行人可直接填普通到账款（仍须人工核实）。", size=11.5, color=self.c_muted))
                 return
             for item in items:
                 asset_tag = f" · 标的物 {item.asset_id}" if item.asset_id else ""
@@ -634,13 +680,13 @@ class AssetsMixin:
                     self._msg_label(
                         f"{item.source_name or item.type_label}：{item.amount} 元 · 被执行人 {item.debtor or '未填'}{asset_tag}\n"
                         f"核实状态：{item.verify_status_label}",
-                        size=11,
+                        size=11.5,
                         color=self.c_text,
                     )
                 )
-                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
-                verify_btn = GhostButton(text="确认已核实", height=dp(40))
-                del_btn = DangerButton(text="删除", height=dp(40), size_hint_x=None, width=dp(64))
+                row = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+                verify_btn = GhostButton(text="确认已核实", height=btn_h)
+                del_btn = DangerButton(text="删除", height=btn_h, size_hint_x=None, width=dp(76) if self.elder_mode else dp(64))
                 row.add_widget(verify_btn)
                 row.add_widget(del_btn)
                 existing_box.add_widget(row)
@@ -655,10 +701,42 @@ class AssetsMixin:
                     render_list()
                     self.toast("资金来源已核实确认")
 
-                def _remove(_b=None, sid=item.source_id) -> None:
-                    self.controller.remove_fund_source(sid)
-                    render_list()
-                    self.toast("资金来源已删除")
+                def _remove(_b=None, target_item=item) -> None:
+                    sid = target_item.source_id
+                    snap = {
+                        "amount": target_item.amount,
+                        "source_type": target_item.source_type,
+                        "debtor": target_item.debtor,
+                        "asset_id": target_item.asset_id,
+                        "source_name": target_item.source_name,
+                        "note": target_item.note,
+                    }
+
+                    def _do_del() -> None:
+                        self.controller.remove_fund_source(sid)
+                        render_list()
+
+                        def _undo() -> None:
+                            if self.controller is None or self.controller.task is None:
+                                return
+                            self.controller.add_fund_source(
+                                snap["amount"],
+                                source_type=snap["source_type"],
+                                debtor=snap["debtor"],
+                                asset_id=snap["asset_id"],
+                                source_name=snap["source_name"],
+                                note=snap["note"],
+                            )
+                            self.refresh_assets()
+
+                        self.record_undo(f"删除资金来源（{snap['amount']} 元）", _undo)
+                        self.toast("资金来源已删除（可点「撤销」恢复）")
+
+                    self.confirm(
+                        "删除资金来源",
+                        f"确定删除「{target_item.source_name or target_item.type_label}：{target_item.amount} 元」吗？",
+                        _do_del,
+                    )
 
                 verify_btn.bind(on_release=_verify)
                 del_btn.bind(on_release=_remove)

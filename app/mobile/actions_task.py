@@ -16,6 +16,7 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
+from . import accessibility
 from .actions_pickers import basis_key_from_label, basis_label_from_key
 from .tasks import FACT_NO, FACT_OPTIONS, FACT_UNKNOWN, FACT_YES
 from .ui_base import (
@@ -66,6 +67,9 @@ class TaskMixin:
         screen.ids.amount.text = self._new_task_draft.get("amount", "")
         screen.ids.cutoff.text = self._new_task_draft.get("cutoff", date.today().isoformat())
         screen.ids.note.text = self._new_task_draft.get("note", "")
+        for err_id in ("task_name_err", "task_debtor_err", "task_amount_err", "task_cutoff_err"):
+            if err_id in screen.ids:
+                screen.ids[err_id].text = ""
         self.sm.current = "task_new"
 
     def goto_task_cases(self) -> None:
@@ -114,9 +118,39 @@ class TaskMixin:
         if self.sm is not None:
             self.sm.current = "task_cases"
 
-    # ---------- 第 1 步：任务信息 ----------
+    # ---------- 第 1 步 / 第 3 步：就地校验与输入即保存 ----------
+    def _validate_task_field_inline(self, field: str, text: str) -> None:
+        if self.sm is None:
+            return
+        cur = self.sm.current
+        if cur == "task_new" and self.sm.has_screen("task_new"):
+            s = self.sm.get_screen("task_new")
+            if field == "name" and "task_name_err" in s.ids:
+                s.ids.task_name_err.text = ""
+            elif field == "debtor" and "task_debtor_err" in s.ids:
+                s.ids.task_debtor_err.text = ""
+            elif field == "amount" and "task_amount_err" in s.ids:
+                ok, err = accessibility.validate_money_field(text, "本次到位执行款", allow_empty=True, allow_zero=True)
+                s.ids.task_amount_err.text = "" if ok else err
+            elif field == "cutoff" and "task_cutoff_err" in s.ids:
+                ok, err = accessibility.validate_date_field(text, "核算截止日期", required=False)
+                s.ids.task_cutoff_err.text = "" if ok else err
+        if cur == "task_fund" and self.sm.has_screen("task_fund"):
+            s = self.sm.get_screen("task_fund")
+            err_map = {
+                "amount": ("fund_amount_err", "本次普通到账执行款"),
+                "execution_fee": ("fund_fee_err", "执行费用"),
+                "other_fees": ("fund_other_err", "其他扣除费用"),
+                "unknown_fund_amount": ("fund_unknown_err", "来源不明款项"),
+            }
+            if field in err_map and err_map[field][0] in s.ids:
+                err_id, label = err_map[field]
+                ok, err = accessibility.validate_money_field(text, label, allow_empty=True, allow_zero=True)
+                s.ids[err_id].text = "" if ok else err
+
     def on_task_field(self, field: str, text: str) -> None:
-        """输入即保存：新建阶段存草稿，已有任务直接写入任务记录。"""
+        """输入即保存并就地提示格式错误：新建阶段存草稿，已有任务直接写入任务记录。"""
+        self._validate_task_field_inline(field, text)
         if self.controller is None:
             return
         if getattr(self, "_editing_new", False):
@@ -177,11 +211,28 @@ class TaskMixin:
         debtor = screen.ids.debtor.text.strip()
         amount_text = screen.ids.amount.text.strip()
         cutoff_text = screen.ids.cutoff.text.strip()
+        for err_id in ("task_name_err", "task_debtor_err", "task_amount_err", "task_cutoff_err"):
+            if err_id in screen.ids:
+                screen.ids[err_id].text = ""
         try:
             if not name:
+                if "task_name_err" in screen.ids:
+                    screen.ids.task_name_err.text = "原因：未填写本次核算名称。修改方法：请输入便于辨认的名称，如「张三执行款分配」。"
                 raise ValueError("请填写本次核算名称")
             if not debtor:
+                if "task_debtor_err" in screen.ids:
+                    screen.ids.task_debtor_err.text = "原因：未填写被执行人。修改方法：输入姓名或单位全称，或点右侧「选已有」。"
                 raise ValueError("请填写被执行人")
+            ok_amt, err_amt = accessibility.validate_money_field(amount_text or "0", "到位执行款", allow_empty=True, allow_zero=True)
+            if not ok_amt:
+                if "task_amount_err" in screen.ids:
+                    screen.ids.task_amount_err.text = err_amt
+                raise ValueError(err_amt)
+            ok_cut, err_cut = accessibility.validate_date_field(cutoff_text, "核算截止日期", required=False)
+            if not ok_cut:
+                if "task_cutoff_err" in screen.ids:
+                    screen.ids.task_cutoff_err.text = err_cut
+                raise ValueError(err_cut)
             amount = parse_money(amount_text or "0", "到位执行款")
             if amount < 0:
                 raise ValueError("到位执行款不能为负数")
@@ -224,8 +275,10 @@ class TaskMixin:
                 )
             )
             return
+        row_h = max(dp(42), self.btn_sm_h)
+        rm_w = dp(104) if self.elder_mode else dp(88)
         for case in cases:
-            card = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+            card = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
             card.bind(minimum_height=card.setter("height"))
             head = RowButton(text=f"{case.case_no}\n{case.debtor or '（未填被执行人）'} · {len(case.claims)} 条债权")
             head.bind(on_release=lambda _b, cid=case.id: self.open_case(cid))
@@ -234,13 +287,13 @@ class TaskMixin:
                 text = f"　{claim.creditor}　本金 {format_money(claim.principal)}"
                 if claim.interest_start:
                     text += f"　起算 {claim.interest_start.isoformat()}"
-                row = GhostButton(text=text + "　▶", height=dp(40))
+                row = GhostButton(text=text + "　▶", height=row_h)
                 row.bind(on_release=lambda _b, cid=case.id, i=index: self.edit_claim_of(cid, i))
                 card.add_widget(row)
-            ops = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(6))
-            add_claim = GhostButton(text="＋ 加一条债权", height=dp(38))
+            ops = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+            add_claim = GhostButton(text="＋ 加一条债权", height=row_h)
             add_claim.bind(on_release=lambda _b, cid=case.id: self.add_claim_to(cid))
-            remove = DangerButton(text="移出本次", height=dp(38), size_hint_x=None, width=dp(88))
+            remove = DangerButton(text="移出本次", height=row_h, size_hint_x=None, width=rm_w)
             remove.bind(on_release=lambda _b, cid=case.id: self.remove_case_from_task(cid))
             ops.add_widget(add_claim)
             ops.add_widget(remove)
@@ -262,13 +315,22 @@ class TaskMixin:
         case = self.controller.case(case_id)
         if case is None:
             return
+        case_no = case.case_no
 
         def _do() -> None:
             self.controller.detach_case(case_id)
-            self.refresh_task_cases()
-            self.toast("已移出本次核算（案件仍保留，可在历史中重新加入）")
 
-        self.confirm("移出本次核算", f"把「{case.case_no}」移出本次核算？\n案件本身不会被删除。", _do)
+            def _undo() -> None:
+                if self.controller is None:
+                    return
+                self.controller.attach_cases([case_id])
+                self.refresh_task_cases()
+
+            self.record_undo(f"移出案件「{case_no}」", _undo)
+            self.refresh_task_cases()
+            self.toast("已移出本次核算（可点上方「撤销」立即恢复）")
+
+        self.confirm("移出本次核算", f"把「{case_no}」移出本次核算？\n案件本身不会被删除，移出后支持撤销。", _do)
 
     def submit_task_cases(self) -> None:
         if not self.require_login():
@@ -614,7 +676,63 @@ class TaskMixin:
             "fee_case_no": screen.ids.fee_case_no.text.strip(),
         }
 
-    # ---------- 第 4 步：自动核算 ----------
+    # ---------- 第 4 步：计算前金额汇总确认与自动核算 ----------
+    def confirm_and_run_compute(self):
+        """点击「核对金额并核算」时集中汇总关键资金与扣除金额，请用户确认后再执行核算。"""
+        if not self.require_login() or self.sm is None:
+            return None
+        if self.controller.task is None:
+            self.toast("请先新建核算")
+            return None
+        try:
+            values = self._fund_values()
+        except ValueError as exc:
+            self.sm.get_screen("task_fund").ids.fund_msg.text = str(exc)
+            self.toast(str(exc))
+            return None
+        self.sm.get_screen("task_fund").ids.fund_msg.text = ""
+        cases = self.controller.task_cases()
+        claim_cnt = sum(len(c.claims) for c in cases)
+        assets = self.controller.task_assets()
+        asset_net = sum((a.net_proceeds for a in assets), Decimal("0"))
+        itemized_common = self.controller.itemized_common_total()
+        confirmed_total = self.controller.confirmed_available_funds(values["amount"])
+        fee = values["execution_fee"]
+        other = values["court_costs"]
+        distributable_est = confirmed_total - fee - other
+        lines = [
+            "请核对本次核算的关键金额汇总：",
+            "",
+            f"· 参与案件：{len(cases)} 个案件，共 {claim_cnt} 笔债权",
+        ]
+        if self.controller.common_fund_mode() == "itemized":
+            lines.append(f"· 普通类逐笔资金来源合计：{format_money(itemized_common)} 元")
+        else:
+            lines.append(f"· 普通到账执行款：{format_money(values['amount'])} 元")
+        if assets:
+            lines.append(f"· 执行标的物处置净额（{len(assets)} 项）：{format_money(asset_net)} 元")
+        if values["unknown_fund_amount"] > Decimal("0"):
+            lines.append(f"· 来源不明款项（不计入分配）：{format_money(values['unknown_fund_amount'])} 元")
+        lines.extend(
+            [
+                f"· 已确认资金来源净额合计：{format_money(confirmed_total)} 元",
+                f"· 执行费用扣除：{format_money(fee)} 元",
+                f"· 其他扣除费用：{format_money(other)} 元",
+                f"· 预计可供分配总额：{format_money(distributable_est)} 元",
+                f"· 核算截止日期：{self.controller.task.cutoff or date.today().isoformat()}",
+                "",
+                "提醒：确认后将调用统一核算引擎；正式导出前仍须完成资金核实、法律事实确认与人工复核。",
+            ]
+        )
+        return self.confirm(
+            "计算前金额汇总确认",
+            "\n".join(lines),
+            self.run_compute,
+            confirm_text="确认金额并核算",
+            cancel_text="返回修改",
+            primary=True,
+        )
+
     def run_compute(self) -> None:
         if not self.require_login() or self.sm is None:
             return

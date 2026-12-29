@@ -25,7 +25,7 @@ from kivy.clock import Clock
 from kivy.core.text import LabelBase
 from kivy.lang import Builder
 from kivy.metrics import dp
-from kivy.properties import ListProperty, StringProperty
+from kivy.properties import BooleanProperty, ListProperty, NumericProperty, StringProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
@@ -40,6 +40,7 @@ from ..core.models import (
     DEBTOR_TYPE_LABELS,
     PRIORITY_LABELS,
 )
+from . import accessibility
 from . import guide as guide_content
 from . import theme
 from .actions_assets import AssetsMixin
@@ -73,6 +74,7 @@ from .ui_task import (
     TaskReviewScreen,
 )
 from .ui_util import parse_date
+from .undo import UndoManager
 
 FONT_CANDIDATES = [
     "/system/fonts/NotoSansCJK-Regular.ttc",
@@ -167,6 +169,7 @@ PRIORITY_VALUES = [
 PRIORITY_DISPLAY = [PRIORITY_LABELS[k] for k in PRIORITY_VALUES]
 
 _PALETTE = theme.palette(theme.DEFAULT_ACCENT)
+_DEFAULT_METRICS = theme.compute_ui_metrics()
 
 KV = KV_STYLES + KV_HOME + KV_QUICK + KV_TASK + KV_EDIT
 _KV_LOADED = False
@@ -206,6 +209,37 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
     )
     accent_key = StringProperty(theme.DEFAULT_ACCENT)
 
+    # 长辈友好与无障碍显示状态（自动持久化到加密 settings 表）
+    elder_mode = BooleanProperty(False)
+    font_tier = StringProperty(theme.DEFAULT_FONT_TIER)
+    high_contrast = BooleanProperty(False)
+    voice_help_enabled = BooleanProperty(False)
+    system_font_scale = NumericProperty(1.0)
+    ui_scale = NumericProperty(1.0)
+
+    # 响应式字号与触控尺寸（标准模式与既有尺寸完全一致；长辈/大号/特大号实时放大）
+    fs_title = NumericProperty(dp(_DEFAULT_METRICS["fs_title"]))
+    fs_head = NumericProperty(dp(_DEFAULT_METRICS["fs_head"]))
+    fs_body = NumericProperty(dp(_DEFAULT_METRICS["fs_body"]))
+    fs_input = NumericProperty(dp(_DEFAULT_METRICS["fs_input"]))
+    fs_label = NumericProperty(dp(_DEFAULT_METRICS["fs_label"]))
+    fs_hint = NumericProperty(dp(_DEFAULT_METRICS["fs_hint"]))
+    fs_money = NumericProperty(dp(_DEFAULT_METRICS["fs_money"]))
+    fs_btn = NumericProperty(dp(_DEFAULT_METRICS["fs_btn"]))
+    fs_btn_sm = NumericProperty(dp(_DEFAULT_METRICS["fs_btn_sm"]))
+    btn_h = NumericProperty(dp(_DEFAULT_METRICS["btn_h"]))
+    btn_sm_h = NumericProperty(dp(_DEFAULT_METRICS["btn_sm_h"]))
+    input_h = NumericProperty(dp(_DEFAULT_METRICS["input_h"]))
+    pill_h = NumericProperty(dp(_DEFAULT_METRICS["pill_h"]))
+    gap_sm = NumericProperty(dp(_DEFAULT_METRICS["gap_sm"]))
+    gap_md = NumericProperty(dp(_DEFAULT_METRICS["gap_md"]))
+    card_pad = NumericProperty(dp(_DEFAULT_METRICS["card_pad"]))
+    border_w = NumericProperty(_DEFAULT_METRICS["border_w"])
+
+    # 最近一次可撤销操作状态
+    can_undo = BooleanProperty(False)
+    undo_label = StringProperty("")
+
     # 主题色（a_ = 主色系，c_ = 中性色），由 apply_theme() 动态刷新
     a_main = ListProperty(list(_PALETTE["accent_main"]))
     a_soft = ListProperty(list(_PALETTE["accent_soft"]))
@@ -233,12 +267,15 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._case_draft: dict[str, str] = {}
         self._claim_draft: dict[str, str] = {}
         self._new_task_draft: dict[str, str] = {}
+        self._quick_draft: dict[str, str] = {}
         self._editing_new = False
         self._last_export_paths: dict[str, Path] = {}
         self._last_export_uris: dict[str, object] = {}
         self._external_backup: Path | None = None
         self._history_keyword = ""
         self._fund_cache: dict | None = None
+        self.undo_manager = UndoManager()
+        self.voice_speaker = accessibility.LocalVoiceSpeaker(enabled=False)
 
     # ---------- 生命周期 ----------
     @staticmethod
@@ -282,6 +319,8 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             sm.add_widget(cls())
         self.sm = sm
         self.sm.bind(current=self._on_screen_change)
+        self.system_font_scale = accessibility.read_android_font_scale()
+        self._refresh_ui_metrics()
         self.apply_theme(theme.DEFAULT_ACCENT, persist=False)
         return sm
 
@@ -407,6 +446,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         return True
 
     def on_resume(self):
+        # 返回前台时重新同步 Android 系统字体缩放
+        self.system_font_scale = accessibility.read_android_font_scale()
+        self._refresh_ui_metrics()
         if self.sm is not None and self.sm.current == "home":
             self.refresh_home()
         Clock.schedule_once(self._request_redraw, 0.05)
@@ -414,6 +456,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     def on_stop(self):
         self._dismiss_open_popups()
+        self.voice_speaker.stop()
+        self.undo_manager.clear()
+        self._sync_undo_props()
         try:
             from kivy.core.window import Window
 
@@ -430,10 +475,114 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.controller = None
         self._reset_kv_app_proxy()
 
-    # ---------- 主题 ----------
+    # ---------- 主题与长辈友好/无障碍显示 ----------
+    def _refresh_ui_metrics(self) -> None:
+        m = theme.compute_ui_metrics(
+            elder_mode=bool(self.elder_mode),
+            font_tier=self.font_tier,
+            high_contrast=bool(self.high_contrast),
+            system_font_scale=float(self.system_font_scale or 1.0),
+        )
+        self.ui_scale = m["font_scale"]
+        self.fs_title = dp(m["fs_title"])
+        self.fs_head = dp(m["fs_head"])
+        self.fs_body = dp(m["fs_body"])
+        self.fs_input = dp(m["fs_input"])
+        self.fs_label = dp(m["fs_label"])
+        self.fs_hint = dp(m["fs_hint"])
+        self.fs_money = dp(m["fs_money"])
+        self.fs_btn = dp(m["fs_btn"])
+        self.fs_btn_sm = dp(m["fs_btn_sm"])
+        self.btn_h = dp(m["btn_h"])
+        self.btn_sm_h = dp(m["btn_sm_h"])
+        self.input_h = dp(m["input_h"])
+        self.pill_h = dp(m["pill_h"])
+        self.gap_sm = dp(m["gap_sm"])
+        self.gap_md = dp(m["gap_md"])
+        self.card_pad = dp(m["card_pad"])
+        self.border_w = m["border_w"]
+
+    def apply_accessibility_settings(
+        self,
+        *,
+        elder_mode: bool | None = None,
+        font_tier: str | None = None,
+        high_contrast: bool | None = None,
+        voice_help: bool | None = None,
+        persist: bool = True,
+    ) -> None:
+        """应用长辈友好模式、字号档位、高对比度与离线语音朗读，并自动持久化。"""
+        if elder_mode is not None:
+            self.elder_mode = bool(elder_mode)
+        if font_tier is not None:
+            self.font_tier = theme.normalize_font_tier(font_tier)
+        if high_contrast is not None:
+            self.high_contrast = bool(high_contrast)
+        if voice_help is not None:
+            self.voice_help_enabled = bool(voice_help)
+            self.voice_speaker.enabled = self.voice_help_enabled
+            if not self.voice_help_enabled:
+                self.voice_speaker.stop()
+        self._refresh_ui_metrics()
+        self.apply_theme(self.accent_key, persist=False)
+        if persist and self.controller is not None:
+            self.controller.set_setting("ui_elder_mode", "1" if self.elder_mode else "0")
+            self.controller.set_setting("ui_font_tier", self.font_tier)
+            self.controller.set_setting("ui_high_contrast", "1" if self.high_contrast else "0")
+            self.controller.set_setting("ui_voice_help", "1" if self.voice_help_enabled else "0")
+        if self.sm is not None and self.sm.has_screen("settings"):
+            self.sync_settings_ui()
+        Clock.schedule_once(self._request_redraw, 0)
+
+    def toggle_elder_mode(self, enabled: bool) -> None:
+        """设置页一键切换长辈友好模式（开启时自动切至大号字体+高对比度+大按钮，均可再微调）。"""
+        enabled = bool(enabled)
+        if enabled:
+            next_tier = self.font_tier if self.font_tier in ("large", "xlarge") else "large"
+            self.apply_accessibility_settings(
+                elder_mode=True,
+                font_tier=next_tier,
+                high_contrast=True,
+                persist=True,
+            )
+            msg = "已开启长辈友好模式（大字体、高对比度、大按钮已自动保存）"
+        else:
+            self.apply_accessibility_settings(
+                elder_mode=False,
+                font_tier=theme.DEFAULT_FONT_TIER,
+                high_contrast=False,
+                persist=True,
+            )
+            msg = "已恢复标准模式（已自动保存）"
+        accessibility.announce_for_accessibility(msg)
+        self.toast(msg)
+
+    def set_font_tier(self, tier: str) -> None:
+        norm = theme.normalize_font_tier(tier)
+        self.apply_accessibility_settings(font_tier=norm, persist=True)
+        msg = f"字号已切换为「{theme.font_tier_label(norm)}」（已自动保存）"
+        accessibility.announce_for_accessibility(msg)
+        self.toast(msg)
+
+    def toggle_high_contrast(self, enabled: bool) -> None:
+        self.apply_accessibility_settings(high_contrast=bool(enabled), persist=True)
+        msg = "已开启高对比度显示（已自动保存）" if enabled else "已关闭高对比度显示（已自动保存）"
+        accessibility.announce_for_accessibility(msg)
+        self.toast(msg)
+
+    def toggle_voice_help(self, enabled: bool) -> None:
+        self.apply_accessibility_settings(voice_help=bool(enabled), persist=True)
+        msg = (
+            "已开启本地语音朗读字段说明（离线运行、不联网、不上传案件信息）"
+            if enabled
+            else "已关闭本地语音朗读字段说明"
+        )
+        accessibility.announce_for_accessibility(msg)
+        self.toast(msg)
+
     def apply_theme(self, key: str | None, *, persist: bool = True) -> None:
         key = theme.normalize_accent(key)
-        pal = theme.palette(key)
+        pal = theme.palette(key, high_contrast=bool(self.high_contrast))
         self.a_main = list(pal["accent_main"])
         self.a_soft = list(pal["accent_soft"])
         self.a_tint = list(pal["accent_tint"])
@@ -451,6 +600,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.accent_key = key
         if persist and self.controller:
             self.controller.set_setting("ui_accent", key)
+        Clock.schedule_once(self._request_redraw, 0)
 
     def accent_label(self, key: str | None) -> str:
         return theme.accent_label(key)
@@ -464,6 +614,93 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             self.apply_theme(key)
             self.toast(f"已切换主题：{name}")
             return
+
+    def focus_next(self, widget) -> None:
+        """软键盘回车/下一项时将焦点顺畅移至下一可编辑输入框。"""
+        if widget is not None and not getattr(widget, "disabled", False):
+            widget.focus = True
+
+    # ---------- 撤销最近一次可撤销操作 ----------
+    def _sync_undo_props(self) -> None:
+        self.can_undo = self.undo_manager.can_undo
+        self.undo_label = self.undo_manager.last_label
+
+    def record_undo(self, label: str, undo_fn, detail: str = "") -> None:
+        self.undo_manager.record(label, undo_fn, detail=detail)
+        self._sync_undo_props()
+
+    def undo_last_action(self) -> None:
+        ok, msg = self.undo_manager.undo()
+        self._sync_undo_props()
+        accessibility.announce_for_accessibility(msg)
+        self.toast(msg)
+
+    # ---------- 字段通俗说明与离线本地语音朗读 ----------
+    def open_field_help(self, field_key: str) -> None:
+        """弹出专业字段的通俗解释、填写示例与易错提醒；支持纯离线本地语音朗读。"""
+        title, body = accessibility.format_field_help(field_key)
+        voice_text = accessibility.field_help_voice_text(field_key)
+        from kivy.uix.scrollview import ScrollView
+        from .ui_base import GhostButton, PrimaryButton
+
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_md)
+        sv = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+        body_box.bind(minimum_height=body_box.setter("height"))
+        for line in body.split("\n"):
+            lbl = Label(
+                text=line if line.strip() else " ",
+                font_name=self.font_name,
+                font_size=self.fs_body,
+                color=self.c_text,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+            body_box.add_widget(lbl)
+        sv.add_widget(body_box)
+        box.add_widget(sv)
+
+        voice_msg = Label(
+            text="离线说明：语音朗读仅调用本机系统语音，不联网、不上传任何案件数据。",
+            font_name=self.font_name,
+            font_size=self.fs_hint,
+            color=self.c_muted,
+            size_hint_y=None,
+            halign="left",
+            valign="top",
+        )
+        voice_msg.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        voice_msg.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+        box.add_widget(voice_msg)
+
+        btns = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
+        speak_btn = PrimaryButton(text="本地朗读说明", height=self.btn_sm_h)
+        close_btn = GhostButton(text="我知道了", height=self.btn_sm_h)
+        btns.add_widget(speak_btn)
+        btns.add_widget(close_btn)
+        box.add_widget(btns)
+
+        popup = AppPopup(title=title, content=box, size_hint=(0.95, 0.78))
+
+        def _do_speak(*_args) -> None:
+            if self.voice_speaker.speak(voice_text, force=True):
+                voice_msg.text = "正在使用本机离线语音朗读字段说明…"
+            else:
+                voice_msg.text = "本机暂未检测到离线语音引擎，请直接阅读上方文字说明（全程不联网）。"
+
+        def _on_dismiss(*_args) -> bool:
+            self.voice_speaker.stop()
+            return self._schedule_redraw()
+
+        speak_btn.bind(on_release=_do_speak)
+        close_btn.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=_on_dismiss)
+        popup.open()
+        if self.voice_help_enabled:
+            _do_speak()
 
     def db_path(self) -> Path:
         env = os.environ.get("EXECFUND_MOBILE_DB")
@@ -510,7 +747,16 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             msg.text = f"{type(exc).__name__}: {exc}"
             return
         self.controller = self.session.controller
-        self.apply_theme(self.controller.repo.get_setting("ui_accent", ""), persist=False)
+        self.system_font_scale = accessibility.read_android_font_scale()
+        cfg = self.controller.settings()
+        self.apply_accessibility_settings(
+            elder_mode=cfg.get("ui_elder_mode") == "1",
+            font_tier=cfg.get("ui_font_tier") or theme.DEFAULT_FONT_TIER,
+            high_contrast=cfg.get("ui_high_contrast") == "1",
+            voice_help=cfg.get("ui_voice_help") == "1",
+            persist=False,
+        )
+        self.apply_theme(cfg.get("ui_accent", ""), persist=False)
         self.sync_settings_ui()
         self.refresh_home()
         self.sm.current = "home"
@@ -523,6 +769,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
     def lock(self) -> None:
         """锁定并回到登录页：手机借出或离席时避免数据被看到。"""
         self._dismiss_open_popups()
+        self.voice_speaker.stop()
+        self.undo_manager.clear()
+        self._sync_undo_props()
         if self.session is not None:
             try:
                 self.session.store.close()
@@ -546,46 +795,46 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._dismiss_open_popups()
         pages = guide_content.guide_pages()
         state = {"i": 0}
-        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_md)
         title = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(16),
+            font_size=self.fs_title,
             bold=True,
             color=self.a_main,
             size_hint_y=None,
-            height=dp(28),
+            height=dp(30),
             halign="left",
             valign="middle",
         )
         title.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(80)), None)))
-        title.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(28), ts[1] + dp(4))))
+        title.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(30), ts[1] + dp(6))))
         from kivy.uix.scrollview import ScrollView
 
         sv = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
-        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6), padding=[dp(2), dp(4), dp(6), dp(8)])
+        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm, padding=[dp(2), dp(4), dp(6), dp(8)])
         body_box.bind(minimum_height=body_box.setter("height"))
         sv.add_widget(body_box)
         indicator = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(11.5),
+            font_size=self.fs_hint,
             color=self.c_muted,
             size_hint_y=None,
-            height=dp(22),
+            height=max(dp(24), self.fs_hint + dp(10)),
             halign="center",
             valign="middle",
         )
         indicator.bind(size=lambda w, v: setattr(w, "text_size", v))
         from .ui_base import GhostButton, PrimaryButton
 
-        prev_btn = GhostButton(text="上一步", height=dp(44))
-        close_btn = GhostButton(text="关闭", height=dp(44))
-        next_btn = PrimaryButton(text="下一步", height=dp(48))
+        prev_btn = GhostButton(text="上一步", height=self.btn_sm_h)
+        close_btn = GhostButton(text="关闭", height=self.btn_sm_h)
+        next_btn = PrimaryButton(text="下一步", height=self.btn_h)
         box.add_widget(title)
         box.add_widget(sv)
         box.add_widget(indicator)
-        nav = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        nav = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
         nav.add_widget(prev_btn)
         nav.add_widget(close_btn)
         box.add_widget(nav)
@@ -593,7 +842,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         popup = AppPopup(
             title="新手引导 · 3 分钟上手",
             content=box,
-            size_hint=(0.95, 0.9),
+            size_hint=(0.95, 0.92),
         )
 
         def _sync_widths(*_args) -> None:
@@ -603,7 +852,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 if isinstance(child, Label):
                     child.text_size = (avail, None)
                     child.texture_update()
-                    child.height = max(dp(18), child.texture_size[1] + dp(4))
+                    child.height = max(dp(18), child.texture_size[1] + dp(6))
 
         def render() -> None:
             i = state["i"]
@@ -617,7 +866,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 lbl = Label(
                     text=para,
                     font_name=self.font_name,
-                    font_size=dp(13),
+                    font_size=self.fs_body,
                     color=self.c_text,
                     size_hint_y=None,
                     halign="left",
@@ -625,9 +874,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                     text_size=(avail, None),
                 )
                 lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
-                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(6))))
                 lbl.texture_update()
-                lbl.height = max(dp(18), lbl.texture_size[1] + dp(4))
+                lbl.height = max(dp(18), lbl.texture_size[1] + dp(6))
                 body_box.add_widget(lbl)
             sv.scroll_y = 1.0
             indicator.text = f"第 {i + 1} / {len(pages)} 页"
@@ -681,26 +930,35 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     # ---------- 日期选择器 ----------
     def open_date_picker(self, target) -> None:
-        """简洁日历选择器：按月翻页，点日期回填输入框。"""
+        """日历选择器：支持按年/按月快速切换、大按钮点选日期回填，清空前确认并可撤销。"""
         try:
             current = parse_date(target.text) or date.today()
         except ValueError:
             current = date.today()
         state = {"year": current.year, "month": current.month}
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
-        head = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         from .ui_base import GhostButton
 
-        prev_btn = GhostButton(text="‹ 上月", height=dp(40), size_hint_x=None, width=dp(84))
-        next_btn = GhostButton(text="下月 ›", height=dp(40), size_hint_x=None, width=dp(84))
-        title = Label(text="", font_name=self.font_name, font_size=dp(14), bold=True, color=self.c_text)
+        nav_h = max(dp(42), self.btn_sm_h)
+        year_row = BoxLayout(size_hint_y=None, height=nav_h, spacing=self.gap_sm)
+        prev_y = GhostButton(text="« 去年", height=nav_h)
+        next_y = GhostButton(text="明年 »", height=nav_h)
+        year_row.add_widget(prev_y)
+        year_row.add_widget(next_y)
+
+        head = BoxLayout(size_hint_y=None, height=nav_h, spacing=self.gap_sm)
+        prev_btn = GhostButton(text="‹ 上月", height=nav_h, size_hint_x=None, width=dp(92) if self.elder_mode else dp(78))
+        next_btn = GhostButton(text="下月 ›", height=nav_h, size_hint_x=None, width=dp(92) if self.elder_mode else dp(78))
+        title = Label(text="", font_name=self.font_name, font_size=self.fs_head, bold=True, color=self.c_text)
         head.add_widget(prev_btn)
         head.add_widget(title)
         head.add_widget(next_btn)
-        week = GridLayout(cols=7, size_hint_y=None, height=dp(26))
+
+        week_h = max(dp(26), self.fs_hint + dp(12))
+        week = GridLayout(cols=7, size_hint_y=None, height=week_h)
         for name in ("一", "二", "三", "四", "五", "六", "日"):
             week.add_widget(
-                Label(text=name, font_name=self.font_name, font_size=dp(11), color=self.c_muted)
+                Label(text=name, font_name=self.font_name, font_size=self.fs_hint, bold=True, color=self.c_muted)
             )
         days = GridLayout(cols=7, spacing=dp(4), size_hint_y=None)
         days.bind(minimum_height=days.setter("height"))
@@ -708,37 +966,41 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
         scroll = ScrollView(do_scroll_x=False)
         scroll.add_widget(days)
+        box.add_widget(year_row)
         box.add_widget(head)
         box.add_widget(week)
         box.add_widget(scroll)
-        foot = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        today_btn = GhostButton(text="今天", height=dp(44))
-        close_btn = GhostButton(text="取消", height=dp(44))
+        foot = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
+        today_btn = GhostButton(text="今天", height=self.btn_sm_h)
+        clear_btn = GhostButton(text="清空", height=self.btn_sm_h)
+        close_btn = GhostButton(text="取消", height=self.btn_sm_h)
         foot.add_widget(today_btn)
+        foot.add_widget(clear_btn)
         foot.add_widget(close_btn)
         box.add_widget(foot)
-        popup = AppPopup(title="选择日期", content=box, size_hint=(0.95, 0.8))
+        popup = AppPopup(title="选择日期（点日历数字直接填入）", content=box, size_hint=(0.96, 0.86))
+        day_h = max(dp(42), self.btn_sm_h)
 
         def render() -> None:
-            title.text = f"{state['year']} 年 {state['month']} 月"
+            title.text = f"{state['year']}年{state['month']}月"
             days.clear_widgets()
             for week_days in calendar.Calendar(firstweekday=0).monthdayscalendar(
                 state["year"], state["month"]
             ):
                 for day in week_days:
                     if day == 0:
-                        days.add_widget(Label(text="", size_hint_y=None, height=dp(40)))
+                        days.add_widget(Label(text="", size_hint_y=None, height=day_h))
                         continue
                     btn = Button(
                         text=str(day),
                         font_name=self.font_name,
-                        font_size=dp(13),
+                        font_size=self.fs_body,
                         background_normal="",
                         background_down="",
                         background_color=(0, 0, 0, 0),
                         color=self.c_text,
                         size_hint_y=None,
-                        height=dp(40),
+                        height=day_h,
                     )
                     picked = date(state["year"], state["month"], day)
                     if picked == current:
@@ -751,16 +1013,35 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             target.text = value.isoformat()
             popup.dismiss()
 
-        def shift(delta: int) -> None:
-            month = state["month"] + delta
+        def clear_date(*_args) -> None:
+            old_val = (target.text or "").strip()
+            popup.dismiss()
+            if not old_val:
+                return
+
+            def _do_clear() -> None:
+                target.text = ""
+                self.record_undo(
+                    f"清空日期（{old_val}）",
+                    lambda prev=old_val, t=target: setattr(t, "text", prev),
+                )
+                self.toast("已清空日期（可点「撤销」恢复）")
+
+            self.confirm("清空日期", f"确定清空已填写的日期「{old_val}」吗？", _do_clear)
+
+        def shift(delta_months: int) -> None:
+            month = state["month"] + delta_months
             year = state["year"] + (month - 1) // 12
             month = (month - 1) % 12 + 1
             state["year"], state["month"] = year, month
             render()
 
+        prev_y.bind(on_release=lambda *_: shift(-12))
+        next_y.bind(on_release=lambda *_: shift(12))
         prev_btn.bind(on_release=lambda *_: shift(-1))
         next_btn.bind(on_release=lambda *_: shift(1))
         today_btn.bind(on_release=lambda *_: choose(date.today()))
+        clear_btn.bind(on_release=clear_date)
         close_btn.bind(on_release=lambda *_: popup.dismiss())
         popup.bind(on_dismiss=self._schedule_redraw)
         render()
@@ -768,7 +1049,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     # ---------- 通用反馈 ----------
     def _text_popup(self, title: str, text: str) -> None:
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_md)
         from kivy.uix.scrollview import ScrollView
 
         sv = ScrollView(do_scroll_x=False, bar_width=dp(4))
@@ -778,50 +1059,68 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             lbl = Label(
                 text=line if line.strip() else " ",
                 font_name=self.font_name,
-                font_size=dp(12.5),
+                font_size=self.fs_body,
                 color=self.c_text,
                 size_hint_y=None,
                 halign="left",
                 valign="top",
             )
             lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(16), ts[1] + dp(2))))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
             body_box.add_widget(lbl)
         sv.add_widget(body_box)
         box.add_widget(sv)
         from .ui_base import GhostButton
 
-        close = GhostButton(text="关闭", height=dp(44))
+        close = GhostButton(text="关闭", height=self.btn_sm_h)
         box.add_widget(close)
         popup = AppPopup(title=title, content=box, size_hint=(0.95, 0.9))
         close.bind(on_release=lambda *_: popup.dismiss())
         popup.bind(on_dismiss=self._schedule_redraw)
         popup.open()
 
-    def confirm(self, title: str, text: str, on_yes) -> None:
-        """重要操作二次确认（删除、覆盖恢复等）。"""
-        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
-        lbl = Label(
-            text=text,
-            font_name=self.font_name,
-            font_size=dp(12.5),
-            color=self.c_text,
-            size_hint_y=None,
-            halign="left",
-            valign="top",
-        )
-        lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-        lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
-        box.add_widget(lbl)
-        btns = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
-        from .ui_base import DangerButton, GhostButton
+    def confirm(
+        self,
+        title: str,
+        text: str,
+        on_yes,
+        *,
+        confirm_text: str = "确定",
+        cancel_text: str = "取消",
+        primary: bool = False,
+    ):
+        """重要操作二次确认（删除、清空、覆盖恢复、计算前金额汇总确认等），大字体下可滚动不截断。"""
+        from kivy.uix.scrollview import ScrollView
+        from .ui_base import DangerButton, GhostButton, PrimaryButton
 
-        yes = DangerButton(text="确定", height=dp(46))
-        no = GhostButton(text="取消", height=dp(46))
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_md)
+        sv = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        body_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        body_box.bind(minimum_height=body_box.setter("height"))
+        for line in (text or "").split("\n"):
+            lbl = Label(
+                text=line if line.strip() else " ",
+                font_name=self.font_name,
+                font_size=self.fs_body,
+                color=self.c_text,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
+            body_box.add_widget(lbl)
+        sv.add_widget(body_box)
+        box.add_widget(sv)
+        btn_h = max(self.btn_sm_h, dp(46))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        yes = PrimaryButton(text=confirm_text, height=btn_h) if primary else DangerButton(text=confirm_text, height=btn_h)
+        no = GhostButton(text=cancel_text, height=btn_h)
         btns.add_widget(no)
         btns.add_widget(yes)
         box.add_widget(btns)
-        popup = AppPopup(title=title, content=box, size_hint=(0.92, 0.45))
+        popup_h = 0.72 if (self.elder_mode or self.font_tier == "xlarge" or primary) else 0.56
+        popup = AppPopup(title=title, content=box, size_hint=(0.94, popup_h))
 
         def _yes(*_args) -> None:
             popup.dismiss()
@@ -831,6 +1130,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         no.bind(on_release=lambda *_: popup.dismiss())
         popup.bind(on_dismiss=self._schedule_redraw)
         popup.open()
+        return popup
 
     def toast(self, text: str) -> None:
         """在页面底部显示一行状态文字，几秒后自动消失。"""
@@ -842,7 +1142,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         if "status" in screen.ids:
             screen.ids["status"].text = text
             Clock.unschedule(self._clear_status)
-            Clock.schedule_once(self._clear_status, 3.0)
+            Clock.schedule_once(self._clear_status, 3.5)
 
     def _clear_status(self, *_args) -> None:
         if self.sm is None:
