@@ -33,7 +33,7 @@ def test_pdf_failure_keeps_word_and_excel(tmp_path, monkeypatch):
         import app.export.pdf_lite as pdf
         monkeypatch.setattr(pdf, "export_pdf_lite", boom)
     paths = write_reports(_snapshot(), tmp_path)
-    assert set(paths) == {"word", "minutes", "excel"}
+    assert set(paths) == {"word", "receipt", "minutes", "excel"}
     assert "PDF 未生成" in paths.warnings[0]
 
 

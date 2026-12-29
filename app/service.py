@@ -203,6 +203,12 @@ class ExportPaths(dict):
         self.warnings: list[str] = []
 
 
+def _safe_file_stem(text: str, fallback: str = "执行案件") -> str:
+    cleaned = "".join(ch for ch in str(text or "").strip() if ch not in '\\/:*?"<>|\r\n\t')
+    cleaned = cleaned.strip(" .-_")
+    return cleaned[:24] or fallback
+
+
 def write_reports(
     snapshot: dict[str, Any],
     out_dir: str | Path,
@@ -211,30 +217,45 @@ def write_reports(
     prefix: str = "",
     court: str = "",
 ) -> dict[str, Path]:
-    """按同一份快照生成 Word（方案+笔录）、Excel、PDF。"""
+    """按同一份快照生成当事人正式文书（分配方案 Word、送达及意见确认书 Word、核算明细表 Excel、PDF）及内部存档评议笔录。"""
     from .export.docx_lite import build_docx
-    from .export.word_export import DOCX_AVAILABLE, export_minutes, export_word
+    from .export.word_export import DOCX_AVAILABLE, export_minutes, export_receipt, export_word
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    base = prefix or snapshot.get("snapshot_id", "snapshot")
+    is_draft = bool(snapshot.get("draft"))
+    cases = snapshot.get("cases") or []
+    debtor_name = debtor or (cases[0].get("debtor", "") if cases else "")
+    cutoff_tag = str(snapshot.get("cutoff") or "").replace("-", "")
+    if prefix:
+        stem = prefix.rstrip("-")
+    else:
+        name_part = _safe_file_stem(debtor_name, "执行案件")
+        date_part = f"-{cutoff_tag}" if cutoff_tag else ""
+        stem = f"{'草稿-待复核-' if is_draft else ''}{name_part}{date_part}"
+
     court = court or (snapshot.get("meta") or {}).get("court", "")
-    word_path = out / f"{base}.docx"
-    minutes_path = out / f"{base}-评议笔录.docx"
+    word_path = out / f"{stem}-执行财产分配方案.docx"
+    receipt_path = out / f"{stem}-分配方案送达及意见确认书.docx"
+    minutes_path = out / f"{stem}-合议庭评议笔录（内部存档）.docx"
+    excel_path = out / f"{stem}-执行款核算明细表.xlsx"
     if DOCX_AVAILABLE:
         export_word(snapshot, word_path, court=court, debtor=debtor)
+        export_receipt(snapshot, receipt_path, court=court, debtor=debtor)
         export_minutes(snapshot, minutes_path, court=court, debtor=debtor)
     else:
-        build_docx(snapshot, word_path, debtor=debtor, court=court)
+        build_docx(snapshot, word_path, debtor=debtor, court=court, kind="plan")
+        build_docx(snapshot, receipt_path, debtor=debtor, court=court, kind="receipt")
         build_docx(snapshot, minutes_path, debtor=debtor, court=court, kind="minutes")
     result = ExportPaths({
         "word": word_path,
+        "receipt": receipt_path,
+        "excel": export_excel(snapshot, excel_path),
         "minutes": minutes_path,
-        "excel": export_excel(snapshot, out / f"{base}.xlsx"),
     })
     # 安卓包不内置 reportlab，改用纯 Python 的 fpdf2。PDF 是可选材料：
     # 缺库、缺中文字体或排版失败时保留已生成的 Word / Excel，并把原因告诉使用人。
-    pdf_path = out / f"{base}.pdf"
+    pdf_path = out / f"{stem}-执行财产分配方案.pdf"
     try:
         try:
             from .export.pdf_export import export_pdf as make_pdf
@@ -245,3 +266,4 @@ def write_reports(
         pdf_path.unlink(missing_ok=True)
         result.warnings.append(f"PDF 未生成（{type(exc).__name__}：{exc}）")
     return result
+

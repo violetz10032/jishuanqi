@@ -775,31 +775,34 @@ def _enhanced_sections(snapshot: dict[str, Any], court: str, debtor: str) -> lis
     return blocks
 
 
-def _enhanced_tail(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """增强版方案尾部：法律依据、签名、复核与确认说明。"""
+def _objection_notice_text(court: str) -> str:
+    """规范的异议权利告知（明确区分签收与无异议，保留法定十五日异议权）。"""
+    court_name = court or "本院"
+    return (
+        f"注：如对分配方案有异议，请于收到本方案之日起{legal_texts.OBJECTION_DAYS}日内向"
+        f"{court_name}书面提出；如无异议，请签名确认（详见另附《分配方案送达及意见确认书》）。"
+        "签收本分配方案仅表示已收到该文书，不视为同意分配方案内容，亦不视为放弃法定异议权。"
+    )
+
+
+def _enhanced_tail(snapshot: dict[str, Any], ctx: dict[str, Any], *, audience: str = "party") -> list[dict[str, Any]]:
+    """增强版方案尾部：法律依据、异议权利告知、法院落款；内部版另附复核留痕。"""
     blocks: list[dict[str, Any]] = []
     mode = ctx["req"].get("mode") or "proportional"
     blocks.append({"kind": "head", "text": "七、分配法律依据"})
     for item in legal_texts.articles_for_mode(mode):
         blocks.append({"kind": "small", "text": legal_texts.format_article(item)})
-    blocks.append(
-        {
-            "kind": "para",
-            "text": (
-                f"注：如对分配方案有异议，请于{legal_texts.OBJECTION_DAYS}日内向"
-                f"{ctx['court'] or '本院'}书面提出，如无异议，请签名。"
-            ),
-        }
-    )
+    blocks.append({"kind": "para", "text": _objection_notice_text(ctx["court"])})
     blocks.append({"kind": "right", "text": ctx["court"] or "人民法院"})
     blocks.append({"kind": "right", "text": _doc_date(snapshot, ctx["meta"])})
-    blocks.extend(_review_notes_blocks(snapshot, ctx))
+    if audience == "internal":
+        blocks.extend(_review_notes_blocks(snapshot, ctx))
     return blocks
 
 
 def _review_notes_blocks(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """复核与确认情况说明（人、时间、事项、快照指纹）。"""
-    blocks: list[dict[str, Any]] = [{"kind": "small_head", "text": "附：复核与确认说明"}]
+    """内部留痕：复核与确认情况说明（快照编号、哈希指纹、版本、计算摘要、复核人与操作记录）。"""
+    blocks: list[dict[str, Any]] = [{"kind": "small_head", "text": "附：内部核算留痕与复核确认说明（仅供内部归档）"}]
     mode = ctx["req"].get("mode") or "proportional"
     review = snapshot.get("review") or {}
     meta = ctx["meta"] or {}
@@ -819,9 +822,11 @@ def _review_notes_blocks(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[
         for cl in c.get("claims") or []
         if (cl.get("priority") or {}).get("type") not in (None, "", "none") and (cl.get("priority") or {}).get("verified")
     )
+    app_ver = snapshot.get("app_version", "")
+    ver_suffix = f"，程序版本 {app_ver}" if app_ver else ""
     notes = [
-        f"1. 本方案依据核算快照 {snapshot.get('snapshot_id', '')} 生成，核算截止日 {snapshot.get('cutoff', '')}，"
-        f"引擎版本 {snapshot.get('engine_version', '')}，规则版本 {snapshot.get('rules_version', '')}。",
+        f"1. 本材料依据核算快照 {snapshot.get('snapshot_id', '')} 生成，核算截止日 {snapshot.get('cutoff', '')}，"
+        f"引擎版本 {snapshot.get('engine_version', '')}，规则版本 {snapshot.get('rules_version', '')}{ver_suffix}。",
         f"2. 快照指纹 {snapshot.get('payload_hash', '')}，可据此校验方案所载数据未被改动。",
         f"3. 复核结论：{review.get('summary', '未复核')}；"
         + ("不存在阻断项，可生成正式文书。" if review.get("formal_ready") else "存在阻断项，不得作为正式分配方案，仅可作为草稿／待复核材料。"),
@@ -848,8 +853,18 @@ def _review_notes_blocks(snapshot: dict[str, Any], ctx: dict[str, Any]) -> list[
     return blocks
 
 
-def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str = "") -> list[dict[str, Any]]:
-    """《执行财产分配方案》全文内容块。"""
+def build_plan_blocks(
+    snapshot: dict[str, Any],
+    *,
+    court: str = "",
+    debtor: str = "",
+    audience: str = "party",
+) -> list[dict[str, Any]]:
+    """《执行财产分配方案》全文内容块。
+
+    audience="party"（默认）：当事人正式送达版，仅展示规范法院文书内容，不附内部版本、快照指纹及复核日志；
+    audience="internal"：内部留痕版，附带快照编号、哈希、规则确认与复核记录。
+    """
     ctx = _snapshot_parts(snapshot, court, debtor)
     meta = ctx["meta"]
     blocks: list[dict[str, Any]] = [
@@ -860,13 +875,13 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
         # 草稿标记必须紧跟在标题后，避免未核实的材料被当作正式方案使用
         blocks.append(
             {
-                "kind": "title",
+                "kind": "draft_banner",
                 "text": "【草稿／待复核】关键法律事实或必要事项尚未核实，本材料不得作为正式分配方案送达",
             }
         )
     if _is_enhanced(snapshot):
         blocks.extend(_enhanced_sections(snapshot, court, debtor))
-        blocks.extend(_enhanced_tail(snapshot, ctx))
+        blocks.extend(_enhanced_tail(snapshot, ctx, audience=audience))
         return blocks
     blocks.extend(_sections(snapshot, court, debtor))
 
@@ -875,44 +890,228 @@ def build_plan_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str 
     blocks.append({"kind": "head", "text": "五、分配法律依据"})
     for item in legal_texts.articles_for_mode(mode):
         blocks.append({"kind": "small", "text": legal_texts.format_article(item)})
-    blocks.append(
-        {
-            "kind": "para",
-            "text": (
-                f"注：如对分配方案有异议，请于{legal_texts.OBJECTION_DAYS}日内向"
-                f"{ctx['court'] or '本院'}书面提出，如无异议，请签名。"
-            ),
-        }
-    )
+    blocks.append({"kind": "para", "text": _objection_notice_text(ctx["court"])})
     blocks.append({"kind": "right", "text": ctx["court"] or "人民法院"})
     blocks.append({"kind": "right", "text": _doc_date(snapshot, meta)})
 
-    # 附：核算说明（保留可追溯信息）
-    blocks.append({"kind": "small_head", "text": "附：核算与复核说明"})
-    review = snapshot.get("review") or {}
-    notes = [
-        f"1. 本方案依据核算快照 {snapshot.get('snapshot_id', '')} 生成，"
-        f"核算截止日 {snapshot.get('cutoff', '')}，引擎版本 {snapshot.get('engine_version', '')}，"
-        f"规则版本 {snapshot.get('rules_version', '')}。",
-        f"2. 快照指纹 {snapshot.get('payload_hash', '')}，可据此校验方案所载数据未被改动。",
-        f"3. 复核结论：{review.get('summary', '未复核')}。",
-        "4. 本方案所载法律规则仅为提示，是否适用及最终分配结果由承办人审查确认。",
-    ]
-    for note in notes:
-        blocks.append({"kind": "small", "text": note})
-    pending = legal_texts.unverified(mode)
-    if pending:
+    if audience == "internal":
+        blocks.extend(_review_notes_blocks(snapshot, ctx))
+    return blocks
+
+
+def receipt_parties(snapshot: dict[str, Any], debtor: str = "") -> list[dict[str, Any]]:
+    """从同一份快照提取需分别出具《分配方案送达及意见确认书》的当事人列表（申请执行人 + 被执行人）。"""
+    ctx = _snapshot_parts(snapshot, "", debtor)
+    rows = detail_rows(snapshot, debtor)
+    dist = ctx["dist"] or {}
+    rec = dist.get("reconciliation") or {}
+    gross = D(rec.get("gross_funds", "0")) if dist.get("asset_mode") and rec else D(ctx["req"].get("amount", "0"))
+    distributable = D(dist.get("distributable", "0")) if dist else D("0")
+
+    parties: list[dict[str, Any]] = []
+    # 1) 按申请执行人汇总（保留首次出现顺序；若同一申请执行人涉及多个执行案号，合并列明全部案号与拟分配总额）
+    cred_order: list[str] = []
+    cred_map: dict[str, dict[str, Any]] = {}
+    all_case_nos: list[str] = []
+    for row in rows:
+        case_no = str(row.get("case_no") or "").strip()
+        if case_no and case_no not in all_case_nos:
+            all_case_nos.append(case_no)
+        cname = str(row.get("creditor") or "").strip() or "申请执行人"
+        if cname not in cred_map:
+            cred_order.append(cname)
+            cred_map[cname] = {
+                "name": cname,
+                "role": "申请执行人",
+                "case_nos": [],
+                "amount": D("0"),
+                "disbursed": D("0"),
+                "reserved": D("0"),
+            }
+        entry = cred_map[cname]
+        if case_no and case_no not in entry["case_nos"]:
+            entry["case_nos"].append(case_no)
+        entry["amount"] += D(row.get("amount", "0"))
+        entry["disbursed"] += D(row.get("disbursed_amount", row.get("amount", "0")))
+        entry["reserved"] += D(row.get("reserved_amount", "0"))
+
+    for cname in cred_order:
+        entry = cred_map[cname]
+        if entry["reserved"] > 0:
+            amount_desc = (
+                f"拟分配受偿 {fmt(entry['amount'])} 元"
+                f"（其中本次发放 {fmt(entry['disbursed'])} 元，预留 {fmt(entry['reserved'])} 元）"
+            )
+        else:
+            amount_desc = f"本次拟分配受偿 {fmt(entry['amount'])} 元"
+        parties.append(
+            {
+                "name": entry["name"],
+                "role": entry["role"],
+                "case_nos": "、".join(entry["case_nos"]) or "—",
+                "amount_desc": amount_desc,
+            }
+        )
+
+    # 2) 按被执行人分别生成（支持多被执行人）
+    debtor_names: list[str] = []
+    for c in ctx["cases"]:
+        dname = str(c.get("debtor") or "").strip()
+        if dname and dname not in debtor_names:
+            debtor_names.append(dname)
+    if not debtor_names:
+        fallback_d = ctx["debtor"] or "被执行人"
+        debtor_names.append(fallback_d)
+
+    for dname in debtor_names:
+        d_cases = [
+            str(c.get("case_no") or "").strip()
+            for c in ctx["cases"]
+            if (str(c.get("debtor") or "").strip() == dname or len(debtor_names) == 1)
+            and str(c.get("case_no") or "").strip()
+        ]
+        unique_d_cases: list[str] = []
+        for cn in d_cases or all_case_nos:
+            if cn not in unique_d_cases:
+                unique_d_cases.append(cn)
+        parties.append(
+            {
+                "name": dname,
+                "role": "被执行人",
+                "case_nos": "、".join(unique_d_cases) or "—",
+                "amount_desc": f"本次执行到位资金合计 {fmt(gross)} 元，扣除相关费用后可分配金额 {fmt(distributable)} 元",
+            }
+        )
+    return parties
+
+
+def build_receipt_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str = "") -> list[dict[str, Any]]:
+    """《分配方案送达及意见确认书》全文内容块（按当事人分生成，每位当事人独立成页）。
+
+    仅包含当事人正式送达与签字确认内容，严禁出现程序版本、快照哈希等内部技术信息；
+    明确区分「签收送达」与「无异议确认」，不得将签收解释为放弃法定异议权。
+    """
+    ctx = _snapshot_parts(snapshot, court, debtor)
+    court_name = ctx["court"] or "人民法院"
+    debtor_name = ctx["debtor"] or "被执行人"
+    cutoff = snapshot.get("cutoff", "") or _doc_date(snapshot, ctx["meta"])
+    is_draft = bool(snapshot.get("draft"))
+    parties = receipt_parties(snapshot, debtor)
+    blocks: list[dict[str, Any]] = []
+
+    for idx, party in enumerate(parties):
+        if idx > 0:
+            blocks.append({"kind": "page_break"})
+        blocks.append({"kind": "court", "text": court_name})
+        blocks.append({"kind": "title", "text": "分配方案送达及意见确认书"})
+        if is_draft:
+            blocks.append(
+                {
+                    "kind": "draft_banner",
+                    "text": "【草稿／待复核】本材料仅供内部审核，不得向当事人正式送达",
+                }
+            )
+
+        blocks.append(
+            {
+                "kind": "table",
+                "headers": ["当事人及案件信息", "具体内容"],
+                "widths": [4.6, 11.4],
+                "rows": [
+                    ["当事人名称", party["name"]],
+                    ["诉讼地位", party["role"]],
+                    ["执行案号", party["case_nos"]],
+                    ["送达文书名称", f"涉被执行人{debtor_name}《执行财产分配方案》（核算截止日：{cutoff}）"],
+                    ["本次涉及金额", party["amount_desc"]],
+                ],
+            }
+        )
+
+        blocks.append({"kind": "head", "text": "一、收到分配方案签收确认"})
+        blocks.append(
+            {
+                "kind": "para",
+                "text": (
+                    f"本人（本单位）已收到{court_name}送达的涉被执行人{debtor_name}"
+                    "《执行财产分配方案》一份（共 ____ 页），特此确认签收。"
+                ),
+            }
+        )
+        blocks.append(
+            {
+                "kind": "notice",
+                "text": (
+                    "【特别告知：签收与异议权的区分】签收本分配方案仅证明您已收到该文书，"
+                    "不代表您同意分配方案的内容，亦不得解释为放弃法定异议权。"
+                    f"如对分配方案有异议，您有权自收到本方案之日起{legal_texts.OBJECTION_DAYS}日内"
+                    f"向{court_name}提出书面异议。"
+                ),
+            }
+        )
+
+        blocks.append({"kind": "head", "text": "二、对分配方案的意见选择（请勾选一项，也可仅签收后在十五日内书面反馈）"})
+        blocks.append(
+            {
+                "kind": "table",
+                "headers": ["意见选择", "说明"],
+                "widths": [4.8, 11.2],
+                "rows": [
+                    [
+                        "☐  仅确认签收（暂不表态）",
+                        f"已收到分配方案，保留自收到之日起{legal_texts.OBJECTION_DAYS}日内提出书面异议的法定权利。",
+                    ],
+                    [
+                        "☐  无异议",
+                        "已核对分配方案所载金额、分配顺序及受偿数额，无异议，同意按该分配方案执行。",
+                    ],
+                    [
+                        "☐  有异议",
+                        "对分配方案存在异议，具体异议内容及理由详见下方异议填写区域（或另附书面异议材料）。",
+                    ],
+                ],
+            }
+        )
+
+        blocks.append({"kind": "head", "text": "三、异议内容填写区域（勾选「有异议」时填写，篇幅不足可另附页）"})
+        blocks.append(
+            {
+                "kind": "table",
+                "headers": ["异议事项、具体理由及事实法律依据"],
+                "widths": [16.0],
+                "rows": [
+                    ["\n\n\n\n\n\n"],
+                ],
+            }
+        )
+
+        blocks.append({"kind": "head", "text": "四、当事人或委托代理人签字、盖章及联系方式"})
+        blocks.append(
+            {
+                "kind": "table",
+                "headers": ["栏目", "填写内容", "栏目", "填写内容"],
+                "widths": [3.6, 4.4, 3.6, 4.4],
+                "rows": [
+                    ["当事人签名 / 盖章", " ", "签收日期", "      年    月    日"],
+                    ["委托代理人签名", " ", "代理权限", "☐ 一般代理  ☐ 特别授权"],
+                    ["联系电话", " ", "证件号 / 统一代码", " "],
+                    ["送达地址", " ", "备注", " "],
+                ],
+            }
+        )
         blocks.append(
             {
                 "kind": "small",
-                "text": f"5. 以下条文原文未内置，出具前请核对现行有效文本：{'；'.join(pending)}。",
+                "text": (
+                    f"说明：本确认书由各当事人分别填写并签章；未在收到分配方案之日起{legal_texts.OBJECTION_DAYS}日内"
+                    "提出书面异议的，人民法院将依法按照分配方案进行分配。"
+                ),
             }
         )
     return blocks
 
 
 def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: str = "") -> list[dict[str, Any]]:
-    """《合议庭评议笔录》全文内容块。"""
+    """《合议庭评议笔录（内部存档版）》全文内容块（保留快照编号、哈希、计算过程、复核人与操作记录）。"""
     ctx = _snapshot_parts(snapshot, court, debtor)
     meta = ctx["meta"]
     name = ctx["debtor"]
@@ -921,17 +1120,28 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
     members = meta.get("panel_members") or "合议庭成员"
     day = _doc_date(snapshot, meta)
     blocks: list[dict[str, Any]] = [
-        {"kind": "title", "text": "合议庭评议笔录"},
-        {"kind": "para", "text": f"评议时间：{day}{meta.get('panel_time', '')}"},
-        {"kind": "para", "text": f"评议地点：{meta.get('panel_place', '') or '本院执行局合议室'}"},
-        {"kind": "para", "text": f"参加人：{members}"},
-        {"kind": "para", "text": f"承办人：{handler}    记录人：{clerk}"},
-        {"kind": "para", "text": "评议记录如下："},
-        {
-            "kind": "para",
-            "text": f"{handler}：现在合议庭对涉及被执行人{name}的执行款分配事项进行合议，先由案件承办人汇报案件情况。",
-        },
+        {"kind": "title", "text": "合议庭评议笔录（内部存档）"},
     ]
+    if snapshot.get("draft"):
+        blocks.append(
+            {
+                "kind": "draft_banner",
+                "text": "【草稿／待复核】关键法律事实或必要事项尚未核实，仅供内部研究参考",
+            }
+        )
+    blocks.extend(
+        [
+            {"kind": "para", "text": f"评议时间：{day}{meta.get('panel_time', '')}"},
+            {"kind": "para", "text": f"评议地点：{meta.get('panel_place', '') or '本院执行局合议室'}"},
+            {"kind": "para", "text": f"参加人：{members}"},
+            {"kind": "para", "text": f"承办人：{handler}    记录人：{clerk}"},
+            {"kind": "para", "text": "评议记录如下："},
+            {
+                "kind": "para",
+                "text": f"{handler}：现在合议庭对涉及被执行人{name}的执行款分配事项进行合议，先由案件承办人汇报案件情况。",
+            },
+        ]
+    )
     for block in (_enhanced_sections(snapshot, court, debtor) if _is_enhanced(snapshot) else _sections(snapshot, court, debtor)):
         if block["kind"] == "para":
             blocks.append({"kind": "para", "text": f"{handler}：{block['text']}"})
@@ -968,4 +1178,53 @@ def build_minutes_blocks(snapshot: dict[str, Any], *, court: str = "", debtor: s
     blocks.append({"kind": "right", "text": f"合议庭成员签名：{members}"})
     blocks.append({"kind": "right", "text": f"记录人签名：{clerk}"})
     blocks.append({"kind": "right", "text": day})
+    # 内部版保留完整核算留痕（快照编号、SHA-256 哈希、版本、复核人与规则确认记录）
+    blocks.extend(_review_notes_blocks(snapshot, ctx))
     return blocks
+
+
+def render_blocks_preview_text(blocks: list[dict[str, Any]]) -> str:
+    """将文书内容块转换为适合手机应用内离线预览的清晰纯文本。"""
+    lines: list[str] = []
+    page_no = 1
+    for block in blocks:
+        kind = block.get("kind")
+        if kind == "page_break":
+            page_no += 1
+            lines.append("")
+            lines.append(f"══════════ 第 {page_no} 份 / 分页 ══════════")
+            lines.append("")
+            continue
+        if kind == "table":
+            headers = [str(h) for h in (block.get("headers") or [])]
+            rows = block.get("rows") or []
+            if headers:
+                lines.append("【表格】" + " ｜ ".join(headers))
+                lines.append("─" * 34)
+            for row in rows:
+                cells = [str(c).strip() or "（空）" for c in row]
+                lines.append(" ｜ ".join(cells))
+            lines.append("─" * 34)
+            continue
+        text = str(block.get("text", "")).strip()
+        if not text:
+            continue
+        if kind == "court":
+            lines.append(f"【{text}】")
+        elif kind == "title":
+            lines.append(f"《{text}》")
+            lines.append("")
+        elif kind == "draft_banner":
+            lines.append(f"!!! {text} !!!")
+            lines.append("")
+        elif kind in ("head", "small_head"):
+            lines.append("")
+            lines.append(text)
+        elif kind == "notice":
+            lines.append(f"※ {text}")
+        elif kind == "right":
+            lines.append(f"        {text}")
+        else:
+            lines.append(f"  {text}")
+    return "\n".join(lines).strip()
+

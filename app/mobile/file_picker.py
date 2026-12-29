@@ -205,6 +205,17 @@ def _android_open(on_ready, on_error, accept: str) -> None:
         on_error(f"无法打开系统文件选择器：{exc}")
 
 
+def _mime_for_filename(name: str) -> str:
+    low = (name or "").lower()
+    if low.endswith(".docx"):
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if low.endswith(".xlsx"):
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if low.endswith(".pdf"):
+        return "application/pdf"
+    return "application/octet-stream"
+
+
 def _android_save(default_name, source: Path, on_done, on_error) -> None:
     try:
         from android import activity  # type: ignore
@@ -214,7 +225,7 @@ def _android_save(default_name, source: Path, on_done, on_error) -> None:
         PythonActivity = autoclass("org.kivy.android.PythonActivity")
         intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.setType("application/octet-stream")
+        intent.setType(_mime_for_filename(str(default_name)))
         intent.putExtra(Intent.EXTRA_TITLE, default_name)
     except Exception as exc:  # pragma: no cover
         on_error(f"当前环境不支持系统文件保存：{exc}")

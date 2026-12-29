@@ -450,8 +450,11 @@ KV_EDIT = """
                             height: dp(112) if app.elder_mode else dp(96)
                             hint_text: "2025-08-01,20000,扣划"
                             on_text: app.on_claim_field("payments", self.text)
+                        GhostButton:
+                            text: "＋ 按日历添加一笔清偿记录"
+                            on_release: app.open_payment_quick_add()
                         FieldHint:
-                            text: "只填此前已经还过的钱；没有还过留空即可，不要把本次待分配的钱填在这里。"
+                            text: "只填此前已经还过的钱；可点上方按钮用日历选清偿日期添加，也可直接手动录入；不要把本次待分配的钱填在这里。"
                         FieldLabel:
                             text: "全部利息停止日（不含当日，可留空）"
                         BoxLayout:
@@ -486,6 +489,9 @@ KV_EDIT = """
                             height: dp(92) if app.elder_mode else dp(76)
                             hint_text: "2015-08-01,2015-08-10,中止执行"
                             on_text: app.on_claim_field("double_exclusions", self.text)
+                        GhostButton:
+                            text: "＋ 按日历添加排除区间"
+                            on_release: app.open_exclusion_quick_add()
                         FieldHint:
                             text: "闭区间，依据法释〔2014〕8号第3条（非因被执行人申请的中止、暂缓执行期间等），仅排除加倍利息。"
                         BoxLayout:

@@ -1186,30 +1186,112 @@ class TaskMixin:
         screen.ids.export_status.text = (
             f"债权 {preview['债权条数']} 条 · 剩余合计 {preview['未清偿合计']} 元 · 快照 {preview['快照']}\n"
             + (
-                "复核已通过（无错误、无阻断项，已记录复核人/时间/说明）：点击按钮生成正式 Word / Excel / PDF。"
+                "复核已通过（无错误、无阻断项，已记录复核人/时间/说明）：点击按钮生成正式当事人送达材料（Word 方案、送达及意见确认书、Excel 明细、PDF）及内部存档笔录。"
                 if ready
                 else f"尚未满足正式导出条件（{preview.get('复核', '待复核')}，阻断 {preview.get('阻断项', '0')} 项）："
-                "只能生成带「草稿／待复核」显著标记的材料。"
+                "禁止输出正式材料，仅可生成带「草稿／待复核」显著标记的材料。"
             )
         )
-        screen.ids.export_btn.text = "生成分配材料" if ready else "生成草稿材料（待复核）"
+        screen.ids.export_btn.text = "生成正式分配材料" if ready else "生成草稿材料（待复核）"
         grid = screen.ids.file_list
         grid.clear_widgets()
         paths = getattr(self, "_last_export_paths", {})
         if not paths:
-            grid.add_widget(InfoRow(text="生成后会在这里列出文件名与保存位置。"))
+            grid.add_widget(
+                InfoRow(
+                    text="生成后将在此按文件分别列出，每份 Word / Excel / PDF 均支持应用内离线预览、用 WPS 打开、分享及另存。"
+                )
+            )
             return
-        for key, path in paths.items():
-            grid.add_widget(InfoRow(text=f"{self._export_key_label(key)}：{path.name}\n保存位置：{path.parent}"))
+
+        from .actions_export import format_file_size
+        from .ui_base import Card
+
+        uris = getattr(self, "_last_export_uris", {}) or {}
+        pub_errors = getattr(self, "_last_publish_errors", {}) or {}
+        order = ("word", "receipt", "excel", "pdf", "minutes")
+        ordered_keys = [k for k in order if k in paths] + [k for k in paths if k not in order]
+        btn_h = max(dp(42), self.btn_sm_h)
+
+        for key in ordered_keys:
+            path = Path(paths[key])
+            card = Card(spacing=self.gap_sm)
+            badge = self._export_key_badge(key)
+            loc_text = (
+                "已同步至手机「下载 / ExecFund」（可直接用 WPS 打开）"
+                if uris.get(key) is not None
+                else (
+                    f"同步到公共下载失败（{pub_errors[key]}），可点「应用内预览」或「另存」"
+                    if key in pub_errors
+                    else f"本地路径：{path.parent}"
+                )
+            )
+            title_lbl = Label(
+                text=f"{self._export_key_label(key)}  [{badge}]",
+                font_name=self.font_name,
+                font_size=self.fs_label,
+                bold=True,
+                color=self.a_main if badge.startswith("当事人") else self.c_text,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            title_lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(120)), None)))
+            title_lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(22), ts[1] + dp(4))))
+
+            detail_lbl = Label(
+                text=f"{path.name}\n大小：{format_file_size(path)} · {loc_text}",
+                font_name=self.font_name,
+                font_size=self.fs_hint,
+                color=self.c_muted,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            detail_lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(120)), None)))
+            detail_lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(20), ts[1] + dp(4))))
+
+            row1 = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+            btn_preview = PrimaryButton(text="应用内预览", height=btn_h)
+            btn_open = GhostButton(text="WPS/应用打开", height=btn_h)
+            btn_preview.bind(on_release=lambda _b, k=key: self.preview_export_file(k))
+            btn_open.bind(on_release=lambda _b, k=key: self.open_export_file(k))
+            row1.add_widget(btn_preview)
+            row1.add_widget(btn_open)
+
+            row2 = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+            btn_share = GhostButton(text="分享", height=btn_h)
+            btn_save = GhostButton(text="另存", height=btn_h)
+            btn_share.bind(on_release=lambda _b, k=key: self.share_export_file(k))
+            btn_save.bind(on_release=lambda _b, k=key: self.save_export_file(k))
+            row2.add_widget(btn_share)
+            row2.add_widget(btn_save)
+
+            card.add_widget(title_lbl)
+            card.add_widget(detail_lbl)
+            card.add_widget(row1)
+            card.add_widget(row2)
+            grid.add_widget(card)
 
     @staticmethod
     def _export_key_label(key: str) -> str:
         return {
-            "word": "Word 分配方案",
-            "minutes": "Word 评议笔录",
-            "excel": "Excel 计算明细",
-            "pdf": "PDF 分配材料",
+            "word": "《执行财产分配方案》Word",
+            "receipt": "《分配方案送达及意见确认书》Word",
+            "excel": "《执行款核算明细表》Excel",
+            "pdf": "《执行财产分配方案》PDF",
+            "minutes": "《合议庭评议笔录》Word",
         }.get(key, key)
+
+    @staticmethod
+    def _export_key_badge(key: str) -> str:
+        return {
+            "word": "当事人送达版",
+            "receipt": "当事人签字版·按人分页",
+            "pdf": "当事人送达版",
+            "excel": "核算明细表",
+            "minutes": "内部存档·含复核留痕",
+        }.get(key, "导出文件")
 
     def generate_materials(self) -> None:
         if not self.require_login():
@@ -1228,27 +1310,31 @@ class TaskMixin:
                 paths = self.controller.export(out, draft=draft)
             except Exception as exc:
                 if self.sm is not None:
-                    self.sm.get_screen("task_export").ids.export_status.text = f"导出失败：{exc}"
+                    self.sm.get_screen("task_export").ids.export_status.text = f"导出失败：{exc}\n（已有案件与核算数据均完好未受影响）"
                 self.toast("导出失败，已有核算数据不受影响")
                 return
             self._last_export_paths = paths
+            # 绑定本次导出对应的实际快照，用于应用内离线预览保持完全一致
+            snap_id = self.controller.task.snapshot_id if self.controller.task else ""
+            saved_snap = self.controller.repo.get_snapshot(snap_id) if snap_id else None
+            self._last_export_snapshot = saved_snap or self.controller.workflow.snapshot
             self._last_export_uris = self._publish_to_android_downloads(paths)
             self.refresh_export()
             if self.sm is not None:
                 screen = self.sm.get_screen("task_export")
-                names = "、".join(p.name for p in paths.values())
+                kind_tag = "草稿／待复核材料" if draft else "正式当事人送达材料与内部存档"
                 screen.ids.export_status.text = (
-                    f"已生成 {len(paths)} 个文件（同一快照）：{names}\n"
+                    f"已按同一核算快照生成 {len(paths)} 份文件（{kind_tag}）：\n"
                     + (
-                        "已同步保存到手机「下载 / ExecFund」，可直接用 WPS 打开。"
+                        "已同步保存至手机「下载 / ExecFund」，可在下方直接「应用内预览」或点「WPS/应用打开」。"
                         if self._last_export_uris
-                        else f"保存目录：{out}"
+                        else f"保存目录：{out}（可在下方直接「应用内预览」或「另存」）。"
                     )
                 )
                 notes = getattr(paths, "warnings", None)
                 if notes:
-                    screen.ids.export_status.text += "\n" + "\n".join(notes)
-            self.toast("草稿材料已生成" if draft else "材料已生成")
+                    screen.ids.export_status.text += "\n注意：" + "\n".join(notes)
+            self.toast("草稿材料已生成" if draft else "正式分配材料已生成")
         finally:
             self._end_op("export")
 
@@ -1257,3 +1343,4 @@ class TaskMixin:
             self.controller.save_task(step=6)
         self.goto_home()
         self.toast("已返回首页，进度已自动保存")
+

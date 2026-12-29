@@ -165,7 +165,7 @@ def test_unknown_facts_block_formal_export_but_allow_draft(session, tmp_path):
         c.export(tmp_path / "formal")
 
     paths = c.export(tmp_path / "draft", draft=True)
-    assert set(paths) == {"word", "minutes", "excel", "pdf"}
+    assert set(paths) == {"word", "receipt", "minutes", "excel", "pdf"}
     for path in paths.values():
         assert path.name.startswith("草稿-待复核-")
         assert path.exists() and path.stat().st_size > 1000
@@ -389,7 +389,10 @@ def test_export_three_files_share_same_snapshot_amounts(session, tmp_path):
 
     with ZipFile(paths["word"]) as zf:
         word_text = zf.read("word/document.xml").decode("utf-8", "ignore")
-    assert snapshot["payload_hash"] in word_text
+    assert snapshot["payload_hash"] not in word_text
+    with ZipFile(paths["minutes"]) as zf:
+        minutes_text = zf.read("word/document.xml").decode("utf-8", "ignore")
+    assert snapshot["payload_hash"] in minutes_text
     assert paths["pdf"].exists()
     # 三份文件都来自同一快照：快照里只有一份分配结果
     saved = c.repo.get_snapshot(snapshot["snapshot_id"])

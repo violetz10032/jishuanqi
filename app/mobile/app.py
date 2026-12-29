@@ -271,6 +271,8 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._editing_new = False
         self._last_export_paths: dict[str, Path] = {}
         self._last_export_uris: dict[str, object] = {}
+        self._last_export_snapshot: dict | None = None
+        self._last_publish_errors: dict[str, str] = {}
         self._external_backup: Path | None = None
         self._history_keyword = ""
         self._fund_cache: dict | None = None
@@ -873,6 +875,8 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._fund_cache = None
         self._last_export_paths = {}
         self._last_export_uris = {}
+        self._last_export_snapshot = None
+        self._last_publish_errors = {}
         if self.sm is None:
             return
         self.sm.current = "login"
@@ -1019,91 +1023,156 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.toast("已填入示例案件，可点「快速计算」或「新建核算」试一遍")
 
     # ---------- 日期选择器 ----------
-    def open_date_picker(self, target) -> None:
-        """日历选择器：支持按年/按月快速切换、大按钮点选日期回填，清空前确认并可撤销。"""
+    def open_date_picker(self, target=None, *, initial_text: str = "", on_pick=None):
+        """日历选择器：支持直选年份、直选月份、日历点选及今天/昨天/本月首日/本月末日快捷选择。"""
+        from kivy.uix.scrollview import ScrollView
+        from .ui_base import ChoicePill, GhostButton
+        from .ui_util import date_picker_shortcuts
+
+        raw_val = initial_text or (getattr(target, "text", "") if target is not None else "")
         try:
-            current = parse_date(target.text) or date.today()
+            current = parse_date(raw_val) or date.today()
         except ValueError:
             current = date.today()
-        state = {"year": current.year, "month": current.month}
+        today = date.today()
+        state = {"year": current.year, "month": current.month, "view": "days"}
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
-        from .ui_base import GhostButton
 
         nav_h = max(dp(42), self.btn_sm_h)
-        year_row = BoxLayout(size_hint_y=None, height=nav_h, spacing=self.gap_sm)
-        prev_y = GhostButton(text="« 去年", height=nav_h)
-        next_y = GhostButton(text="明年 »", height=nav_h)
-        year_row.add_widget(prev_y)
-        year_row.add_widget(next_y)
+        step_w = dp(52) if self.elder_mode else dp(44)
 
-        head = BoxLayout(size_hint_y=None, height=nav_h, spacing=self.gap_sm)
-        prev_btn = GhostButton(text="‹ 上月", height=nav_h, size_hint_x=None, width=dp(92) if self.elder_mode else dp(78))
-        next_btn = GhostButton(text="下月 ›", height=nav_h, size_hint_x=None, width=dp(92) if self.elder_mode else dp(78))
-        title = Label(text="", font_name=self.font_name, font_size=self.fs_head, bold=True, color=self.c_text)
-        head.add_widget(prev_btn)
-        head.add_widget(title)
-        head.add_widget(next_btn)
+        # 1) 顶部直选年份 + 直选月份栏（不再依赖逐月翻页）
+        ym_row = BoxLayout(size_hint_y=None, height=nav_h, spacing=dp(4))
+        prev_y = GhostButton(text="«", height=nav_h, size_hint_x=None, width=step_w)
+        year_btn = ChoicePill(text=f"{state['year']}年 ▾", active=False, height=nav_h)
+        next_y = GhostButton(text="»", height=nav_h, size_hint_x=None, width=step_w)
+        prev_m = GhostButton(text="‹", height=nav_h, size_hint_x=None, width=step_w)
+        month_btn = ChoicePill(text=f"{state['month']}月 ▾", active=False, height=nav_h)
+        next_m = GhostButton(text="›", height=nav_h, size_hint_x=None, width=step_w)
+        for w in (prev_y, year_btn, next_y, prev_m, month_btn, next_m):
+            ym_row.add_widget(w)
+        box.add_widget(ym_row)
 
-        week_h = max(dp(26), self.fs_hint + dp(12))
+        # 2) 快捷日期行：今天 / 昨天 / 本月首日 / 本月末日
+        quick_h = max(dp(38), self.pill_h)
+        quick_row = BoxLayout(size_hint_y=None, height=quick_h, spacing=dp(4))
+        shortcuts = date_picker_shortcuts(today)
+        quick_buttons: dict[str, GhostButton] = {}
+        for label_txt, shortcut_date in shortcuts.items():
+            qbtn = GhostButton(text=label_txt, height=quick_h)
+            qbtn.bind(on_release=lambda _b, d=shortcut_date: choose(d))
+            quick_row.add_widget(qbtn)
+            quick_buttons[label_txt] = qbtn
+        box.add_widget(quick_row)
+
+        # 3) 星期标题（仅日历视图显示）
+        week_h = max(dp(26), self.fs_hint + dp(10))
         week = GridLayout(cols=7, size_hint_y=None, height=week_h)
         for name in ("一", "二", "三", "四", "五", "六", "日"):
             week.add_widget(
                 Label(text=name, font_name=self.font_name, font_size=self.fs_hint, bold=True, color=self.c_muted)
             )
-        days = GridLayout(cols=7, spacing=dp(4), size_hint_y=None)
-        days.bind(minimum_height=days.setter("height"))
-        from kivy.uix.scrollview import ScrollView
-
-        scroll = ScrollView(do_scroll_x=False)
-        scroll.add_widget(days)
-        box.add_widget(year_row)
-        box.add_widget(head)
         box.add_widget(week)
+
+        # 4) 主体滚动区：支持在「日历网格 / 直选年份面板 / 直选月份面板」间即时切换
+        grid_host = GridLayout(cols=7, spacing=dp(4), size_hint_y=None)
+        grid_host.bind(minimum_height=grid_host.setter("height"))
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        scroll.add_widget(grid_host)
         box.add_widget(scroll)
+
         foot = BoxLayout(size_hint_y=None, height=self.btn_sm_h, spacing=self.gap_sm)
-        today_btn = GhostButton(text="今天", height=self.btn_sm_h)
         clear_btn = GhostButton(text="清空", height=self.btn_sm_h)
         close_btn = GhostButton(text="取消", height=self.btn_sm_h)
-        foot.add_widget(today_btn)
-        foot.add_widget(clear_btn)
+        if target is not None:
+            foot.add_widget(clear_btn)
         foot.add_widget(close_btn)
         box.add_widget(foot)
-        popup = AppPopup(title="选择日期（点日历数字直接填入）", content=box, size_hint=(0.96, 0.86))
+
+        popup = AppPopup(title="选择日期（可直选年份、月份或点日历）", content=box, size_hint=(0.96, 0.90))
         day_h = max(dp(42), self.btn_sm_h)
 
+        def _sync_nav() -> None:
+            year_btn.text = f"{state['year']}年 ▴" if state["view"] == "years" else f"{state['year']}年 ▾"
+            year_btn.active = state["view"] == "years"
+            month_btn.text = f"{state['month']}月 ▴" if state["view"] == "months" else f"{state['month']}月 ▾"
+            month_btn.active = state["view"] == "months"
+            week.height = week_h if state["view"] == "days" else 0
+            week.opacity = 1.0 if state["view"] == "days" else 0.0
+
         def render() -> None:
-            title.text = f"{state['year']}年{state['month']}月"
-            days.clear_widgets()
+            _sync_nav()
+            grid_host.clear_widgets()
+            view = state["view"]
+            if view == "years":
+                grid_host.cols = 4
+                min_year = min(1990, state["year"] - 10)
+                max_year = max(today.year + 10, state["year"] + 10)
+                for yr in range(max_year, min_year - 1, -1):
+                    pill = ChoicePill(text=f"{yr}年", active=(yr == state["year"]), height=day_h)
+                    pill.bind(on_release=lambda _b, y=yr: _pick_year(y))
+                    grid_host.add_widget(pill)
+                scroll.scroll_y = 1.0
+                return
+            if view == "months":
+                grid_host.cols = 3
+                for mo in range(1, 13):
+                    pill = ChoicePill(text=f"{mo}月", active=(mo == state["month"]), height=max(dp(48), day_h))
+                    pill.bind(on_release=lambda _b, m=mo: _pick_month(m))
+                    grid_host.add_widget(pill)
+                scroll.scroll_y = 1.0
+                return
+
+            grid_host.cols = 7
             for week_days in calendar.Calendar(firstweekday=0).monthdayscalendar(
                 state["year"], state["month"]
             ):
                 for day in week_days:
                     if day == 0:
-                        days.add_widget(Label(text="", size_hint_y=None, height=day_h))
+                        grid_host.add_widget(Label(text="", size_hint_y=None, height=day_h))
                         continue
+                    picked = date(state["year"], state["month"], day)
                     btn = Button(
                         text=str(day),
                         font_name=self.font_name,
                         font_size=self.fs_body,
                         background_normal="",
                         background_down="",
-                        background_color=(0, 0, 0, 0),
-                        color=self.c_text,
+                        background_color=self.a_tint if picked == current else (0, 0, 0, 0),
+                        color=self.a_main if picked in (current, today) else self.c_text,
+                        bold=picked in (current, today),
                         size_hint_y=None,
                         height=day_h,
                     )
-                    picked = date(state["year"], state["month"], day)
-                    if picked == current:
-                        btn.color = self.a_main
-                        btn.bold = True
                     btn.bind(on_release=lambda _b, d=picked: choose(d))
-                    days.add_widget(btn)
+                    grid_host.add_widget(btn)
+            scroll.scroll_y = 1.0
+
+        def _pick_year(yr: int) -> None:
+            state["year"] = yr
+            state["view"] = "days"
+            render()
+
+        def _pick_month(mo: int) -> None:
+            state["month"] = mo
+            state["view"] = "days"
+            render()
+
+        def _toggle_view(mode: str) -> None:
+            state["view"] = "days" if state["view"] == mode else mode
+            render()
 
         def choose(value: date) -> None:
-            target.text = value.isoformat()
+            if on_pick is not None:
+                on_pick(value)
+            elif target is not None:
+                target.text = value.isoformat()
             popup.dismiss()
 
         def clear_date(*_args) -> None:
+            if target is None:
+                popup.dismiss()
+                return
             old_val = (target.text or "").strip()
             popup.dismiss()
             if not old_val:
@@ -1124,18 +1193,32 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             year = state["year"] + (month - 1) // 12
             month = (month - 1) % 12 + 1
             state["year"], state["month"] = year, month
+            state["view"] = "days"
             render()
 
         prev_y.bind(on_release=lambda *_: shift(-12))
         next_y.bind(on_release=lambda *_: shift(12))
-        prev_btn.bind(on_release=lambda *_: shift(-1))
-        next_btn.bind(on_release=lambda *_: shift(1))
-        today_btn.bind(on_release=lambda *_: choose(date.today()))
+        prev_m.bind(on_release=lambda *_: shift(-1))
+        next_m.bind(on_release=lambda *_: shift(1))
+        year_btn.bind(on_release=lambda *_: _toggle_view("years"))
+        month_btn.bind(on_release=lambda *_: _toggle_view("months"))
         clear_btn.bind(on_release=clear_date)
         close_btn.bind(on_release=lambda *_: popup.dismiss())
         popup.bind(on_dismiss=self._schedule_redraw)
+        # 挂载引用便于自动化回归验证年份/月份直选与快捷按钮
+        popup._date_picker_state = state
+        popup._date_picker_api = {
+            "select_year": _pick_year,
+            "select_month": _pick_month,
+            "choose": choose,
+            "shortcuts": quick_buttons,
+            "toggle_years": lambda: _toggle_view("years"),
+            "toggle_months": lambda: _toggle_view("months"),
+        }
         render()
         popup.open()
+        return popup
+
 
     # ---------- 通用反馈 ----------
     def _text_popup(self, title: str, text: str) -> None:

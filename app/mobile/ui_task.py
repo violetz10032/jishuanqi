@@ -854,23 +854,29 @@ KV_TASK = """
                 height: self.minimum_height
                 PrimaryButton:
                     id: export_btn
-                    text: "生成分配材料"
+                    text: "生成正式分配材料"
                     height: max(dp(54), app.btn_h + dp(4))
                     on_release: app.generate_materials()
-                GhostButton:
-                    text: "系统分享已生成文件"
-                    on_release: app.share_last_export()
-                GhostButton:
-                    text: "另存到手机其他目录"
-                    on_release: app.save_exports_to_folder()
                 FieldHint:
-                    text: "Word、Excel、PDF 均来自同一份核算快照，金额完全一致；导出失败不影响已有核算数据。"
+                    text: "所有材料来自同一份核算快照，金额完全一致；当事人送达版不含内部技术信息，导出失败不影响已有数据。"
                 GridLayout:
                     id: file_list
                     cols: 1
-                    spacing: app.gap_sm
+                    spacing: app.gap_md
                     size_hint_y: None
                     height: self.minimum_height
+                BoxLayout:
+                    size_hint_y: None
+                    height: app.btn_sm_h
+                    spacing: app.gap_sm
+                    GhostButton:
+                        text: "快速分享方案"
+                        height: app.btn_sm_h
+                        on_release: app.share_last_export()
+                    GhostButton:
+                        text: "批量另存目录"
+                        height: app.btn_sm_h
+                        on_release: app.save_exports_to_folder()
         StepActionBar:
             GhostButton:
                 text: "返回首页"

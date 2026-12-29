@@ -566,8 +566,23 @@ class EditMixin:
             lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(22), ts[1] + dp(4))))
             return lbl
 
-        start_in = FormInput(text=seg.get("start", ""), hint_text="起算日 如 2024-05-12")
-        end_in = FormInput(text=seg.get("end", ""), hint_text="止算日（留空=接下一段或截止日）")
+        start_in = FormInput(text=seg.get("start", ""), hint_text="点「选日期」或填 YYYY-MM-DD")
+        end_in = FormInput(text=seg.get("end", ""), hint_text="留空=接下一段或截止日")
+        pick_w = dp(92) if self.elder_mode else dp(74)
+        row_h = max(self.input_h, btn_h)
+
+        start_row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+        start_pick = GhostButton(text="选日期", size_hint_x=None, width=pick_w, height=row_h)
+        start_pick.bind(on_release=lambda *_: self.open_date_picker(start_in))
+        start_row.add_widget(start_in)
+        start_row.add_widget(start_pick)
+
+        end_row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+        end_pick = GhostButton(text="选日期", size_hint_x=None, width=pick_w, height=row_h)
+        end_pick.bind(on_release=lambda *_: self.open_date_picker(end_in))
+        end_row.add_widget(end_in)
+        end_row.add_widget(end_pick)
+
         annual_in = MoneyInput(text=seg.get("annual", ""), hint_text="年利率 % 如 6", max_decimals=4)
         mult_in = MoneyInput(text=seg.get("multiple", ""), hint_text="或 LPR 倍数 如 1.5", max_decimals=4)
         term_sp = FormSpinner(
@@ -580,8 +595,8 @@ class EditMixin:
         )
         label_in = FormInput(text=seg.get("label", ""), hint_text="说明（可空）如：判决主文第一项")
         for widget, title in (
-            (start_in, "本段起算日"),
-            (end_in, "本段止算日"),
+            (start_row, "本段起算日"),
+            (end_row, "本段止算日"),
             (annual_in, "年利率（%）"),
             (mult_in, "LPR 倍数"),
             (term_sp, "LPR 期限"),
@@ -646,7 +661,167 @@ class EditMixin:
 
         b_ok.bind(on_release=_submit)
         b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=self._schedule_redraw)
         popup.open()
+        return popup
+
+    def open_payment_quick_add(self):
+        """按日历添加一笔清偿记录（回填到清偿记录文本框，不改原有手动录入与计息抵充逻辑）。"""
+        if self.sm is None or not self.sm.has_screen("claim_edit"):
+            return None
+        screen = self.sm.get_screen("claim_edit")
+        btn_h = max(dp(44), self.btn_sm_h)
+        pick_w = dp(92) if self.elder_mode else dp(74)
+        row_h = max(self.input_h, btn_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
+
+        date_in = FormInput(text="", hint_text="点「选日期」或填 YYYY-MM-DD")
+        date_row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+        pick_btn = GhostButton(text="选日期", size_hint_x=None, width=pick_w, height=row_h)
+        pick_btn.bind(on_release=lambda *_: self.open_date_picker(date_in))
+        date_row.add_widget(date_in)
+        date_row.add_widget(pick_btn)
+
+        amt_in = MoneyInput(text="", hint_text="清偿金额（元），如 20000")
+        kind_sp = FormSpinner(text="扣划", values=("扣划", "自愿履行", "拍卖抵扣", "其他"))
+        msg = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=self.fs_hint,
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(24),
+            halign="left",
+        )
+        msg.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        for title_txt, widget in (("清偿日期", date_row), ("清偿金额（元）", amt_in), ("清偿方式", kind_sp)):
+            lbl = Label(
+                text=title_txt,
+                font_name=self.font_name,
+                font_size=self.fs_label,
+                bold=True,
+                color=self.c_text,
+                size_hint_y=None,
+                height=dp(24),
+                halign="left",
+            )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+            box.add_widget(lbl)
+            box.add_widget(widget)
+        box.add_widget(msg)
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        b_ok = PrimaryButton(text="添加到清偿记录", height=btn_h)
+        b_cancel = GhostButton(text="取消", height=btn_h)
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(title="按日历添加清偿记录", content=box, size_hint=(0.95, 0.72), title_size=self.fs_title)
+
+        def _submit(*_args) -> None:
+            try:
+                p_date = parse_date(date_in.text, "清偿日期")
+                if p_date is None:
+                    raise ValueError("请选择或填写清偿日期")
+                p_amt = parse_money(amt_in.text, "清偿金额")
+                if p_amt <= Decimal("0"):
+                    raise ValueError("清偿金额必须大于 0")
+            except ValueError as exc:
+                msg.text = str(exc)
+                return
+            line = f"{p_date.isoformat()},{p_amt},{kind_sp.text}"
+            existing = (screen.ids.payments.text or "").strip()
+            screen.ids.payments.text = f"{existing}\n{line}" if existing else line
+            popup.dismiss()
+            self.toast(f"已添加清偿记录：{line}")
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=self._schedule_redraw)
+        popup.open()
+        return popup
+
+    def open_exclusion_quick_add(self):
+        """按日历添加一段加倍利息排除区间（闭区间：起始日,截止日,原因）。"""
+        if self.sm is None or not self.sm.has_screen("claim_edit"):
+            return None
+        screen = self.sm.get_screen("claim_edit")
+        btn_h = max(dp(44), self.btn_sm_h)
+        pick_w = dp(92) if self.elder_mode else dp(74)
+        row_h = max(self.input_h, btn_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
+
+        s_in = FormInput(text="", hint_text="起始日 YYYY-MM-DD")
+        s_row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+        s_pick = GhostButton(text="选日期", size_hint_x=None, width=pick_w, height=row_h)
+        s_pick.bind(on_release=lambda *_: self.open_date_picker(s_in))
+        s_row.add_widget(s_in)
+        s_row.add_widget(s_pick)
+
+        e_in = FormInput(text="", hint_text="截止日 YYYY-MM-DD")
+        e_row = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+        e_pick = GhostButton(text="选日期", size_hint_x=None, width=pick_w, height=row_h)
+        e_pick.bind(on_release=lambda *_: self.open_date_picker(e_in))
+        e_row.add_widget(e_in)
+        e_row.add_widget(e_pick)
+
+        reason_in = FormInput(text="中止执行", hint_text="原因（如：中止执行 / 暂缓执行）")
+        msg = Label(
+            text="",
+            font_name=self.font_name,
+            font_size=self.fs_hint,
+            color=self.c_danger,
+            size_hint_y=None,
+            height=dp(24),
+            halign="left",
+        )
+        msg.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        for title_txt, widget in (("排除起始日", s_row), ("排除截止日", e_row), ("原因", reason_in)):
+            lbl = Label(
+                text=title_txt,
+                font_name=self.font_name,
+                font_size=self.fs_label,
+                bold=True,
+                color=self.c_text,
+                size_hint_y=None,
+                height=dp(24),
+                halign="left",
+            )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+            box.add_widget(lbl)
+            box.add_widget(widget)
+        box.add_widget(msg)
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        b_ok = PrimaryButton(text="添加到排除区间", height=btn_h)
+        b_cancel = GhostButton(text="取消", height=btn_h)
+        btns.add_widget(b_ok)
+        btns.add_widget(b_cancel)
+        box.add_widget(btns)
+        popup = Popup(title="按日历添加加倍利息排除区间", content=box, size_hint=(0.95, 0.72), title_size=self.fs_title)
+
+        def _submit(*_args) -> None:
+            try:
+                d1 = parse_date(s_in.text, "排除起始日")
+                d2 = parse_date(e_in.text, "排除截止日")
+                if d1 is None or d2 is None:
+                    raise ValueError("请填写排除起始日和截止日")
+                if d2 < d1:
+                    raise ValueError("截止日不能早于起始日")
+            except ValueError as exc:
+                msg.text = str(exc)
+                return
+            reason = (reason_in.text or "").strip().replace(",", "，") or "中止执行"
+            line = f"{d1.isoformat()},{d2.isoformat()},{reason}"
+            existing = (screen.ids.double_exclusions.text or "").strip()
+            screen.ids.double_exclusions.text = f"{existing}\n{line}" if existing else line
+            popup.dismiss()
+            self.toast(f"已添加排除区间：{line}")
+
+        b_ok.bind(on_release=_submit)
+        b_cancel.bind(on_release=lambda *_: popup.dismiss())
+        popup.bind(on_dismiss=self._schedule_redraw)
+        popup.open()
+        return popup
+
 
     def _segments_to_models(self) -> list[RateSegment]:
         models: list[RateSegment] = []

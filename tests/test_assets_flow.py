@@ -96,7 +96,7 @@ def test_unknown_facts_rules_priorities_assets_block_formal_but_draft_marked(ses
     assert wf.review.passed and wf.review.errors == []
 
     paths = c.export(tmp_path / "draft", draft=True)
-    assert set(paths) == {"word", "minutes", "excel", "pdf"}
+    assert set(paths) == {"word", "receipt", "minutes", "excel", "pdf"}
     for p in paths.values():
         assert p.name.startswith("草稿-待复核-"), p.name
         assert p.exists() and p.stat().st_size > 2000
@@ -127,7 +127,7 @@ def test_unknown_facts_rules_priorities_assets_block_formal_but_draft_marked(ses
 
 
 def test_docx_lite_draft_header_and_consistency(session, tmp_path, monkeypatch):
-    """模拟缺少 python-docx 的安卓环境：docx_lite 也必须在页眉标记草稿。"""
+    """模拟缺少 python-docx 的安卓环境：docx_lite 也必须在页眉标记草稿，且内部留痕与当事人版分离。"""
     from app.export import docx_lite, word_export
     from app.service import write_reports
 
@@ -144,11 +144,15 @@ def test_docx_lite_draft_header_and_consistency(session, tmp_path, monkeypatch):
     paths = write_reports(snapshot, tmp_path / "lite", debtor="张三", prefix="草稿-待复核-")
     with ZipFile(paths["word"]) as zf:
         assert "word/header1.xml" in zf.namelist()
+        assert "word/footer1.xml" in zf.namelist()
         assert "草稿／待复核" in zf.read("word/header1.xml").decode("utf-8")
         assert "word/_rels/document.xml.rels" in zf.namelist()
         doc_xml = zf.read("word/document.xml").decode("utf-8")
         assert "headerReference" in doc_xml
-        assert snapshot["payload_hash"] in doc_xml
+        assert snapshot["payload_hash"] not in doc_xml
+    with ZipFile(paths["minutes"]) as zf:
+        m_xml = zf.read("word/document.xml").decode("utf-8")
+        assert snapshot["payload_hash"] in m_xml
 
 
 def test_priority_cap_missing_blocks_formal_export(session):
@@ -281,12 +285,16 @@ def test_formal_export_three_files_same_snapshot_and_amounts(session, tmp_path):
     paths = c.export(tmp_path / "formal", debtor="张三")
     assert all(not p.name.startswith("草稿") for p in paths.values())
 
-    # 同一快照：Word 正文含快照编号与指纹；Excel 基本信息含快照编号与指纹；PDF 元数据含快照编号
+    # 同一快照 + 内部/正式分离：当事人正式版 Word/PDF 不含内部快照指纹或软件调试信息；内部存档笔录与 Excel 保留快照编号与指纹
     with ZipFile(paths["word"]) as zf:
         doc_xml = zf.read("word/document.xml").decode("utf-8")
         header_xml = zf.read("word/header1.xml").decode("utf-8")
-    assert snap["snapshot_id"] in doc_xml and snap["payload_hash"] in doc_xml
-    assert "草稿" not in header_xml and "正式" in header_xml
+    assert snap["snapshot_id"] not in doc_xml and snap["payload_hash"] not in doc_xml
+    assert "草稿" not in header_xml
+
+    with ZipFile(paths["minutes"]) as zf:
+        min_xml = zf.read("word/document.xml").decode("utf-8")
+    assert snap["snapshot_id"] in min_xml and snap["payload_hash"] in min_xml
 
     from openpyxl import load_workbook
 
@@ -307,9 +315,10 @@ def test_formal_export_three_files_same_snapshot_and_amounts(session, tmp_path):
 
     pypdf = pytest.importorskip("pypdf")
     reader = pypdf.PdfReader(str(paths["pdf"]))
-    assert snap["snapshot_id"] in (reader.metadata.subject or "")
+    assert snap["snapshot_id"] not in (reader.metadata.subject or "")
     pdf_text = "".join(page.extract_text() or "" for page in reader.pages)
     assert "草稿" not in pdf_text
+    assert snap["snapshot_id"] not in pdf_text and snap["payload_hash"] not in pdf_text
     for line in snap["distribution"]["lines"]:
         total = line["total"]
         # 金额格式 1,000.00 形式出现在 PDF 正文

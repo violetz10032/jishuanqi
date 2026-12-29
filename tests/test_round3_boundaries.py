@@ -293,7 +293,7 @@ def test_mixed_common_asset_and_unknown_funds_no_double_count(session, tmp_path)
     with pytest.raises(RuntimeError, match="阻断"):
         c.export(tmp_path / "formal")
     draft_paths = c.export(tmp_path / "draft", draft=True)
-    assert set(draft_paths) == {"word", "minutes", "excel", "pdf"}
+    assert set(draft_paths) == {"word", "receipt", "minutes", "excel", "pdf"}
 
 
 # ---------------------------------------------------------------- 4. 多个被执行人分别提供不同资金
@@ -776,9 +776,9 @@ def test_word_excel_pdf_identical_snapshot_and_amounts(session, tmp_path):
     _assert_full_closure(c.workflow.distribution, snap)
 
     paths = c.export(tmp_path / "out", debtor="张三")
-    assert set(paths) == {"word", "minutes", "excel", "pdf"}
+    assert set(paths) == {"word", "receipt", "minutes", "excel", "pdf"}
 
-    # ---- 读取 Word ----
+    # ---- 读取 Word（正式方案 + 内部评议笔录） ----
     from docx import Document
 
     doc = Document(str(paths["word"]))
@@ -787,6 +787,9 @@ def test_word_excel_pdf_identical_snapshot_and_amounts(session, tmp_path):
         for row in table.rows:
             word_chunks.extend(cell.text for cell in row.cells)
     word_text = "\n".join(word_chunks)
+
+    minutes_doc = Document(str(paths["minutes"]))
+    minutes_text = "\n".join(p.text for p in minutes_doc.paragraphs)
 
     # ---- 读取 PDF ----
     pypdf = pytest.importorskip("pypdf")
@@ -803,11 +806,12 @@ def test_word_excel_pdf_identical_snapshot_and_amounts(session, tmp_path):
     asset_sheet_rows = list(wb["执行标的物明细"].iter_rows(min_row=2, values_only=True))
     checks = list(wb["余额校验"].iter_rows(min_row=2, values_only=True))
 
-    # 1) 同一核算快照标识与指纹
+    # 1) 同一核算快照标识与指纹：内部存档（Excel、评议笔录）完整保留；当事人正式版（Word、PDF）不出现内部技术字样
     assert info_map["快照编号"] == snapshot_id
     assert info_map["快照指纹"] == snap["payload_hash"]
-    assert snapshot_id in word_text and snap["payload_hash"] in word_text
-    assert snapshot_id in (reader.metadata.subject or "") and snap["payload_hash"] in (reader.metadata.subject or "")
+    assert snapshot_id in minutes_text and snap["payload_hash"] in minutes_text
+    assert snapshot_id not in word_text and snap["payload_hash"] not in word_text
+    assert snapshot_id not in pdf_text and snap["payload_hash"] not in pdf_text
 
     # 2) Excel 三张汇总表的到位资金完全一致（不再出现重复计算）
     assert abs(float(info_map["到位款项"]) - 255000.00) < 0.005

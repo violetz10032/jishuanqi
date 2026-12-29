@@ -303,7 +303,7 @@ def test_quick_calculate_common_case_recalculate_and_formal_export(session, tmp_
     c.confirm_review("复核法官", "快速计算复核通过")
     assert c.formal_ready() is True
     paths = c.export(tmp_path / "quick_formal")
-    assert set(paths) == {"word", "minutes", "excel", "pdf"}
+    assert set(paths) == {"word", "receipt", "minutes", "excel", "pdf"}
     assert all(not p.name.startswith("草稿") and p.stat().st_size > 1000 for p in paths.values())
 
 
