@@ -521,6 +521,9 @@ class PickerMixin:
                 )
             )
 
+        pill_h = max(dp(42), self.pill_h)
+        btn_h = max(dp(44), self.btn_sm_h)
+
         def _add_choice_group(title: str, key: str, options: list[tuple[Any, str]], *, per_row: int = 3) -> None:
             content.add_widget(self._picker_label(title, bold=True, size=12))
             pills: list[tuple[Any, ChoicePill]] = []
@@ -531,9 +534,9 @@ class PickerMixin:
                     p.active = v == val
 
             for i in range(0, len(options), per_row):
-                row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+                row = BoxLayout(size_hint_y=None, height=pill_h, spacing=self.gap_sm)
                 for val, cap in options[i : i + per_row]:
-                    pill = ChoicePill(text=cap, active=(state[key] == val), height=dp(40))
+                    pill = ChoicePill(text=cap, active=(state[key] == val), height=pill_h)
                     pill.bind(on_release=lambda _b, v=val: _select(v))
                     pills.append((val, pill))
                     row.add_widget(pill)
@@ -597,14 +600,14 @@ class PickerMixin:
                 per_row=2,
             )
 
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        save_btn = PrimaryButton(text="保存核实状态并重算", height=dp(44))
-        close_btn = GhostButton(text="关闭", height=dp(44), size_hint_x=None, width=dp(84))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        save_btn = PrimaryButton(text="保存核实状态并重算", height=btn_h)
+        close_btn = GhostButton(text="关闭", height=btn_h, size_hint_x=None, width=dp(92) if self.elder_mode else dp(84))
         btns.add_widget(save_btn)
         btns.add_widget(close_btn)
         box.add_widget(scroll)
         box.add_widget(btns)
-        popup = Popup(title="核实分配适用前提（不自动下结论）", content=box, size_hint=(0.96, 0.9), title_size=dp(15))
+        popup = Popup(title="核实分配适用前提（不自动下结论）", content=box, size_hint=(0.96, 0.92), title_size=self.fs_title)
 
         def _save(*_args) -> None:
             popup.dismiss()
@@ -641,9 +644,10 @@ class PickerMixin:
 
         # 适用条件不明确时：禁止随意选择法定清偿顺序，弹出明确的人工核实提示并提供前置核实入口
         if not allowed_labels:
-            box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+            btn_h = max(dp(44), self.btn_sm_h)
+            box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_sm)
             scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
-            body = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+            body = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
             body.bind(minimum_height=body.setter("height"))
             scroll.add_widget(body)
             lines = [
@@ -663,13 +667,13 @@ class PickerMixin:
             body.add_widget(
                 InfoRow(text="说明：条件不全时不自动确定法定分配方式，但仍可先生成带「草稿／待核实」标记的试算草稿供参考。")
             )
-            btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-            popup = Popup(title="适用分配条件待核实（不自动下结论）", content=box, size_hint=(0.95, 0.86), title_size=dp(15))
+            btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+            popup = Popup(title="适用分配条件待核实（不自动下结论）", content=box, size_hint=(0.95, 0.88), title_size=self.fs_title)
             if assess.get("needs_prereq_check") and not assess.get("is_same_judgment_multi_creditor"):
-                prereq_btn = PrimaryButton(text="去核实前置条件", height=dp(44))
+                prereq_btn = PrimaryButton(text="去核实前置条件", height=btn_h)
                 prereq_btn.bind(on_release=lambda *_: (popup.dismiss(), self.open_rule_prereq_popup(scope=scope)))
                 btns.add_widget(prereq_btn)
-            close_btn = GhostButton(text="关闭", height=dp(44))
+            close_btn = GhostButton(text="关闭", height=btn_h)
             close_btn.bind(on_release=lambda *_: popup.dismiss())
             btns.add_widget(close_btn)
             box.add_widget(scroll)
@@ -960,10 +964,10 @@ class PickerMixin:
             btn.bind(on_release=lambda _b, i=idx: self.show_claim_detail(i))
             content.add_widget(btn)
 
-        close_btn = GhostButton(text="关闭", height=dp(44))
+        close_btn = GhostButton(text="关闭", height=max(dp(44), self.btn_sm_h))
         box.add_widget(scroll)
         box.add_widget(close_btn)
-        popup = Popup(title="详细计算过程", content=box, size_hint=(0.96, 0.92), title_size=dp(15))
+        popup = Popup(title="详细计算过程", content=box, size_hint=(0.96, 0.92), title_size=self.fs_title)
         close_btn.bind(on_release=lambda *_: popup.dismiss())
         popup.open()
 

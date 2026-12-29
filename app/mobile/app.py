@@ -274,8 +274,64 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self._external_backup: Path | None = None
         self._history_keyword = ""
         self._fund_cache: dict | None = None
+        self._busy_ops: set[str] = set()
+        self._compute_seq: int = 0
         self.undo_manager = UndoManager()
         self.voice_speaker = accessibility.LocalVoiceSpeaker(enabled=False)
+
+    def _begin_op(self, name: str) -> bool:
+        """防重复点击/重入锁：同类提交、核算、导出、备份同时只允许执行一次。"""
+        if name in self._busy_ops:
+            return False
+        self._busy_ops.add(name)
+        return True
+
+    def _end_op(self, name: str) -> None:
+        self._busy_ops.discard(name)
+
+    def flush_pending_drafts(self) -> None:
+        """立即落盘所有防抖中的未保存草稿（切屏、锁屏、后台暂停、进程回收前调用，防数据丢失）。"""
+        if self.controller is None:
+            return
+        for fn_name in (
+            "_persist_quick_draft",
+            "_persist_new_task_draft",
+            "_persist_case_draft",
+            "_persist_claim_draft",
+        ):
+            fn = getattr(self, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                Clock.unschedule(fn)
+            except Exception:
+                pass
+        try:
+            if self.sm is not None and self.sm.has_screen("quick_calc"):
+                qs = self.sm.get_screen("quick_calc")
+                if any(
+                    (qs.ids[k].text or "").strip() not in ("", "0")
+                    for k in ("quick_amount", "quick_fee", "quick_other")
+                    if k in qs.ids
+                ):
+                    self._persist_quick_draft()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_editing_new", False) and self._new_task_draft:
+                self._persist_new_task_draft()
+        except Exception:
+            pass
+        try:
+            if self.current_case is not None and self._case_draft:
+                self._persist_case_draft()
+        except Exception:
+            pass
+        try:
+            if self.current_case is not None and self._claim_draft:
+                self._persist_claim_draft()
+        except Exception:
+            pass
 
     # ---------- 生命周期 ----------
     @staticmethod
@@ -390,7 +446,28 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         for child in getattr(widget, "children", ()):
             self._reset_scrollviews(child)
 
-    def _on_screen_change(self, sm, _current_name: str) -> None:
+    _SCREEN_A11Y_TITLES = {
+        "login": "解锁页面",
+        "home": "首页",
+        "quick_calc": "快速计算页面",
+        "history": "历史核算与快照页面",
+        "backup": "数据备份与恢复页面",
+        "settings": "设置与长辈友好模式页面",
+        "task_new": "第一步 新建核算",
+        "task_cases": "第二步 添加案件与债权",
+        "task_fund": "第三步 执行款与分配设置",
+        "task_compute": "第四步 自动核算结果",
+        "task_review": "第五步 人工复核",
+        "task_export": "第六步 导出分配材料",
+        "case_edit": "案件信息编辑页面",
+        "claim_edit": "债权信息编辑页面",
+    }
+
+    def _on_screen_change(self, sm, current_name: str) -> None:
+        if current_name != "task_compute":
+            self._compute_seq += 1
+            self._end_op("compute")
+        self.flush_pending_drafts()
         try:
             for scr in sm.screens:
                 if scr is not sm.current_screen:
@@ -399,6 +476,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
                 self._reset_scrollviews(sm.current_screen)
         except Exception:
             pass
+        title = self._SCREEN_A11Y_TITLES.get(current_name)
+        if title:
+            accessibility.announce_for_accessibility(title)
         Clock.schedule_once(self._request_redraw, 0)
 
     def _on_keyboard(self, _window, key: int, *_args) -> bool:
@@ -427,7 +507,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
             "backup": self.goto_home,
             "settings": self.goto_home,
             "task_new": self.goto_home,
-            "task_cases": self.goto_task_new,
+            "task_cases": self.back_to_task_new,
             "task_fund": self.goto_task_cases,
             "task_compute": self.goto_task_fund,
             "task_review": self.goto_task_compute,
@@ -442,7 +522,8 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         return False
 
     def on_pause(self):
-        # 切到后台不丢数据：输入已实时保存，返回时继续编辑
+        # 切到后台/锁屏/进程回收前立即刷盘未落盘草稿，避免数据丢失
+        self.flush_pending_drafts()
         return True
 
     def on_resume(self):
@@ -455,6 +536,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         return True
 
     def on_stop(self):
+        self._compute_seq += 1
+        self._busy_ops.clear()
+        self.flush_pending_drafts()
         self._dismiss_open_popups()
         self.voice_speaker.stop()
         self.undo_manager.clear()
@@ -639,7 +723,6 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
     def open_field_help(self, field_key: str) -> None:
         """弹出专业字段的通俗解释、填写示例与易错提醒；支持纯离线本地语音朗读。"""
         title, body = accessibility.format_field_help(field_key)
-        voice_text = accessibility.field_help_voice_text(field_key)
         from kivy.uix.scrollview import ScrollView
         from .ui_base import GhostButton, PrimaryButton
 
@@ -664,7 +747,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         box.add_widget(sv)
 
         voice_msg = Label(
-            text="离线说明：语音朗读仅调用本机系统语音，不联网、不上传任何案件数据。",
+            text="离线说明：语音朗读仅调用本机离线语音引擎，仅朗读固定字段说明，不联网、不上传任何案件数据。",
             font_name=self.font_name,
             font_size=self.fs_hint,
             color=self.c_muted,
@@ -686,10 +769,13 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         popup = AppPopup(title=title, content=box, size_hint=(0.95, 0.78))
 
         def _do_speak(*_args) -> None:
-            if self.voice_speaker.speak(voice_text, force=True):
+            if self.voice_speaker.speak_field_help(field_key, force=True):
                 voice_msg.text = "正在使用本机离线语音朗读字段说明…"
             else:
-                voice_msg.text = "本机暂未检测到离线语音引擎，请直接阅读上方文字说明（全程不联网）。"
+                voice_msg.text = (
+                    self.voice_speaker.unavailable_reason
+                    or accessibility.LocalVoiceSpeaker.OFFLINE_UNAVAILABLE_MSG
+                )
 
         def _on_dismiss(*_args) -> bool:
             self.voice_speaker.stop()
@@ -768,6 +854,9 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
 
     def lock(self) -> None:
         """锁定并回到登录页：手机借出或离席时避免数据被看到。"""
+        self._compute_seq += 1
+        self._busy_ops.clear()
+        self.flush_pending_drafts()
         self._dismiss_open_popups()
         self.voice_speaker.stop()
         self.undo_manager.clear()
@@ -781,6 +870,7 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         self.controller = None
         self.current_case = None
         self.claim_index = None
+        self._fund_cache = None
         self._last_export_paths = {}
         self._last_export_uris = {}
         if self.sm is None:
@@ -1122,7 +1212,13 @@ class ExecFundApp(HomeMixin, QuickMixin, TaskMixin, AssetsMixin, EditMixin, Back
         popup_h = 0.72 if (self.elder_mode or self.font_tier == "xlarge" or primary) else 0.56
         popup = AppPopup(title=title, content=box, size_hint=(0.94, popup_h))
 
+        fired = {"done": False}
+
         def _yes(*_args) -> None:
+            if fired["done"]:
+                return
+            fired["done"] = True
+            yes.disabled = True
             popup.dismiss()
             on_yes()
 

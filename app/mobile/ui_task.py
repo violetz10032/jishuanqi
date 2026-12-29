@@ -175,7 +175,7 @@ KV_TASK = """
                 pos_hint: {"center_y": 0.5}
                 fill_color: 1, 1, 1, 0.22
                 text_color: 1, 1, 1, 1
-                on_release: app.goto_task_new()
+                on_release: app.back_to_task_new()
             HeaderLabel:
                 text: "添加案件与债权"
         HintBar:
@@ -227,7 +227,7 @@ KV_TASK = """
         StepActionBar:
             GhostButton:
                 text: "上一步"
-                on_release: app.goto_task_new()
+                on_release: app.back_to_task_new()
             PrimaryButton:
                 text: "下一步：执行款"
                 on_release: app.submit_task_cases()

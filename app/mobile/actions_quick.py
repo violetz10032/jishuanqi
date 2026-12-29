@@ -527,13 +527,22 @@ class QuickMixin:
         other = parse_money(screen.ids.quick_other.text.strip() or "0", "其他扣除费用")
         net = amount - fee - other
         cutoff = self._quick_cutoff_date()
-        debtor = self._quick_selected_debtor() or "（未选）"
+        debtor = self._quick_selected_debtor()
+        custom_ids = list(getattr(self, "_quick_custom_case_ids", None) or []) or None
         active_ids = list(getattr(self, "_quick_active_case_ids", []) or [])
         cases = [c for c in self.controller.cases if c.id in set(active_ids)]
         claim_cnt = sum(len(c.claims) for c in cases)
+        confirmed_params = {
+            "amount": amount,
+            "fee": fee,
+            "other": other,
+            "cutoff": cutoff,
+            "debtor": debtor,
+            "custom_ids": custom_ids,
+        }
         summary = (
             "请核对本次参与计算的关键金额：\n\n"
-            f"· 被执行人：{debtor}\n"
+            f"· 被执行人：{debtor or '（未选）'}\n"
             f"· 参与案件：{len(cases)} 个案件，共 {claim_cnt} 笔债权\n"
             f"· 本次实际到账金额：{format_money(amount)} 元\n"
             f"· 执行费用扣除：{format_money(fee)} 元\n"
@@ -542,91 +551,105 @@ class QuickMixin:
             f"· 核算截止日期：{cutoff.isoformat()}\n\n"
             "提醒：确认后将调用统一核算引擎生成草稿；正式导出前仍须人工核实资金来源与法律事实。"
         )
+        self._dismiss_open_popups()
         return self.confirm(
             "计算前金额汇总确认",
             summary,
-            lambda: self.run_quick_calc(silent=False),
+            lambda params=confirmed_params: self.run_quick_calc(silent=False, confirmed_params=params),
             confirm_text="确认金额并计算",
             cancel_text="返回修改",
             primary=True,
         )
 
-    def run_quick_calc(self, *, silent: bool = False) -> None:
+    def run_quick_calc(self, *, silent: bool = False, confirmed_params: dict | None = None) -> None:
         """一页内直接执行核算与分配，展示草稿结果；改金额后自动或点击即可重算。"""
         if not self.require_login() or self.sm is None:
             return
-        screen = self.sm.get_screen("quick_calc")
-        if getattr(self, "_quick_special_state", "unknown") == "yes":
-            screen.ids.quick_alert.text = self._special_case_issue_text()
-            screen.ids.quick_alert.level = "warn"
-            if not silent:
-                self.toast("存在特殊情况，请按提示转入完整计算")
+        if not self._begin_op("quick_calc"):
             return
-
-        debtor = self._quick_selected_debtor()
-        custom_ids = getattr(self, "_quick_custom_case_ids", None)
         try:
-            amount = parse_money(screen.ids.quick_amount.text or "0", "本次执行到位金额")
-            if amount <= Decimal("0"):
-                raise ValueError("本次执行到位金额必须大于 0（若仅有标的物处置款，请转入完整计算）")
-            fee = parse_money(screen.ids.quick_fee.text or "0", "执行费用")
-            other = parse_money(screen.ids.quick_other.text or "0", "其他扣除费用")
-            if fee < Decimal("0") or other < Decimal("0"):
-                raise ValueError("执行费用与其他扣除不能为负数")
-            if fee + other > amount:
-                raise ValueError(f"执行费用与其他扣除合计（{fee + other} 元）不能超过到位金额（{amount} 元）")
-            cutoff = parse_date(screen.ids.quick_cutoff.text.strip(), "核算截止日") or date.today()
-        except ValueError as exc:
-            screen.ids.quick_alert.text = str(exc)
-            screen.ids.quick_alert.level = "danger"
-            if not silent:
-                self.toast(str(exc))
-            return
+            screen = self.sm.get_screen("quick_calc")
+            if getattr(self, "_quick_special_state", "unknown") == "yes":
+                screen.ids.quick_alert.text = self._special_case_issue_text()
+                screen.ids.quick_alert.level = "warn"
+                if not silent:
+                    self.toast("存在特殊情况，请按提示转入完整计算")
+                return
 
-        # 仅在全部前置条件已核实时才按识别规则自动确定分配方式；条件不全时拦截自动确定，仅生成明确标记的草稿
-        active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
-        cases = [c for c in self.controller.cases if c.id in active_ids]
-        assess = self._sync_quick_mode_guidance(cases) if cases else {}
-        if assess.get("auto_determined") and assess.get("recommended_mode"):
-            mode = assess["recommended_mode"]
-        else:
-            mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
-        basis = basis_key_from_label(screen.ids.quick_basis.text)
-
-        outcome = self.controller.quick_calculate(
-            amount,
-            fee,
-            other_fees=other,
-            mode=mode,
-            basis=basis,
-            cutoff=cutoff,
-            debtor="" if custom_ids else debtor,
-            case_ids=custom_ids,
-        )
-        if not outcome["ok"]:
-            issues = outcome.get("issues") or []
-            if issues:
-                header = "已拦截并建议转入「完整计算」：" if outcome["escalate_to_full"] else "无法完成计算："
-                screen.ids.quick_alert.text = self.format_complex_issues(issues, header=header)
+            if confirmed_params is not None:
+                debtor = confirmed_params["debtor"]
+                custom_ids = confirmed_params["custom_ids"]
+                amount = confirmed_params["amount"]
+                fee = confirmed_params["fee"]
+                other = confirmed_params["other"]
+                cutoff = confirmed_params["cutoff"]
             else:
-                prefix = "已拦截并建议转入「完整计算」：\n" if outcome["escalate_to_full"] else ""
-                screen.ids.quick_alert.text = prefix + "\n".join(f"· {r}" for r in outcome["reasons"])
-            screen.ids.quick_alert.level = "danger"
-            screen.ids.quick_result_head.text = "未生成分配结果"
-            screen.ids.quick_risk_banner.text = ""
-            screen.ids.quick_result_list.clear_widgets()
-            if not silent:
-                self.toast("请查看提示，复杂案件请转入完整计算" if outcome["escalate_to_full"] else outcome["reasons"][0])
-            return
+                debtor = self._quick_selected_debtor()
+                custom_ids = getattr(self, "_quick_custom_case_ids", None)
+                try:
+                    amount = parse_money(screen.ids.quick_amount.text or "0", "本次执行到位金额")
+                    if amount <= Decimal("0"):
+                        raise ValueError("本次执行到位金额必须大于 0（若仅有标的物处置款，请转入完整计算）")
+                    fee = parse_money(screen.ids.quick_fee.text or "0", "执行费用")
+                    other = parse_money(screen.ids.quick_other.text or "0", "其他扣除费用")
+                    if fee < Decimal("0") or other < Decimal("0"):
+                        raise ValueError("执行费用与其他扣除不能为负数")
+                    if fee + other > amount:
+                        raise ValueError(f"执行费用与其他扣除合计（{fee + other} 元）不能超过到位金额（{amount} 元）")
+                    cutoff = parse_date(screen.ids.quick_cutoff.text.strip(), "核算截止日") or date.today()
+                except ValueError as exc:
+                    screen.ids.quick_alert.text = str(exc)
+                    screen.ids.quick_alert.level = "danger"
+                    if not silent:
+                        self.toast(str(exc))
+                    return
 
-        screen.ids.quick_alert.text = ""
-        self._update_quick_net_preview()
-        self._render_quick_results(outcome, assess=assess)
-        if not silent:
-            if assess.get("status") == "undetermined":
-                self.toast("适用条件尚未核实齐全：已拦截自动确定，当前仅生成参考草稿")
+            # 仅在全部前置条件已核实时才按识别规则自动确定分配方式；条件不全时拦截自动确定，仅生成明确标记的草稿
+            active_ids = set(getattr(self, "_quick_active_case_ids", []) or [])
+            cases = [c for c in self.controller.cases if c.id in active_ids]
+            assess = self._sync_quick_mode_guidance(cases) if cases else {}
+            if assess.get("auto_determined") and assess.get("recommended_mode"):
+                mode = assess["recommended_mode"]
             else:
-                self.toast("快速计算完成（草稿），请核对并复核后正式导出")
+                mode = "sequential" if "顺序" in screen.ids.quick_mode.text else "proportional"
+            basis = basis_key_from_label(screen.ids.quick_basis.text)
+
+            outcome = self.controller.quick_calculate(
+                amount,
+                fee,
+                other_fees=other,
+                mode=mode,
+                basis=basis,
+                cutoff=cutoff,
+                debtor="" if custom_ids else debtor,
+                case_ids=custom_ids,
+            )
+            if not outcome["ok"]:
+                issues = outcome.get("issues") or []
+                if issues:
+                    header = "已拦截并建议转入「完整计算」：" if outcome["escalate_to_full"] else "无法完成计算："
+                    screen.ids.quick_alert.text = self.format_complex_issues(issues, header=header)
+                else:
+                    prefix = "已拦截并建议转入「完整计算」：\n" if outcome["escalate_to_full"] else ""
+                    screen.ids.quick_alert.text = prefix + "\n".join(f"· {r}" for r in outcome["reasons"])
+                screen.ids.quick_alert.level = "danger"
+                screen.ids.quick_result_head.text = "未生成分配结果"
+                screen.ids.quick_risk_banner.text = ""
+                screen.ids.quick_result_list.clear_widgets()
+                if not silent:
+                    self.toast("请查看提示，复杂案件请转入完整计算" if outcome["escalate_to_full"] else outcome["reasons"][0])
+                return
+
+            screen.ids.quick_alert.text = ""
+            self._update_quick_net_preview()
+            self._render_quick_results(outcome, assess=assess)
+            if not silent:
+                if assess.get("status") == "undetermined":
+                    self.toast("适用条件尚未核实齐全：已拦截自动确定，当前仅生成参考草稿")
+                else:
+                    self.toast("快速计算完成（草稿），请核对并复核后正式导出")
+        finally:
+            self._end_op("quick_calc")
 
     def _render_quick_results(self, outcome: dict, *, assess: dict | None = None) -> None:
         screen = self.sm.get_screen("quick_calc")

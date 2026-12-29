@@ -73,22 +73,23 @@ class AssetsMixin:
         if task is None:
             self.toast("请先新建核算")
             return
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        btn_h = max(dp(44), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         hint = self._msg_label(
             f"被执行人「{task.debtor or '（未填）'}」的候选案件如下（仅展示，不会自动纳入）。\n"
             "点一条勾选/取消，核对案号、申请执行人、债权余额与更新时间后，再点「加入已勾选」。",
             size=11,
             color=self.c_muted,
         )
-        search = FormInput(hint_text="按案号 / 申请执行人 / 被执行人筛选（可留空）", size_hint_y=None, height=dp(44))
+        search = FormInput(hint_text="按案号 / 申请执行人 / 被执行人筛选（可留空）", size_hint_y=None, height=self.input_h)
         scroll = ScrollView(do_scroll_x=False)
-        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         grid.bind(minimum_height=grid.setter("height"))
         scroll.add_widget(grid)
         msg = self._msg_label("", color=self.c_warn, size=11)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        ok = PrimaryButton(text="加入已勾选", height=dp(44))
-        close = GhostButton(text="关闭", height=dp(44))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        ok = PrimaryButton(text="加入已勾选", height=btn_h)
+        close = GhostButton(text="关闭", height=btn_h)
         btns.add_widget(ok)
         btns.add_widget(close)
         box.add_widget(hint)
@@ -96,8 +97,9 @@ class AssetsMixin:
         box.add_widget(scroll)
         box.add_widget(msg)
         box.add_widget(btns)
-        popup = Popup(title="选择已有案件（候选勾选）", content=box, size_hint=(0.96, 0.92), title_size=dp(15))
+        popup = Popup(title="选择已有案件（候选勾选）", content=box, size_hint=(0.96, 0.92), title_size=self.fs_title)
         state: dict[str, set] = {"selected": set()}
+        detail_w = dp(72) if self.elder_mode else dp(58)
 
         def render(*_args) -> None:
             grid.clear_widgets()
@@ -114,7 +116,7 @@ class AssetsMixin:
             for row in rows:
                 mark = "☑" if row["id"] in state["selected"] else "☐"
                 tag = "　[已在本次]" if row["in_task"] else ""
-                line = BoxLayout(size_hint_y=None, spacing=dp(6))
+                line = BoxLayout(size_hint_y=None, spacing=self.gap_sm)
                 btn = RowButton(
                     text=(
                         f"{mark} {row['case_no']}　被执行人 {row['debtor'] or '（未填）'}{tag}\n"
@@ -122,9 +124,9 @@ class AssetsMixin:
                         f"债权余额约 {row['balance']} 元（{row['claim_count']} 笔）　更新 {row['updated_at']}"
                     )
                 )
-                detail_btn = GhostButton(text="详情", size_hint_x=None, width=dp(58), height=dp(44))
-                line.height = max(dp(64), btn.height)
-                btn.bind(height=lambda w, h, ln=line: setattr(ln, "height", max(dp(60), h)))
+                detail_btn = GhostButton(text="详情", size_hint_x=None, width=detail_w, height=btn_h)
+                line.height = max(dp(64), btn_h, btn.height)
+                btn.bind(height=lambda w, h, ln=line, bh=btn_h: setattr(ln, "height", max(dp(60), bh, h)))
                 btn.bind(on_release=lambda _b, cid=row["id"]: toggle(cid))
                 detail_btn.bind(on_release=lambda _b, cid=row["id"]: self.open_case_detail_popup(cid))
                 line.add_widget(btn)
@@ -224,9 +226,9 @@ class AssetsMixin:
         owner_keys = list(ASSET_OWNER_LABELS.keys())
         owner_labels = [ASSET_OWNER_LABELS[k] for k in owner_keys]
 
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(4))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         scroll = ScrollView(do_scroll_x=False)
-        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        form = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         form.bind(minimum_height=form.setter("height"))
         scroll.add_widget(form)
         box.add_widget(scroll)
@@ -235,37 +237,37 @@ class AssetsMixin:
             form.add_widget(self._msg_label(label, size=11, color=self.c_text))
             form.add_widget(widget)
 
-        name_in = FormInput(text=asset.asset_name if asset else "", hint_text="如：××小区3号楼2单元501室", size_hint_y=None, height=dp(42))
+        name_in = FormInput(text=asset.asset_name if asset else "", hint_text="如：××小区3号楼2单元501室", size_hint_y=None, height=self.input_h)
         type_sp = FormSpinner(
             text=ASSET_TYPE_LABELS.get(asset.asset_type, ASSET_TYPE_LABELS[ASSET_OTHER]) if asset else ASSET_TYPE_LABELS[ASSET_OTHER],
             values=type_labels,
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
-        debtor_in = FormInput(text=asset.debtor if asset else (self.controller.task.debtor or ""), hint_text="财产归属的被执行人", size_hint_y=None, height=dp(42))
+        debtor_in = FormInput(text=asset.debtor if asset else (self.controller.task.debtor or ""), hint_text="财产归属的被执行人", size_hint_y=None, height=self.input_h)
         owner_type_sp = FormSpinner(
             text=ASSET_OWNER_LABELS.get(asset.ownership_type, ASSET_OWNER_LABELS[ASSET_OWNER_DEBTOR]) if asset else ASSET_OWNER_LABELS[ASSET_OWNER_DEBTOR],
             values=owner_labels,
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
         owner_name_in = FormInput(
             text=asset.owner_name if asset else "",
             hint_text="共有权人或第三人物保人名称（单独财产可留空）",
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
         share_sp = FormSpinner(
             text=SHARE_CONFIRM_LABELS[1] if (asset and asset.share_confirmed) else SHARE_CONFIRM_LABELS[0],
             values=SHARE_CONFIRM_LABELS,
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
         status_sp = FormSpinner(
             text=ASSET_STATUS_LABELS.get(asset.status, ASSET_STATUS_LABELS["unknown"]) if asset else ASSET_STATUS_LABELS[ASSET_STATUS_RECEIVED],
             values=status_labels,
             size_hint_y=None,
-            height=dp(42),
+            height=self.input_h,
         )
         disposal_in = MoneyInput(
             text=str(asset.disposal_amount) if asset and asset.disposal_amount is not None else "",
@@ -409,9 +411,27 @@ class AssetsMixin:
             aid = asset.asset_id
             asset_snap = asset.to_dict()
             asset_name = asset.asset_name
+            orig_asset_ids = list(self.controller.task.asset_ids) if self.controller.task is not None else []
+            orig_pos = orig_asset_ids.index(aid) if aid in orig_asset_ids else len(orig_asset_ids)
+            affected_claims = [
+                (c.id, cl.id, cl.priority.to_dict())
+                for c in self.controller.cases
+                for cl in c.claims
+                if cl.priority.asset_id == aid
+            ]
+            affected_liabilities = {
+                str(r.get("id")): dict(r)
+                for r in (self.controller.task.liabilities or [])
+                if isinstance(r, dict) and aid in (r.get("asset_ids") or [])
+            } if self.controller.task is not None else {}
+            affected_funds = {
+                str(f.get("source_id")): dict(f)
+                for f in (self.controller.task.fund_sources or [])
+                if isinstance(f, dict) and f.get("asset_id") == aid
+            } if self.controller.task is not None else {}
 
             def _do() -> None:
-                from ..core.models import Asset
+                from ..core.models import EnforcementAsset, Priority
 
                 self.controller.delete_asset(aid)
                 popup.dismiss()
@@ -419,9 +439,45 @@ class AssetsMixin:
                 def _undo() -> None:
                     if self.controller is None:
                         return
-                    self.controller.save_asset(Asset.from_dict(asset_snap))
+                    self.controller.repo.save_asset(EnforcementAsset.from_dict(asset_snap))
+                    if self.controller.task is not None:
+                        aids = list(self.controller.task.asset_ids)
+                        if aid not in aids:
+                            pos = min(max(orig_pos, 0), len(aids))
+                            aids.insert(pos, aid)
+                            self.controller.task.asset_ids = aids
+                        if affected_liabilities:
+                            self.controller.task.liabilities = [
+                                dict(affected_liabilities[str(r.get("id"))])
+                                if isinstance(r, dict) and str(r.get("id")) in affected_liabilities
+                                else r
+                                for r in (self.controller.task.liabilities or [])
+                            ]
+                        if affected_funds:
+                            self.controller.task.fund_sources = [
+                                dict(affected_funds[str(f.get("source_id"))])
+                                if isinstance(f, dict) and str(f.get("source_id")) in affected_funds
+                                else f
+                                for f in (self.controller.task.fund_sources or [])
+                            ]
+                        self.controller.repo.save_task(self.controller.task)
+                    for cid, clid, prio_dict in affected_claims:
+                        case_obj = self.controller.case(cid)
+                        if case_obj is None:
+                            continue
+                        changed = False
+                        for cl in case_obj.claims:
+                            if cl.id == clid:
+                                cl.priority = Priority.from_dict(prio_dict)
+                                changed = True
+                        if changed:
+                            self.controller.repo.save_case(case_obj)
+                    self.controller.refresh()
+                    self.controller._invalidate_review()
                     if self.sm is not None and self.sm.has_screen("task_fund"):
                         self.refresh_assets()
+                    if self.sm is not None and self.sm.has_screen("task_cases"):
+                        self.refresh_task_cases()
 
                 self.record_undo(f"删除标的物「{asset_name}」", _undo)
                 if self.sm is not None and self.sm.has_screen("task_fund"):
@@ -532,14 +588,13 @@ class AssetsMixin:
 
                 def _remove(_b=None, target_rel=rel) -> None:
                     rid = target_rel.id
-                    snap = {
-                        "liability_type": target_rel.liability_type,
-                        "debtors": list(target_rel.debtors),
-                        "principal_debtor": target_rel.principal_debtor,
-                        "basis": target_rel.basis,
-                        "scope_note": target_rel.scope_note,
-                        "limit_amount": target_rel.limit_amount,
-                    }
+                    rel_snap = target_rel.to_dict()
+                    debtors_txt = "、".join(target_rel.debtors)
+                    cur_list = list(self.controller.task.liabilities or []) if self.controller.task is not None else []
+                    orig_idx = next(
+                        (i for i, r in enumerate(cur_list) if isinstance(r, dict) and r.get("id") == rid),
+                        len(cur_list),
+                    )
 
                     def _do_del() -> None:
                         self.controller.remove_liability(rid)
@@ -548,20 +603,18 @@ class AssetsMixin:
                         def _undo() -> None:
                             if self.controller is None or self.controller.task is None:
                                 return
-                            self.controller.add_liability(
-                                snap["liability_type"],
-                                snap["debtors"],
-                                principal_debtor=snap["principal_debtor"],
-                                basis=snap["basis"],
-                                scope_note=snap["scope_note"],
-                                limit_amount=snap["limit_amount"],
-                            )
+                            liabilities = [dict(r) for r in (self.controller.task.liabilities or []) if isinstance(r, dict)]
+                            if not any(r.get("id") == rel_snap.get("id") for r in liabilities):
+                                pos = min(max(orig_idx, 0), len(liabilities))
+                                liabilities.insert(pos, dict(rel_snap))
+                                self.controller.save_task(liabilities=liabilities)
+                                self.controller._invalidate_review()
                             self.refresh_assets()
 
-                        self.record_undo(f"删除责任关系（{'、'.join(snap['debtors'])}）", _undo)
+                        self.record_undo(f"删除责任关系（{debtors_txt}）", _undo)
                         self.toast("责任关系已删除（可点「撤销」恢复）")
 
-                    self.confirm("删除责任关系", f"确定删除「{target_rel.type_label}：{'、'.join(target_rel.debtors)}」吗？", _do_del)
+                    self.confirm("删除责任关系", f"确定删除「{target_rel.type_label}：{debtors_txt}」吗？", _do_del)
 
                 verify_btn.bind(on_release=_verify)
                 del_btn.bind(on_release=_remove)
@@ -703,14 +756,13 @@ class AssetsMixin:
 
                 def _remove(_b=None, target_item=item) -> None:
                     sid = target_item.source_id
-                    snap = {
-                        "amount": target_item.amount,
-                        "source_type": target_item.source_type,
-                        "debtor": target_item.debtor,
-                        "asset_id": target_item.asset_id,
-                        "source_name": target_item.source_name,
-                        "note": target_item.note,
-                    }
+                    fs_snap = target_item.to_dict()
+                    amt_txt = str(target_item.amount)
+                    cur_list = list(self.controller.task.fund_sources or []) if self.controller.task is not None else []
+                    orig_idx = next(
+                        (i for i, f in enumerate(cur_list) if isinstance(f, dict) and f.get("source_id") == sid),
+                        len(cur_list),
+                    )
 
                     def _do_del() -> None:
                         self.controller.remove_fund_source(sid)
@@ -719,17 +771,20 @@ class AssetsMixin:
                         def _undo() -> None:
                             if self.controller is None or self.controller.task is None:
                                 return
-                            self.controller.add_fund_source(
-                                snap["amount"],
-                                source_type=snap["source_type"],
-                                debtor=snap["debtor"],
-                                asset_id=snap["asset_id"],
-                                source_name=snap["source_name"],
-                                note=snap["note"],
-                            )
+                            sources = [dict(f) for f in (self.controller.task.fund_sources or []) if isinstance(f, dict)]
+                            if not any(f.get("source_id") == fs_snap.get("source_id") for f in sources):
+                                pos = min(max(orig_idx, 0), len(sources))
+                                sources.insert(pos, dict(fs_snap))
+                                kwargs = {"fund_sources": sources}
+                                if fs_snap.get("source_type") == FUND_SOURCE_COMMON:
+                                    kwargs["amount"] = "0"
+                                self.controller.save_task(**kwargs)
+                                self.controller._invalidate_review()
                             self.refresh_assets()
+                            if self.sm is not None and self.sm.current == "task_review":
+                                self.refresh_review()
 
-                        self.record_undo(f"删除资金来源（{snap['amount']} 元）", _undo)
+                        self.record_undo(f"删除资金来源（{amt_txt} 元）", _undo)
                         self.toast("资金来源已删除（可点「撤销」恢复）")
 
                     self.confirm(

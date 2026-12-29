@@ -46,6 +46,9 @@ class HomeMixin:
     def goto_settings(self) -> None:
         if not self.require_login() or self.sm is None:
             return
+        screen = self.sm.get_screen("settings")
+        if "settings_msg" in screen.ids:
+            screen.ids.settings_msg.text = ""
         self.sm.current = "settings"
         self.sync_settings_ui()
 
@@ -108,13 +111,61 @@ class HomeMixin:
             self.refresh_home()
             return
         self._editing_new = False
+        self._last_export_paths = {}
+        self._last_export_uris = {}
+        self._fund_cache = None
         self.sync_task_form()
         self.sync_fund_form()
         step = min(max(int(task.step or 1), 1), 6)
         # 已复核/已导出的任务直接从复核、导出页继续查看
         if task.status in ("reviewed", "exported"):
             step = 6 if task.status == "exported" else 5
-        self._goto_step(step)
+        # 进程回收/重启恢复：若任务停留在第 4/5/6 步而内存中尚无 workflow，自动用已保存参数重建核算状态
+        if step >= 4 and self.controller.workflow is None:
+            cases = self.controller.task_cases()
+            if cases and any(c.claims for c in cases):
+                from decimal import Decimal
+                from .ui_util import parse_money
+
+                try:
+                    cutoff = parse_date(task.cutoff, "核算截止日") or date.today()
+                    wf = self.controller.compute(cutoff)
+                    if wf is not None:
+                        amt = (
+                            Decimal("0")
+                            if self.controller.common_fund_mode() == "itemized"
+                            else parse_money(task.amount or "0", "普通到账执行款")
+                        )
+                        fee = parse_money(task.execution_fee or "0", "执行费用")
+                        other = parse_money(task.other_fees or "0", "其他扣除费用")
+                        avail = self.controller.confirmed_available_funds(amt)
+                        if avail > Decimal("0") and fee + other <= avail:
+                            self.controller.distribute(
+                                amt,
+                                fee,
+                                mode=task.mode,
+                                priority_first=True if self.controller.is_asset_mode() else task.priority_first,
+                                court_costs=other,
+                                basis=task.basis,
+                                fee_case_no=task.fee_case_no,
+                                fee_offsets_claim=task.fee_offsets,
+                            )
+                except Exception:
+                    pass
+            if self.controller.workflow is None:
+                step = 3 if (cases and any(c.claims for c in cases)) else 2
+        if step == 1:
+            self.back_to_task_new()
+        elif step == 2:
+            self.goto_task_cases()
+        elif step == 3:
+            self.goto_task_fund()
+        elif step == 4:
+            self.goto_task_compute()
+        elif step == 5:
+            self.goto_task_review()
+        else:
+            self.goto_task_export()
         self.toast(f"已打开：{task.display_name}")
 
     def delete_task_ui(self, task_id: str) -> None:
@@ -218,21 +269,28 @@ class HomeMixin:
         if task is None:
             self.toast("任务不存在")
             return
-        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        btn_h = max(dp(44), self.btn_sm_h)
+        row_h = max(dp(48), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=self.gap_sm)
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=["bars", "content"])
+        content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
+        content.bind(minimum_height=content.setter("height"))
+        scroll.add_widget(content)
         hint = Label(
             text=(
                 f"从「{task.display_name}」复制案件到新任务。\n"
                 "默认只复制案件与债权本金等基本信息；以下专业项目请确认是否需要带过来："
             ),
             font_name=self.font_name,
-            font_size=dp(11.5),
+            font_size=self.fs_label,
             color=self.c_text,
             size_hint_y=None,
             halign="left",
             valign="top",
         )
         hint.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-        hint.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(8)))
+        hint.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(24), ts[1] + dp(8))))
+        content.add_widget(hint)
         rows: dict[str, CheckBox] = {}
         for key, text in (
             ("payments", "复制历史清偿记录（请核对是否已实际发生）"),
@@ -241,60 +299,65 @@ class HomeMixin:
             ("assets", "复制执行标的物（须重新核对到账金额与剩余款项归属）"),
             ("liabilities", "复制多被执行人责任关系（须重新核对确认）"),
         ):
-            line = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
-            cb = CheckBox(active=False, size_hint_x=None, width=dp(36), color=self.a_main)
+            line = BoxLayout(size_hint_y=None, height=row_h, spacing=self.gap_sm)
+            cb = CheckBox(active=False, size_hint_x=None, width=dp(42) if self.elder_mode else dp(36), color=self.a_main)
             lbl = Label(
                 text=text,
                 font_name=self.font_name,
-                font_size=dp(11.5),
+                font_size=self.fs_label,
                 color=self.c_text,
                 halign="left",
                 valign="middle",
             )
-            lbl.bind(size=lambda w, v: setattr(w, "text_size", v))
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(6), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts, ln=line, rh=row_h: setattr(ln, "height", max(rh, ts[1] + dp(12))))
             line.add_widget(cb)
             line.add_widget(lbl)
             rows[key] = cb
-            box.add_widget(line)
+            content.add_widget(line)
         warn = Label(
             text="复制后请重新核对截止日期与已发生的清偿记录，旧核算结果不会带入。",
             font_name=self.font_name,
-            font_size=dp(10.5),
+            font_size=self.fs_hint,
             color=self.c_warn,
             size_hint_y=None,
             halign="left",
             valign="top",
         )
         warn.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(10), dp(80)), None)))
-        warn.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(4)))
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        ok = PrimaryButton(text="开始复制", height=dp(44))
-        cancel = GhostButton(text="取消", height=dp(44))
+        warn.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(20), ts[1] + dp(6))))
+        content.add_widget(warn)
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        ok = PrimaryButton(text="开始复制", height=btn_h)
+        cancel = GhostButton(text="取消", height=btn_h)
         btns.add_widget(ok)
         btns.add_widget(cancel)
-        box.add_widget(hint)
-        box.add_widget(warn)
+        box.add_widget(scroll)
         box.add_widget(btns)
-        popup = Popup(title="复制历史案件", content=box, size_hint=(0.95, 0.72), title_size=dp(15))
-        state = {"done": None}
+        popup = Popup(title="复制历史案件", content=box, size_hint=(0.95, 0.86), title_size=self.fs_title)
 
         def _do(*_args) -> None:
-            new_cases, new_claims, warnings = self.controller.copy_cases_from_task(
-                task_id,
-                with_payments=rows["payments"].active,
-                with_rates=rows["rates"].active,
-                with_priority=rows["priority"].active,
-                with_assets=rows["assets"].active,
-                with_liabilities=rows["liabilities"].active,
-            )
-            popup.dismiss()
-            if new_cases == 0:
-                self.toast(self.controller.last_error or "没有可复制的案件")
+            if not self._begin_op("copy_task"):
                 return
-            self.refresh_task_cases()
-            self.goto_task_cases()
-            self.toast(f"已复制 {new_cases} 个案件、{new_claims} 条债权")
-            self._text_popup("复制结果与核对提示", "\n".join(f"· {w}" for w in warnings))
+            try:
+                new_cases, new_claims, warnings = self.controller.copy_cases_from_task(
+                    task_id,
+                    with_payments=rows["payments"].active,
+                    with_rates=rows["rates"].active,
+                    with_priority=rows["priority"].active,
+                    with_assets=rows["assets"].active,
+                    with_liabilities=rows["liabilities"].active,
+                )
+                popup.dismiss()
+                if new_cases == 0:
+                    self.toast(self.controller.last_error or "没有可复制的案件")
+                    return
+                self.refresh_task_cases()
+                self.goto_task_cases()
+                self.toast(f"已复制 {new_cases} 个案件、{new_claims} 条债权")
+                self._text_popup("复制结果与核对提示", "\n".join(f"· {w}" for w in warnings))
+            finally:
+                self._end_op("copy_task")
 
         ok.bind(on_release=_do)
         cancel.bind(on_release=lambda *_: popup.dismiss())
@@ -338,18 +401,19 @@ class HomeMixin:
             self.toast("至少要有两份快照才能对比")
             return
         ids = [snap["id"] for snap in snaps]
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        btn_h = max(dp(44), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         caption = Label(
             text="选两份快照：上面当旧快照，下面当新快照",
             font_name=self.font_name,
-            font_size=dp(12),
+            font_size=self.fs_label,
             color=self.c_muted,
             size_hint_y=None,
-            height=dp(24),
             halign="left",
             valign="middle",
-            text_size=(dp(280), dp(24)),
         )
+        caption.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        caption.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(24), ts[1] + dp(4))))
         from .ui_base import FormSpinner
 
         old_sp = FormSpinner(text=ids[1], values=ids)
@@ -357,19 +421,19 @@ class HomeMixin:
         result = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(12),
+            font_size=self.fs_body,
             color=self.c_text,
             size_hint_y=None,
             halign="left",
             valign="top",
-            text_size=(dp(280), None),
         )
-        result.bind(texture_size=lambda w, _v: setattr(w, "height", result.texture_size[1] + dp(8)))
+        result.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        result.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(24), ts[1] + dp(8))))
         scroll = ScrollView(do_scroll_x=False)
         scroll.add_widget(result)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_ok = PrimaryButton(text="开始对比", height=dp(44))
-        b_close = GhostButton(text="关闭", height=dp(44))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        b_ok = PrimaryButton(text="开始对比", height=btn_h)
+        b_close = GhostButton(text="关闭", height=btn_h)
         btns.add_widget(b_ok)
         btns.add_widget(b_close)
         box.add_widget(caption)
@@ -377,7 +441,7 @@ class HomeMixin:
         box.add_widget(new_sp)
         box.add_widget(scroll)
         box.add_widget(btns)
-        popup = Popup(title="快照对比", content=box, size_hint=(0.95, 0.88), title_size=dp(15))
+        popup = Popup(title="快照对比", content=box, size_hint=(0.95, 0.9), title_size=self.fs_title)
 
         def _run(*_args) -> None:
             diff = self.controller.compare_snapshots(old_sp.text, new_sp.text)

@@ -91,14 +91,59 @@ def announce_for_accessibility(text: str) -> bool:
 
 
 class LocalVoiceSpeaker:
-    """离线本地语音朗读器（仅朗读字段说明文案，不联网、不上传任何案件数据）。"""
+    """离线本地语音朗读器（仅朗读静态字段说明文案，必须使用离线引擎，绝不联网、绝不上传案件数据）。"""
+
+    OFFLINE_UNAVAILABLE_MSG = (
+        "本机暂未检测到可离线运行的中文语音引擎，已为您完整显示文字说明（全程不联网、不上传案件信息）。"
+    )
 
     def __init__(self, *, enabled: bool = False, backend: Any = None) -> None:
         self.enabled: bool = bool(enabled)
         self._backend = backend
         self._android_tts: Any = None
         self._android_inited: bool = False
+        self.offline_verified: bool = False
+        self.unavailable_reason: str = ""
         self.last_spoken: str = ""
+
+    def _select_offline_android_voice(self, tts: Any) -> bool:
+        """确认并优先绑定 Android 离线本地语音（拒绝仅联网语音，绝不使用网络合成）。"""
+        try:
+            # 优先从 getVoices() 查找无需网络的本地中文语音
+            voices = tts.getVoices() if hasattr(tts, "getVoices") else None
+            if voices is not None:
+                zh_offline = None
+                any_offline = None
+                voice_iter = voices.toArray() if hasattr(voices, "toArray") else voices
+                for v in voice_iter:
+                    try:
+                        if bool(v.isNetworkConnectionRequired()):
+                            continue
+                    except Exception:
+                        continue
+                    any_offline = any_offline or v
+                    try:
+                        lang = str(v.getLocale().getLanguage() or "").lower()
+                    except Exception:
+                        lang = ""
+                    if lang.startswith("zh"):
+                        zh_offline = v
+                        break
+                chosen = zh_offline or any_offline
+                if chosen is not None:
+                    try:
+                        tts.setVoice(chosen)
+                    except Exception:
+                        pass
+                    return True
+                return False
+            # 低版本回退：检查当前默认语音是否要求联网
+            cur = tts.getVoice() if hasattr(tts, "getVoice") else None
+            if cur is not None and hasattr(cur, "isNetworkConnectionRequired"):
+                return not bool(cur.isNetworkConnectionRequired())
+            return True
+        except Exception:
+            return False
 
     def _ensure_android_tts(self) -> Any:
         if self._android_inited:
@@ -109,6 +154,7 @@ class LocalVoiceSpeaker:
 
             activity = autoclass("org.kivy.android.PythonActivity").mActivity
             if activity is None:
+                self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
                 return None
             tts_cls = autoclass("android.speech.tts.TextToSpeech")
             locale_cls = autoclass("java.util.Locale")
@@ -117,22 +163,44 @@ class LocalVoiceSpeaker:
                 tts.setLanguage(locale_cls.CHINA)
             except Exception:
                 pass
+            if not self._select_offline_android_voice(tts):
+                try:
+                    tts.shutdown()
+                except Exception:
+                    pass
+                self.offline_verified = False
+                self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
+                self._android_tts = None
+                return None
+            self.offline_verified = True
+            self.unavailable_reason = ""
             self._android_tts = tts
         except Exception:
+            self.offline_verified = False
+            self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
             self._android_tts = None
         return self._android_tts
 
     def is_available(self) -> bool:
         if self._backend is not None:
+            checker = getattr(self._backend, "is_offline_capable", None)
+            if callable(checker) and not checker():
+                self.offline_verified = False
+                self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
+                return False
+            self.offline_verified = True
+            self.unavailable_reason = ""
             return True
         return self._ensure_android_tts() is not None
 
     def speak(self, text: str, *, force: bool = False) -> bool:
-        """朗读静态字段说明。enabled=False 且非 force 时不朗读。"""
+        """朗读静态字段说明。enabled=False 且非 force 时不朗读；拒绝联网语音引擎。"""
         clean = (text or "").strip()
         if not clean:
             return False
         if not self.enabled and not force:
+            return False
+        if not self.is_available():
             return False
         self.last_spoken = clean
         if self._backend is not None:
@@ -140,12 +208,13 @@ class LocalVoiceSpeaker:
                 self._backend.speak(clean)
                 return True
             except Exception:
+                self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
                 return False
         tts = self._ensure_android_tts()
         if tts is None:
             return False
         try:
-            # QUEUE_FLUSH = 0，仅使用设备离线本地 TTS 引擎
+            # QUEUE_FLUSH = 0，显式传递空参数不启用网络合成，仅使用已核验的本机离线 TTS
             tts.speak(clean, 0, None, "execfund_field_help")
             return True
         except Exception:
@@ -153,7 +222,14 @@ class LocalVoiceSpeaker:
                 tts.speak(clean, 0, None)
                 return True
             except Exception:
+                self.unavailable_reason = self.OFFLINE_UNAVAILABLE_MSG
                 return False
+
+    def speak_field_help(self, field_key: str, *, force: bool = False) -> bool:
+        """安全入口：仅朗读预置的静态字段解释，绝不接收或传输任何案件业务数据。"""
+        if field_key not in FIELD_HELP:
+            return False
+        return self.speak(field_help_voice_text(field_key), force=force)
 
     def stop(self) -> None:
         if self._backend is not None:
@@ -179,29 +255,53 @@ def filter_money_insert(
     *,
     allow_negative: bool = False,
     max_decimals: int = 2,
+    cursor_index: int | None = None,
+    selection_from: int | None = None,
+    selection_to: int | None = None,
 ) -> str:
-    """过滤金额/数字框输入字符：仅允许数字和至多一个小数点，自动转换全角数字。"""
+    """过滤金额/数字框输入与粘贴：支持全角转换、全选覆盖粘贴、光标中间插入与小数位限制。"""
     if not substring:
         return ""
     raw = substring.translate(_FULLWIDTH_TRANS)
     existing = (current_text or "").translate(_FULLWIDTH_TRANS)
-    has_dot = "." in existing
-    has_minus = "-" in existing
+
+    # 先按当前选中区间与光标位置拆出保留的前缀与后缀，避免全选粘贴或小数点前补数字被误拦截
+    if selection_from is not None and selection_to is not None and selection_from != selection_to:
+        lo, hi = sorted((max(0, int(selection_from)), max(0, int(selection_to))))
+        prefix = existing[:lo]
+        suffix = existing[hi:]
+    elif cursor_index is not None:
+        pos = min(max(0, int(cursor_index)), len(existing))
+        prefix = existing[:pos]
+        suffix = existing[pos:]
+    else:
+        prefix = existing
+        suffix = ""
+
+    base = prefix + suffix
+    has_dot = "." in base
+    has_minus = "-" in base
+    # 判断插入点是否在现有小数点之后
+    dot_in_prefix = "." in prefix
+    dec_after_dot = len(base.split(".", 1)[1]) if has_dot else 0
+
     out: list[str] = []
-    # 计算现有小数位数（仅在末尾追加时限制位数）
-    existing_decimals = len(existing.split(".", 1)[1]) if has_dot else 0
     for ch in raw:
         if ch.isdigit():
-            if has_dot and max_decimals >= 0 and existing_decimals >= max_decimals:
+            if dot_in_prefix and max_decimals >= 0 and dec_after_dot >= max_decimals:
                 continue
             out.append(ch)
-            if has_dot:
-                existing_decimals += 1
+            if dot_in_prefix:
+                dec_after_dot += 1
         elif ch == "." and max_decimals > 0 and not has_dot:
+            # 只有插入小数点后后缀数字位数不超过上限才允许
+            if len(suffix) > max_decimals:
+                continue
             out.append(".")
             has_dot = True
-            existing_decimals = 0
-        elif ch == "-" and allow_negative and not has_minus and not existing and not out:
+            dot_in_prefix = True
+            dec_after_dot = len(suffix)
+        elif ch == "-" and allow_negative and not has_minus and not prefix and not out:
             out.append("-")
             has_minus = True
     return "".join(out)

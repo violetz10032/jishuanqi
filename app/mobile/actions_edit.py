@@ -179,39 +179,46 @@ class EditMixin:
     def save_case(self) -> None:
         if not self.current_case or self.controller is None or self.sm is None:
             return
-        screen = self.sm.get_screen("case_edit")
-        case = self.current_case
-        try:
-            case.case_no = screen.ids.case_no.text.strip() or case.case_no
-            case.debtor = screen.ids.debtor.text.strip()
-            case.court = screen.ids.court.text.strip()
-            label = screen.ids.debtor_type.text
-            case.debtor_type = next(
-                (key for key, value in DEBTOR_TYPE_LABELS.items() if value == label), case.debtor_type
-            )
-            case.judgment_no = screen.ids.judgment.text.strip()
-            case.effective_date = parse_date(screen.ids.effective.text, "生效日")
-            case.perform_days = int(screen.ids.perform_days.text or 0)
-            case.expiry_date = parse_date(screen.ids.expiry.text, "履行期限届满日")
-            case.measure_date = parse_date(screen.ids.measure.text, "执行措施日期")
-            case.execution_fee = parse_money(screen.ids.fee.text, "执行费用")
-        except ValueError as exc:
-            screen.ids.case_msg.text = str(exc)
+        if not self._begin_op("save_case"):
             return
-        screen.ids.case_msg.text = ""
-        self.controller.save_case(case)
-        self.controller.repo.clear_draft(self._case_draft_key(case.id))
-        self._case_draft = {}
-        self.current_case = self.controller.case(case.id)
-        self.back_to_task_cases()
-        self.toast("案件已保存")
+        try:
+            screen = self.sm.get_screen("case_edit")
+            case = self.current_case
+            try:
+                case.case_no = screen.ids.case_no.text.strip() or case.case_no
+                case.debtor = screen.ids.debtor.text.strip()
+                case.court = screen.ids.court.text.strip()
+                label = screen.ids.debtor_type.text
+                case.debtor_type = next(
+                    (key for key, value in DEBTOR_TYPE_LABELS.items() if value == label), case.debtor_type
+                )
+                case.judgment_no = screen.ids.judgment.text.strip()
+                case.effective_date = parse_date(screen.ids.effective.text, "生效日")
+                case.perform_days = int(screen.ids.perform_days.text or 0)
+                case.expiry_date = parse_date(screen.ids.expiry.text, "履行期限届满日")
+                case.measure_date = parse_date(screen.ids.measure.text, "执行措施日期")
+                case.execution_fee = parse_money(screen.ids.fee.text, "执行费用")
+            except ValueError as exc:
+                screen.ids.case_msg.text = str(exc)
+                return
+            screen.ids.case_msg.text = ""
+            self.controller.save_case(case)
+            self.controller.repo.clear_draft(self._case_draft_key(case.id))
+            self._case_draft = {}
+            self.current_case = self.controller.case(case.id)
+            self.back_to_task_cases()
+            self.toast("案件已保存")
+        finally:
+            self._end_op("save_case")
 
     def delete_current_case(self) -> None:
         if not self.current_case or self.controller is None:
             return
         case = self.current_case
         case_snap = case.to_dict()
-        was_in_task = bool(self.controller.task is not None and case.id in (self.controller.task.case_ids or []))
+        task_case_ids = list(self.controller.task.case_ids) if self.controller.task is not None else []
+        was_in_task = case.id in task_case_ids
+        orig_pos = task_case_ids.index(case.id) if was_in_task else -1
         case_no = case.case_no
 
         def _do() -> None:
@@ -225,8 +232,14 @@ class EditMixin:
                 restored = Case.from_dict(case_snap)
                 self.controller.save_case(restored)
                 if was_in_task and self.controller.task is not None:
-                    self.controller.attach_cases([restored.id])
+                    cur_ids = list(self.controller.task.case_ids)
+                    if restored.id not in cur_ids:
+                        pos = min(max(orig_pos, 0), len(cur_ids)) if orig_pos >= 0 else len(cur_ids)
+                        cur_ids.insert(pos, restored.id)
+                        self.controller.save_task(case_ids=cur_ids)
+                self.controller.refresh()
                 self.refresh_task_cases()
+                self.refresh_home()
 
             self.record_undo(f"删除案件「{case_no}」", _undo)
             self.back_to_task_cases()
@@ -533,28 +546,30 @@ class EditMixin:
         if not (0 <= index < len(self._segments)) or self.sm is None:
             return
         seg = self._segments[index]
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
-        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        btn_h = max(dp(44), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         grid.bind(minimum_height=grid.setter("height"))
 
         def caption(text: str) -> Label:
-            return Label(
+            lbl = Label(
                 text=text,
                 font_name=self.font_name,
-                font_size=dp(12),
+                font_size=self.fs_label,
                 color=self.c_text,
                 bold=True,
                 size_hint_y=None,
-                height=dp(22),
                 halign="left",
                 valign="middle",
-                text_size=(dp(280), dp(22)),
             )
+            lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+            lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(22), ts[1] + dp(4))))
+            return lbl
 
         start_in = FormInput(text=seg.get("start", ""), hint_text="起算日 如 2024-05-12")
         end_in = FormInput(text=seg.get("end", ""), hint_text="止算日（留空=接下一段或截止日）")
-        annual_in = FormInput(text=seg.get("annual", ""), hint_text="年利率 % 如 6", input_type="number", input_filter="float")
-        mult_in = FormInput(text=seg.get("multiple", ""), hint_text="或 LPR 倍数 如 1.5", input_type="number", input_filter="float")
+        annual_in = MoneyInput(text=seg.get("annual", ""), hint_text="年利率 % 如 6", max_decimals=4)
+        mult_in = MoneyInput(text=seg.get("multiple", ""), hint_text="或 LPR 倍数 如 1.5", max_decimals=4)
         term_sp = FormSpinner(
             text="5年期以上" if seg.get("term") == "5y" else "1年期",
             values=[label for label, _code in self.SEGMENT_TERMS],
@@ -578,25 +593,25 @@ class EditMixin:
         msg = Label(
             text="",
             font_name=self.font_name,
-            font_size=dp(11.5),
+            font_size=self.fs_hint,
             color=self.c_danger,
             size_hint_y=None,
-            height=dp(24),
             halign="left",
             valign="middle",
-            text_size=(dp(280), dp(24)),
         )
+        msg.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        msg.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(24), ts[1] + dp(4))))
         scroll = ScrollView(do_scroll_x=False)
         scroll.add_widget(grid)
         box.add_widget(scroll)
         box.add_widget(msg)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_ok = PrimaryButton(text="保存本段", height=dp(44))
-        b_cancel = GhostButton(text="取消", height=dp(44))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        b_ok = PrimaryButton(text="保存本段", height=btn_h)
+        b_cancel = GhostButton(text="取消", height=btn_h)
         btns.add_widget(b_ok)
         btns.add_widget(b_cancel)
         box.add_widget(btns)
-        popup = Popup(title=f"第 {index + 1} 段利率", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        popup = Popup(title=f"第 {index + 1} 段利率", content=box, size_hint=(0.95, 0.92), title_size=self.fs_title)
 
         def _submit(*_args) -> None:
             try:
@@ -660,130 +675,135 @@ class EditMixin:
     def save_claim(self) -> None:
         if not self.current_case or self.controller is None or self.sm is None:
             return
-        screen = self.sm.get_screen("claim_edit")
-        existing = (
-            self.current_case.claims[self.claim_index]
-            if self.claim_index is not None and self.claim_index < len(self.current_case.claims)
-            else None
-        )
-        try:
-            start = parse_date(screen.ids.interest_start.text, "计息起算日")
-            interest_end = parse_date(screen.ids.interest_end.text, "计息止算日")
-            interest_stop_date = parse_date(screen.ids.interest_stop_date.text, "全部利息停止日")
-            if start and interest_end and interest_end < start:
-                raise ValueError("止算日不能早于计息起算日")
-            double_exclusions: list[ExclusionPeriod] = []
-            for line in (screen.ids.double_exclusions.text or "").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                parts = [p.strip() for p in line.replace("，", ",").split(",")]
-                if len(parts) < 2:
-                    raise ValueError("排除区间格式应为：起始日,截止日,原因")
-                ex_s = parse_date(parts[0], "排除起始日")
-                ex_e = parse_date(parts[1], "排除截止日")
-                if ex_s is None or ex_e is None:
-                    raise ValueError("排除区间起始日和截止日不能为空")
-                double_exclusions.append(
-                    ExclusionPeriod(start=ex_s, end=ex_e, reason=",".join(parts[2:]) if len(parts) > 2 else "")
-                )
-            segments = self._segments_to_models()
-            if not start and segments:
-                start = segments[0].start
-            payments = []
-            for line in (screen.ids.payments.text or "").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                parts = [p.strip() for p in line.replace("，", ",").split(",")]
-                if len(parts) < 2:
-                    raise ValueError("清偿记录格式应为：日期,金额,方式")
-                payments.append(
-                    Payment(
-                        date=parse_date(parts[0], "清偿日期"),
-                        amount=parse_money(parts[1], "清偿金额"),
-                        kind=guide_content.payment_kind_code(parts[2] if len(parts) > 2 else ""),
-                    )
-                )
-            priority_label = screen.ids.priority_type.text
-            ptype = next((k for k, v in PRIORITY_LABELS.items() if v == priority_label), "none")
-            asset_label = screen.ids.priority_asset.text
-            asset_id = getattr(self, "_priority_asset_map", {}).get(asset_label, "")
-            rank_text = screen.ids.priority_rank.text.strip()
-            rank = int(rank_text) if rank_text else None
-            reg_label = screen.ids.priority_registered.text
-            registered = True if reg_label == "已登记" else (False if reg_label == "未登记" else None)
-            reg_text = screen.ids.priority_reg_date.text.strip()
-            reg_date = parse_date(reg_text, "登记日期") if reg_text else None
-            lt_label = screen.ids.lending_type.text
-            lending_type = next((k for k, v in LENDING_TYPE_LABELS.items() if v == lt_label), "")
-            cap_rate_text = screen.ids.interest_cap_rate.text.strip()
-            cap_rate: Decimal | None = None
-            if cap_rate_text:
-                try:
-                    cap_rate = Decimal(cap_rate_text) / Decimal("100")
-                except InvalidOperation as exc:
-                    raise ValueError("利率上限年利率格式不正确") from exc
-            cap_basis_text = screen.ids.interest_cap_day_basis.text.strip()
-            cap_day_basis = 360 if cap_basis_text == "360" else (365 if cap_basis_text == "365" else None)
-            claim = Claim(
-                id=existing.id if existing is not None else new_entity_id("CL"),
-                creditor=screen.ids.creditor.text.strip() or "未命名债权人",
-                principal=parse_money(screen.ids.principal.text, "判决本金"),
-                court_costs=parse_money(screen.ids.costs.text, "诉讼费等费用"),
-                fixed_interest=parse_money(screen.ids.fixed_interest.text, "固定利息"),
-                fixed_penalty=parse_money(screen.ids.fixed_penalty.text, "固定违约金"),
-                continuous_penalty=parse_money(screen.ids.continuous_penalty.text, "连续违约金"),
-                fixed_interest_date=existing.fixed_interest_date if existing else None,
-                rate_segments=segments,
-                interest_start=start,
-                interest_end=interest_end,
-                payments=payments,
-                priority=Priority(
-                    type=ptype,
-                    secured_amount=parse_money(screen.ids.secured.text, "优先受偿限额")
-                    if screen.ids.secured.text.strip()
-                    else None,
-                    subject=existing.priority.subject if existing else "",
-                    registered=registered,
-                    rank=rank,
-                    note=existing.priority.note if existing else "",
-                    asset_id=asset_id if ptype != "none" else "",
-                    registration_date=reg_date,
-                    scope=screen.ids.priority_scope.text.strip(),
-                    overdue_unclaimed=screen.ids.priority_overdue_unclaimed.active,
-                ),
-                note=existing.note if existing else "",
-                interest_base_fixed=existing.interest_base_fixed if existing else False,
-                double_exclusions=double_exclusions,
-                interest_stop_date=interest_stop_date,
-                is_guarantee_claim=screen.ids.is_guarantee_claim.active,
-                principal_debtor_bankruptcy_date=parse_date(
-                    screen.ids.pd_bankruptcy_date.text, "主债务人破产受理日"
-                ),
-                lending_type=lending_type,
-                interest_cap_annual_rate=cap_rate,
-                interest_cap_day_basis=cap_day_basis,
-            )
-            if ptype != "none" and not claim.priority.asset_id:
-                self.sm.get_screen("claim_edit").ids.claim_msg.text = (
-                    "提示：优先权尚未关联执行标的物，未关联前不能优先受偿，也不能正式导出。"
-                )
-        except ValueError as exc:
-            screen.ids.claim_msg.text = str(exc)
+        if not self._begin_op("save_claim"):
             return
-        screen.ids.claim_msg.text = ""
-        if self.claim_index is None:
-            self.controller.add_claim(self.current_case, claim)
-        else:
-            self.controller.replace_claim(self.current_case, self.claim_index, claim)
-        self.controller.repo.clear_draft(self._claim_draft_key())
-        self._claim_draft = {}
-        self.current_case = self.controller.case(self.current_case.id)
-        self.claim_index = None
-        self.refresh_claims()
-        self.sm.current = "case_edit"
-        self.toast("债权已保存")
+        try:
+            screen = self.sm.get_screen("claim_edit")
+            existing = (
+                self.current_case.claims[self.claim_index]
+                if self.claim_index is not None and self.claim_index < len(self.current_case.claims)
+                else None
+            )
+            try:
+                start = parse_date(screen.ids.interest_start.text, "计息起算日")
+                interest_end = parse_date(screen.ids.interest_end.text, "计息止算日")
+                interest_stop_date = parse_date(screen.ids.interest_stop_date.text, "全部利息停止日")
+                if start and interest_end and interest_end < start:
+                    raise ValueError("止算日不能早于计息起算日")
+                double_exclusions: list[ExclusionPeriod] = []
+                for line in (screen.ids.double_exclusions.text or "").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    parts = [p.strip() for p in line.replace("，", ",").split(",")]
+                    if len(parts) < 2:
+                        raise ValueError("排除区间格式应为：起始日,截止日,原因")
+                    ex_s = parse_date(parts[0], "排除起始日")
+                    ex_e = parse_date(parts[1], "排除截止日")
+                    if ex_s is None or ex_e is None:
+                        raise ValueError("排除区间起始日和截止日不能为空")
+                    double_exclusions.append(
+                        ExclusionPeriod(start=ex_s, end=ex_e, reason=",".join(parts[2:]) if len(parts) > 2 else "")
+                    )
+                segments = self._segments_to_models()
+                if not start and segments:
+                    start = segments[0].start
+                payments = []
+                for line in (screen.ids.payments.text or "").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    parts = [p.strip() for p in line.replace("，", ",").split(",")]
+                    if len(parts) < 2:
+                        raise ValueError("清偿记录格式应为：日期,金额,方式")
+                    payments.append(
+                        Payment(
+                            date=parse_date(parts[0], "清偿日期"),
+                            amount=parse_money(parts[1], "清偿金额"),
+                            kind=guide_content.payment_kind_code(parts[2] if len(parts) > 2 else ""),
+                        )
+                    )
+                priority_label = screen.ids.priority_type.text
+                ptype = next((k for k, v in PRIORITY_LABELS.items() if v == priority_label), "none")
+                asset_label = screen.ids.priority_asset.text
+                asset_id = getattr(self, "_priority_asset_map", {}).get(asset_label, "")
+                rank_text = screen.ids.priority_rank.text.strip()
+                rank = int(rank_text) if rank_text else None
+                reg_label = screen.ids.priority_registered.text
+                registered = True if reg_label == "已登记" else (False if reg_label == "未登记" else None)
+                reg_text = screen.ids.priority_reg_date.text.strip()
+                reg_date = parse_date(reg_text, "登记日期") if reg_text else None
+                lt_label = screen.ids.lending_type.text
+                lending_type = next((k for k, v in LENDING_TYPE_LABELS.items() if v == lt_label), "")
+                cap_rate_text = screen.ids.interest_cap_rate.text.strip()
+                cap_rate: Decimal | None = None
+                if cap_rate_text:
+                    try:
+                        cap_rate = Decimal(cap_rate_text) / Decimal("100")
+                    except InvalidOperation as exc:
+                        raise ValueError("利率上限年利率格式不正确") from exc
+                cap_basis_text = screen.ids.interest_cap_day_basis.text.strip()
+                cap_day_basis = 360 if cap_basis_text == "360" else (365 if cap_basis_text == "365" else None)
+                claim = Claim(
+                    id=existing.id if existing is not None else new_entity_id("CL"),
+                    creditor=screen.ids.creditor.text.strip() or "未命名债权人",
+                    principal=parse_money(screen.ids.principal.text, "判决本金"),
+                    court_costs=parse_money(screen.ids.costs.text, "诉讼费等费用"),
+                    fixed_interest=parse_money(screen.ids.fixed_interest.text, "固定利息"),
+                    fixed_penalty=parse_money(screen.ids.fixed_penalty.text, "固定违约金"),
+                    continuous_penalty=parse_money(screen.ids.continuous_penalty.text, "连续违约金"),
+                    fixed_interest_date=existing.fixed_interest_date if existing else None,
+                    rate_segments=segments,
+                    interest_start=start,
+                    interest_end=interest_end,
+                    payments=payments,
+                    priority=Priority(
+                        type=ptype,
+                        secured_amount=parse_money(screen.ids.secured.text, "优先受偿限额")
+                        if screen.ids.secured.text.strip()
+                        else None,
+                        subject=existing.priority.subject if existing else "",
+                        registered=registered,
+                        rank=rank,
+                        note=existing.priority.note if existing else "",
+                        asset_id=asset_id if ptype != "none" else "",
+                        registration_date=reg_date,
+                        scope=screen.ids.priority_scope.text.strip(),
+                        overdue_unclaimed=screen.ids.priority_overdue_unclaimed.active,
+                    ),
+                    note=existing.note if existing else "",
+                    interest_base_fixed=existing.interest_base_fixed if existing else False,
+                    double_exclusions=double_exclusions,
+                    interest_stop_date=interest_stop_date,
+                    is_guarantee_claim=screen.ids.is_guarantee_claim.active,
+                    principal_debtor_bankruptcy_date=parse_date(
+                        screen.ids.pd_bankruptcy_date.text, "主债务人破产受理日"
+                    ),
+                    lending_type=lending_type,
+                    interest_cap_annual_rate=cap_rate,
+                    interest_cap_day_basis=cap_day_basis,
+                )
+                if ptype != "none" and not claim.priority.asset_id:
+                    self.sm.get_screen("claim_edit").ids.claim_msg.text = (
+                        "提示：优先权尚未关联执行标的物，未关联前不能优先受偿，也不能正式导出。"
+                    )
+            except ValueError as exc:
+                screen.ids.claim_msg.text = str(exc)
+                return
+            screen.ids.claim_msg.text = ""
+            if self.claim_index is None:
+                self.controller.add_claim(self.current_case, claim)
+            else:
+                self.controller.replace_claim(self.current_case, self.claim_index, claim)
+            self.controller.repo.clear_draft(self._claim_draft_key())
+            self._claim_draft = {}
+            self.current_case = self.controller.case(self.current_case.id)
+            self.claim_index = None
+            self.refresh_claims()
+            self.sm.current = "case_edit"
+            self.toast("债权已保存")
+        finally:
+            self._end_op("save_claim")
 
     def verify_current_priority(self) -> None:
         """核对并确认当前债权的优先权（必须已保存且信息完整，不能绕过缺失项）。"""

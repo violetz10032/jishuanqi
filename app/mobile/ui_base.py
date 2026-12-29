@@ -381,7 +381,7 @@ KV_STYLES = """
     font_size: app.fs_hint
     size_hint_x: None
     width: dp(68) if app.elder_mode else dp(52)
-    height: max(dp(34) if app.elder_mode else dp(28), self.texture_size[1] + dp(8))
+    height: max(dp(40) if app.elder_mode else dp(28), self.texture_size[1] + dp(8))
     radius_px: dp(9)
 
 <DangerButton>:
@@ -628,12 +628,39 @@ class Field(BoxLayout):
     """名称 + 输入框 + 说明的纵向组合。"""
 
 
+def _scroll_widget_into_view(widget) -> None:
+    """输入框获焦时安全向上查找父级 ScrollView 并滚入可视区（兼容 Kivy Window.parent is Window 自环）。"""
+    from kivy.uix.scrollview import ScrollView
+
+    visited: set[int] = set()
+    parent = getattr(widget, "parent", None)
+    while parent is not None and id(parent) not in visited:
+        visited.add(id(parent))
+        if isinstance(parent, ScrollView):
+            try:
+                parent.scroll_to(widget, padding=dp(28), animate=False)
+            except Exception:
+                pass
+            return
+        nxt = getattr(parent, "parent", None)
+        if nxt is parent:
+            return
+        parent = nxt
+
+
 class FormInput(TextInput):
-    """统一样式的单行输入框，支持回车跳至下一项及无障碍说明。"""
+    """统一样式的单行输入框，支持回车跳至下一项、获得焦点自动滚动防键盘遮挡及无障碍说明。"""
 
     next_focus_widget = ObjectProperty(None, allownone=True)
     a11y_label = StringProperty("")
     a11y_hint = StringProperty("")
+
+    def on_focus(self, _instance, focused: bool) -> None:
+        if not focused:
+            return
+        if self.a11y_label:
+            accessibility.announce_for_accessibility(self.a11y_label)
+        _scroll_widget_into_view(self)
 
     def on_text_validate(self):
         nxt = self.next_focus_widget
@@ -642,25 +669,32 @@ class FormInput(TextInput):
 
 
 class MoneyInput(FormInput):
-    """金额/数字专用输入框：自动弹出数字键盘，严格拦截非法字符并兼容全角数字。"""
+    """金额/数字专用输入框：自动弹出数字键盘，支持粘贴清洗、全选覆盖、全角转换与小数位保护。"""
 
     allow_negative = BooleanProperty(False)
     max_decimals = NumericProperty(2)
 
     def insert_text(self, substring, from_undo=False):
+        sel_from = self.selection_from
+        sel_to = self.selection_to
         filtered = accessibility.filter_money_insert(
             substring,
             self.text,
             allow_negative=bool(self.allow_negative),
             max_decimals=int(self.max_decimals),
+            cursor_index=self.cursor_index(),
+            selection_from=sel_from,
+            selection_to=sel_to,
         )
         if not filtered:
             return
+        if sel_from is not None and sel_to is not None and sel_from != sel_to:
+            self.delete_selection(from_undo=from_undo)
         return super().insert_text(filtered, from_undo=from_undo)
 
 
 class IntInput(FormInput):
-    """整数专用输入框（履行天数、顺位等）：仅允许数字并兼容全角数字。"""
+    """整数专用输入框（履行天数、顺位等）：仅允许数字并兼容全角数字与粘贴。"""
 
     def insert_text(self, substring, from_undo=False):
         filtered = accessibility.filter_int_insert(substring)
@@ -670,10 +704,17 @@ class IntInput(FormInput):
 
 
 class FormTextArea(TextInput):
-    """统一样式的多行文本框（粘贴批量导入、备注用）。"""
+    """统一样式的多行文本框（粘贴批量导入、备注用），获焦时自动滚动防键盘遮挡。"""
 
     a11y_label = StringProperty("")
     a11y_hint = StringProperty("")
+
+    def on_focus(self, _instance, focused: bool) -> None:
+        if not focused:
+            return
+        if self.a11y_label:
+            accessibility.announce_for_accessibility(self.a11y_label)
+        _scroll_widget_into_view(self)
 
 
 class LightSpinnerOption(SpinnerOption):
@@ -688,15 +729,35 @@ class FormSpinner(Spinner):
 
 
 class AppPopup(Popup):
-    """浅色卡片风格弹窗，替代 Kivy 默认深灰黑弹窗，确保深色文字清晰可读且关闭无残影。"""
+    """浅色卡片风格弹窗：统一 TalkBack 播报、关闭时收起输入框焦点并触发重绘，杜绝残影与焦点残留。"""
+
+    def _clear_popup_focus(self, widget) -> None:
+        if isinstance(widget, TextInput) and widget.focus:
+            widget.focus = False
+            return
+        for ch in getattr(widget, "children", ()):
+            self._clear_popup_focus(ch)
 
     def open(self, *largs, **kwargs):
         kwargs.setdefault("animation", False)
-        return super().open(*largs, **kwargs)
+        res = super().open(*largs, **kwargs)
+        if self.title:
+            accessibility.announce_for_accessibility(f"已打开：{self.title}")
+        return res
 
     def dismiss(self, *largs, **kwargs):
         kwargs.setdefault("animation", False)
-        return super().dismiss(*largs, **kwargs)
+        self._clear_popup_focus(self)
+        res = super().dismiss(*largs, **kwargs)
+        try:
+            from kivy.app import App
+
+            running = App.get_running_app()
+            if running is not None and hasattr(running, "_schedule_redraw"):
+                running._schedule_redraw()
+        except Exception:
+            pass
+        return res
 
 
 class CollapsibleBox(BoxLayout):

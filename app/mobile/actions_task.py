@@ -72,6 +72,22 @@ class TaskMixin:
                 screen.ids[err_id].text = ""
         self.sm.current = "task_new"
 
+    def back_to_task_new(self) -> None:
+        """从第 2 步返回第 1 步时保留当前正在编辑的任务，不重置为空白新建草稿，避免重复建任务。"""
+        if not self.require_login() or self.sm is None:
+            return
+        if self.controller.task is None:
+            self.goto_task_new()
+            return
+        self._editing_new = False
+        self.sync_task_form()
+        screen = self.sm.get_screen("task_new")
+        for err_id in ("task_name_err", "task_debtor_err", "task_amount_err", "task_cutoff_err"):
+            if err_id in screen.ids:
+                screen.ids[err_id].text = ""
+        screen.ids.status.text = ""
+        self.sm.current = "task_new"
+
     def goto_task_cases(self) -> None:
         if not self.require_login() or self.sm is None:
             return
@@ -206,51 +222,68 @@ class TaskMixin:
     def submit_task_new(self) -> None:
         if not self.require_login() or self.sm is None:
             return
-        screen = self.sm.get_screen("task_new")
-        name = screen.ids.name.text.strip()
-        debtor = screen.ids.debtor.text.strip()
-        amount_text = screen.ids.amount.text.strip()
-        cutoff_text = screen.ids.cutoff.text.strip()
-        for err_id in ("task_name_err", "task_debtor_err", "task_amount_err", "task_cutoff_err"):
-            if err_id in screen.ids:
-                screen.ids[err_id].text = ""
-        try:
-            if not name:
-                if "task_name_err" in screen.ids:
-                    screen.ids.task_name_err.text = "原因：未填写本次核算名称。修改方法：请输入便于辨认的名称，如「张三执行款分配」。"
-                raise ValueError("请填写本次核算名称")
-            if not debtor:
-                if "task_debtor_err" in screen.ids:
-                    screen.ids.task_debtor_err.text = "原因：未填写被执行人。修改方法：输入姓名或单位全称，或点右侧「选已有」。"
-                raise ValueError("请填写被执行人")
-            ok_amt, err_amt = accessibility.validate_money_field(amount_text or "0", "到位执行款", allow_empty=True, allow_zero=True)
-            if not ok_amt:
-                if "task_amount_err" in screen.ids:
-                    screen.ids.task_amount_err.text = err_amt
-                raise ValueError(err_amt)
-            ok_cut, err_cut = accessibility.validate_date_field(cutoff_text, "核算截止日期", required=False)
-            if not ok_cut:
-                if "task_cutoff_err" in screen.ids:
-                    screen.ids.task_cutoff_err.text = err_cut
-                raise ValueError(err_cut)
-            amount = parse_money(amount_text or "0", "到位执行款")
-            if amount < 0:
-                raise ValueError("到位执行款不能为负数")
-            cutoff = parse_date(cutoff_text, "核算截止日") or date.today()
-        except ValueError as exc:
-            self.toast(str(exc))
-            screen.ids.status.text = str(exc)
+        if not self._begin_op("submit_task"):
             return
-        task = self.controller.new_task(
-            name=name, debtor=debtor, cutoff=cutoff, amount=str(amount), note=screen.ids.note.text
-        )
-        self.controller.save_task(step=2, amount=str(amount), cutoff=cutoff.isoformat())
-        self.controller.repo.clear_draft("__new_task__")
-        self._editing_new = False
-        self._new_task_draft = {}
-        self.refresh_task_cases()
-        self.sm.current = "task_cases"
-        self.toast("已创建核算任务，接着添加案件")
+        try:
+            screen = self.sm.get_screen("task_new")
+            name = screen.ids.name.text.strip()
+            debtor = screen.ids.debtor.text.strip()
+            amount_text = screen.ids.amount.text.strip()
+            cutoff_text = screen.ids.cutoff.text.strip()
+            for err_id in ("task_name_err", "task_debtor_err", "task_amount_err", "task_cutoff_err"):
+                if err_id in screen.ids:
+                    screen.ids[err_id].text = ""
+            try:
+                if not name:
+                    if "task_name_err" in screen.ids:
+                        screen.ids.task_name_err.text = "原因：未填写本次核算名称。修改方法：请输入便于辨认的名称，如「张三执行款分配」。"
+                    raise ValueError("请填写本次核算名称")
+                if not debtor:
+                    if "task_debtor_err" in screen.ids:
+                        screen.ids.task_debtor_err.text = "原因：未填写被执行人。修改方法：输入姓名或单位全称，或点右侧「选已有」。"
+                    raise ValueError("请填写被执行人")
+                ok_amt, err_amt = accessibility.validate_money_field(amount_text or "0", "到位执行款", allow_empty=True, allow_zero=True)
+                if not ok_amt:
+                    if "task_amount_err" in screen.ids:
+                        screen.ids.task_amount_err.text = err_amt
+                    raise ValueError(err_amt)
+                ok_cut, err_cut = accessibility.validate_date_field(cutoff_text, "核算截止日期", required=False)
+                if not ok_cut:
+                    if "task_cutoff_err" in screen.ids:
+                        screen.ids.task_cutoff_err.text = err_cut
+                    raise ValueError(err_cut)
+                amount = parse_money(amount_text or "0", "到位执行款")
+                if amount < 0:
+                    raise ValueError("到位执行款不能为负数")
+                cutoff = parse_date(cutoff_text, "核算截止日") or date.today()
+            except ValueError as exc:
+                self.toast(str(exc))
+                screen.ids.status.text = str(exc)
+                return
+            if not getattr(self, "_editing_new", True) and self.controller.task is not None:
+                self.controller.save_task(
+                    name=name,
+                    debtor=debtor,
+                    amount=str(amount),
+                    cutoff=cutoff.isoformat(),
+                    note=screen.ids.note.text,
+                    step=2,
+                )
+                msg = "已更新核算任务信息，继续编辑案件"
+            else:
+                self.controller.new_task(
+                    name=name, debtor=debtor, cutoff=cutoff, amount=str(amount), note=screen.ids.note.text
+                )
+                self.controller.save_task(step=2, amount=str(amount), cutoff=cutoff.isoformat())
+                self.controller.repo.clear_draft("__new_task__")
+                self._editing_new = False
+                self._new_task_draft = {}
+                msg = "已创建核算任务，接着添加案件"
+            self.refresh_task_cases()
+            self.sm.current = "task_cases"
+            self.toast(msg)
+        finally:
+            self._end_op("submit_task")
 
     # ---------- 第 2 步：案件与债权 ----------
     def refresh_task_cases(self) -> None:
@@ -354,35 +387,36 @@ class TaskMixin:
             return
         from .importer import SAMPLE_TEXT, parse_rows
 
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        btn_h = max(dp(44), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         hint = Label(
             text="每行一条债权：案号,被执行人,债权人,本金,起算日,年利率[,止算日]\n"
             "空列要保留逗号；表头行会自动跳过；年利率可写 6 或 LPR1.5。",
             font_name=self.font_name,
-            font_size=dp(11),
+            font_size=self.fs_hint,
             color=self.c_muted,
             size_hint_y=None,
-            height=dp(46),
             halign="left",
-            valign="middle",
-            text_size=(dp(290), dp(46)),
+            valign="top",
         )
-        area = FormTextArea(hint_text=SAMPLE_TEXT, size_hint_y=None, height=dp(120))
+        hint.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+        hint.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(36), ts[1] + dp(6))))
+        area = FormTextArea(hint_text=SAMPLE_TEXT, size_hint_y=None, height=dp(130) if self.elder_mode else dp(120))
         preview = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(3))
         preview.bind(minimum_height=preview.setter("height"))
         scroll = ScrollView(do_scroll_x=False)
         scroll.add_widget(preview)
-        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-        b_check = GhostButton(text="解析预览", height=dp(44))
-        b_ok = PrimaryButton(text="确认导入", height=dp(44))
-        b_close = GhostButton(text="关闭", height=dp(44))
+        btns = BoxLayout(size_hint_y=None, height=btn_h, spacing=self.gap_sm)
+        b_check = GhostButton(text="解析预览", height=btn_h)
+        b_ok = PrimaryButton(text="确认导入", height=btn_h)
+        b_close = GhostButton(text="关闭", height=btn_h)
         for b in (b_check, b_ok, b_close):
             btns.add_widget(b)
         box.add_widget(hint)
         box.add_widget(area)
         box.add_widget(scroll)
         box.add_widget(btns)
-        popup = Popup(title="批量粘贴导入", content=box, size_hint=(0.95, 0.9), title_size=dp(15))
+        popup = Popup(title="批量粘贴导入", content=box, size_hint=(0.95, 0.92), title_size=self.fs_title)
         state: dict[str, object] = {"rows": []}
 
         def _render(*_args) -> None:
@@ -394,47 +428,52 @@ class TaskMixin:
                 if result.rows
                 else "没有可解析的内容：请每行填一条债权。",
                 font_name=self.font_name,
-                font_size=dp(11.5),
+                font_size=self.fs_label,
                 color=self.c_danger if result.bad_rows else self.c_text,
                 size_hint_y=None,
-                height=dp(22),
                 halign="left",
                 valign="middle",
-                text_size=(dp(290), dp(22)),
             )
+            head.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
+            head.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(22), ts[1] + dp(4))))
             preview.add_widget(head)
             for row in result.rows[:40]:
                 lbl = Label(
                     text=("✔ " if row.ok else "✘ ") + row.summary(),
                     font_name=self.font_name,
-                    font_size=dp(11),
+                    font_size=self.fs_hint,
                     color=self.c_text if row.ok else self.c_danger,
                     size_hint_y=None,
                     halign="left",
                     valign="top",
                 )
                 lbl.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(8), dp(80)), None)))
-                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(2)))
+                lbl.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
                 preview.add_widget(lbl)
             if len(result.rows) > 40:
                 preview.add_widget(InfoRow(text=f"还有 {len(result.rows) - 40} 行未显示"))
 
         def _apply(*_args) -> None:
-            rows = state["rows"] or parse_rows(area.text).rows
-            ok_rows = [r for r in rows if r.ok]
-            if not ok_rows:
-                _render()
+            if not self._begin_op("batch_import"):
                 return
             try:
-                new_cases, new_claims = self.controller.import_rows_atomic(ok_rows)
-            except Exception as exc:
-                self.toast(f"导入失败已回滚：{exc}")
+                rows = state["rows"] or parse_rows(area.text).rows
+                ok_rows = [r for r in rows if r.ok]
+                if not ok_rows:
+                    _render()
+                    return
+                try:
+                    new_cases, new_claims = self.controller.import_rows_atomic(ok_rows)
+                except Exception as exc:
+                    self.toast(f"导入失败已回滚：{exc}")
+                    popup.dismiss()
+                    self.refresh_task_cases()
+                    return
                 popup.dismiss()
                 self.refresh_task_cases()
-                return
-            popup.dismiss()
-            self.refresh_task_cases()
-            self.toast(f"导入完成：新增 {new_cases} 个案件、{new_claims} 条债权")
+                self.toast(f"导入完成：新增 {new_cases} 个案件、{new_claims} 条债权")
+            finally:
+                self._end_op("batch_import")
 
         b_check.bind(on_release=_render)
         b_ok.bind(on_release=_apply)
@@ -452,15 +491,16 @@ class TaskMixin:
         if not tasks:
             self.toast("还没有其他历史任务可复制")
             return
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        btn_h = max(dp(44), self.btn_sm_h)
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=self.gap_sm)
         scroll = ScrollView(do_scroll_x=False)
-        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
         grid.bind(minimum_height=grid.setter("height"))
         scroll.add_widget(grid)
         box.add_widget(scroll)
-        close = GhostButton(text="关闭", height=dp(44))
+        close = GhostButton(text="关闭", height=btn_h)
         box.add_widget(close)
-        popup = Popup(title="从历史任务复制", content=box, size_hint=(0.95, 0.86), title_size=dp(15))
+        popup = Popup(title="从历史任务复制", content=box, size_hint=(0.95, 0.88), title_size=self.fs_title)
         for task in tasks[:30]:
             btn = RowButton(
                 text=f"{task.display_name}　{task.status_label}\n"
@@ -724,26 +764,33 @@ class TaskMixin:
                 "提醒：确认后将调用统一核算引擎；正式导出前仍须完成资金核实、法律事实确认与人工复核。",
             ]
         )
+        pinned = dict(values)
+        self._dismiss_open_popups()
         return self.confirm(
             "计算前金额汇总确认",
             "\n".join(lines),
-            self.run_compute,
+            lambda v=pinned: self.run_compute(confirmed_values=v),
             confirm_text="确认金额并核算",
             cancel_text="返回修改",
             primary=True,
         )
 
-    def run_compute(self) -> None:
+    def run_compute(self, confirmed_values: dict | None = None) -> None:
         if not self.require_login() or self.sm is None:
             return
         if self.controller.task is None:
             self.toast("请先新建核算")
             return
+        if not self._begin_op("compute"):
+            return
         try:
-            values = self._fund_values()
+            values = dict(confirmed_values) if confirmed_values is not None else self._fund_values()
         except ValueError as exc:
+            self._end_op("compute")
             self.sm.get_screen("task_fund").ids.fund_msg.text = str(exc)
             return
+        self._compute_seq += 1
+        seq = self._compute_seq
         self._fund_cache = values
         self.controller.save_task(
             amount=str(values["amount"]),
@@ -762,10 +809,13 @@ class TaskMixin:
         screen.ids.result_list.clear_widgets()
         screen.ids.progress.text = "正在读取案件与债权信息…"
         screen.ids.total_text.text = "正在核算…"
-        Clock.schedule_once(lambda _dt: self._compute_progress(1), 0.12)
+        Clock.schedule_once(lambda _dt, s=seq: self._compute_progress(1, s), 0.12)
 
-    def _compute_progress(self, stage: int) -> None:
-        if self.sm is None:
+    def _compute_progress(self, stage: int, seq: int | None = None) -> None:
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            self._end_op("compute")
+            return
+        if seq is not None and seq != self._compute_seq:
             return
         screen = self.sm.get_screen("task_compute")
         texts = {
@@ -775,38 +825,46 @@ class TaskMixin:
         }
         if stage in texts:
             screen.ids.progress.text = texts[stage]
-            Clock.schedule_once(lambda _dt: self._compute_progress(stage + 1), 0.12)
+            Clock.schedule_once(lambda _dt, st=stage + 1, s=seq: self._compute_progress(st, s), 0.12)
             return
-        self._do_compute()
+        self._do_compute(seq)
 
-    def _do_compute(self) -> None:
-        screen = self.sm.get_screen("task_compute")
+    def _do_compute(self, seq: int | None = None) -> None:
+        if seq is not None and seq != self._compute_seq:
+            return
+        if self.sm is None or self.controller is None or self.controller.task is None:
+            self._end_op("compute")
+            return
         try:
-            cutoff = parse_date(self.controller.task.cutoff, "核算截止日") or date.today()
-        except ValueError as exc:
-            screen.ids.progress.text = str(exc)
-            return
-        wf = self.controller.compute(cutoff)
-        if wf is None:
-            screen.ids.progress.text = self.controller.last_error
-            screen.ids.total_text.text = "核算失败"
-            return
-        values = getattr(self, "_fund_cache", None) or self._fund_values()
-        dist = self.controller.distribute(
-            values["amount"],
-            values["execution_fee"],
-            mode=values["mode"],
-            priority_first=values["priority_first"],
-            court_costs=values["court_costs"],
-            basis=values["basis"],
-            fee_case_no=values["fee_case_no"],
-            fee_offsets_claim=values["fee_offsets"],
-        )
-        if dist is None:
-            screen.ids.progress.text = f"分配未完成：{self.controller.last_error}"
-        self.refresh_results()
-        self.controller.save_task(step=4)
-        self.toast("核算完成，请核对金额后进入复核")
+            screen = self.sm.get_screen("task_compute")
+            try:
+                cutoff = parse_date(self.controller.task.cutoff, "核算截止日") or date.today()
+            except ValueError as exc:
+                screen.ids.progress.text = str(exc)
+                return
+            wf = self.controller.compute(cutoff)
+            if wf is None:
+                screen.ids.progress.text = self.controller.last_error
+                screen.ids.total_text.text = "核算失败"
+                return
+            values = getattr(self, "_fund_cache", None) or self._fund_values()
+            dist = self.controller.distribute(
+                values["amount"],
+                values["execution_fee"],
+                mode=values["mode"],
+                priority_first=values["priority_first"],
+                court_costs=values["court_costs"],
+                basis=values["basis"],
+                fee_case_no=values["fee_case_no"],
+                fee_offsets_claim=values["fee_offsets"],
+            )
+            if dist is None:
+                screen.ids.progress.text = f"分配未完成：{self.controller.last_error}"
+            self.refresh_results()
+            self.controller.save_task(step=4)
+            self.toast("核算完成，请核对金额后进入复核")
+        finally:
+            self._end_op("compute")
 
     def refresh_results(self) -> None:
         if self.sm is None or self.controller is None:
@@ -894,13 +952,14 @@ class TaskMixin:
         )
         facts_grid = screen.ids.fact_list
         facts_grid.clear_widgets()
+        pill_h = max(dp(42), self.pill_h)
         for item in self.controller.facts_rows():
-            row = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+            row = BoxLayout(orientation="vertical", size_hint_y=None, spacing=self.gap_sm)
             row.bind(minimum_height=row.setter("height"))
             label = Label(
                 text=item["label"],
                 font_name=self.font_name,
-                font_size=dp(12.5),
+                font_size=self.fs_label,
                 bold=True,
                 color=self.c_text,
                 size_hint_y=None,
@@ -913,7 +972,7 @@ class TaskMixin:
             why = Label(
                 text=f"为什么：{item['why']}\n怎么办：{item['how']}",
                 font_name=self.font_name,
-                font_size=dp(10.5),
+                font_size=self.fs_hint,
                 color=self.c_muted,
                 size_hint_y=None,
                 halign="left",
@@ -922,9 +981,9 @@ class TaskMixin:
             why.bind(width=lambda w, v: setattr(w, "text_size", (max(v - dp(4), dp(100)), None)))
             why.bind(texture_size=lambda w, ts: setattr(w, "height", max(dp(18), ts[1] + dp(4))))
             # 三态直选按钮：「没有 / 有 / 不清楚（待核实）」，默认不清楚绝不自动当作没有
-            pills = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+            pills = BoxLayout(size_hint_y=None, height=pill_h, spacing=self.gap_sm)
             for val, caption in ((FACT_NO, "没有"), (FACT_YES, "有"), (FACT_UNKNOWN, "不清楚（待核实）")):
-                pill = ChoicePill(text=caption, active=(item["value"] == val), height=dp(40))
+                pill = ChoicePill(text=caption, active=(item["value"] == val), height=pill_h)
                 pill.bind(on_release=lambda _b, field=item["field"], lbl=caption: self.on_fact_change(field, lbl))
                 pills.add_widget(pill)
             row.add_widget(label)
@@ -984,7 +1043,7 @@ class TaskMixin:
                 )
                 for item in task["items"]:
                     mark = "☑" if item["confirmed"] else "☐"
-                    btn = RowButton(text=f"{mark} {item['item']}", height=dp(40))
+                    btn = RowButton(text=f"{mark} {item['item']}")
                     if item["confirmed"]:
                         btn.bind(on_release=lambda _b, rid=task["rule_id"], it=item["item"]: self.toggle_rule_item(rid, it, False))
                     else:
@@ -1088,19 +1147,24 @@ class TaskMixin:
     def confirm_review_now(self) -> None:
         if not self.require_login() or self.sm is None:
             return
-        screen = self.sm.get_screen("task_review")
-        try:
-            snapshot_id = self.controller.confirm_review(
-                screen.ids.review_actor.text.strip(), screen.ids.review_note.text
-            )
-        except Exception as exc:
-            screen.ids.review_msg.text = str(exc)
-            self.toast("复核未通过，请看提示")
+        if not self._begin_op("review"):
             return
-        screen.ids.review_msg.text = f"复核通过，已保存不可变快照：{snapshot_id}"
-        self.controller.save_task(step=6)
-        self.toast("复核通过，可以导出材料了")
-        self.goto_task_export()
+        try:
+            screen = self.sm.get_screen("task_review")
+            try:
+                snapshot_id = self.controller.confirm_review(
+                    screen.ids.review_actor.text.strip(), screen.ids.review_note.text
+                )
+            except Exception as exc:
+                screen.ids.review_msg.text = str(exc)
+                self.toast("复核未通过，请看提示")
+                return
+            screen.ids.review_msg.text = f"复核通过，已保存不可变快照：{snapshot_id}"
+            self.controller.save_task(step=6)
+            self.toast("复核通过，可以导出材料了")
+            self.goto_task_export()
+        finally:
+            self._end_op("review")
 
     def draft_export_now(self) -> None:
         if not self.require_login() or self.sm is None:
@@ -1156,29 +1220,34 @@ class TaskMixin:
         if self.controller is None or self.controller.workflow is None:
             self.toast("请先完成核算与复核")
             return
-        out = self.export_dir()
-        try:
-            paths = self.controller.export(out, draft=draft)
-        except Exception as exc:
-            if self.sm is not None:
-                self.sm.get_screen("task_export").ids.export_status.text = f"导出失败：{exc}"
-            self.toast("导出失败，已有核算数据不受影响")
+        if not self._begin_op("export"):
             return
-        self._last_export_paths = paths
-        self._last_export_uris = self._publish_to_android_downloads(paths)
-        self.refresh_export()
-        if self.sm is not None:
-            screen = self.sm.get_screen("task_export")
-            names = "、".join(p.name for p in paths.values())
-            screen.ids.export_status.text = (
-                f"已生成 {len(paths)} 个文件（同一快照）：{names}\n"
-                + (
-                    "已同步保存到手机「下载 / ExecFund」，可直接用 WPS 打开。"
-                    if self._last_export_uris
-                    else f"保存目录：{out}"
+        try:
+            out = self.export_dir()
+            try:
+                paths = self.controller.export(out, draft=draft)
+            except Exception as exc:
+                if self.sm is not None:
+                    self.sm.get_screen("task_export").ids.export_status.text = f"导出失败：{exc}"
+                self.toast("导出失败，已有核算数据不受影响")
+                return
+            self._last_export_paths = paths
+            self._last_export_uris = self._publish_to_android_downloads(paths)
+            self.refresh_export()
+            if self.sm is not None:
+                screen = self.sm.get_screen("task_export")
+                names = "、".join(p.name for p in paths.values())
+                screen.ids.export_status.text = (
+                    f"已生成 {len(paths)} 个文件（同一快照）：{names}\n"
+                    + (
+                        "已同步保存到手机「下载 / ExecFund」，可直接用 WPS 打开。"
+                        if self._last_export_uris
+                        else f"保存目录：{out}"
+                    )
                 )
-            )
-        self.toast("草稿材料已生成" if draft else "材料已生成")
+            self.toast("草稿材料已生成" if draft else "材料已生成")
+        finally:
+            self._end_op("export")
 
     def finish_task(self) -> None:
         if self.controller is not None and self.controller.task is not None:

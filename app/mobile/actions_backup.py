@@ -50,37 +50,47 @@ class BackupMixin:
     def create_backup_now(self) -> None:
         if not self.require_login() or self.sm is None:
             return
-        screen = self.sm.get_screen("backup")
-        password = screen.ids.backup_pw.text
-        try:
-            out = self.controller.create_backup(self._backup_target(), password)
-        except Exception as exc:
-            screen.ids.backup_msg.text = str(exc)
-            self.toast("备份失败：口令至少 6 位")
+        if not self._begin_op("backup"):
             return
-        screen.ids.backup_msg.text = f"备份已保存：{out}"
-        self.refresh_backup_list()
-        self.toast("加密备份已生成")
+        try:
+            screen = self.sm.get_screen("backup")
+            password = screen.ids.backup_pw.text
+            try:
+                out = self.controller.create_backup(self._backup_target(), password)
+            except Exception as exc:
+                screen.ids.backup_msg.text = str(exc)
+                self.toast("备份失败：口令至少 6 位")
+                return
+            screen.ids.backup_msg.text = f"备份已保存：{out}"
+            self.refresh_backup_list()
+            self.toast("加密备份已生成")
+        finally:
+            self._end_op("backup")
 
     def create_backup_and_save(self) -> None:
         if not self.require_login() or self.sm is None:
             return
-        screen = self.sm.get_screen("backup")
-        try:
-            out = self.controller.create_backup(self._backup_target(), screen.ids.backup_pw.text)
-        except Exception as exc:
-            screen.ids.backup_msg.text = str(exc)
+        if not self._begin_op("backup"):
             return
-        screen.ids.backup_msg.text = f"备份已生成：{out.name}，请选择保存位置……"
+        try:
+            screen = self.sm.get_screen("backup")
+            try:
+                out = self.controller.create_backup(self._backup_target(), screen.ids.backup_pw.text)
+            except Exception as exc:
+                screen.ids.backup_msg.text = str(exc)
+                return
+            screen.ids.backup_msg.text = f"备份已生成：{out.name}，请选择保存位置……"
 
-        def _done(target: str) -> None:
-            screen.ids.backup_msg.text = f"备份已另存：{target}"
-            self.toast("备份已另存")
+            def _done(target: str) -> None:
+                screen.ids.backup_msg.text = f"备份已另存：{target}"
+                self.toast("备份已另存")
 
-        def _fail(message: str) -> None:
-            screen.ids.backup_msg.text = f"{message}（备份已保存在本机：{out}）"
+            def _fail(message: str) -> None:
+                screen.ids.backup_msg.text = f"{message}（备份已保存在本机：{out}）"
 
-        file_picker.choose_save_file(out.name, out, _done, _fail)
+            file_picker.choose_save_file(out.name, out, _done, _fail)
+        finally:
+            self._end_op("backup")
 
     def pick_backup_file(self) -> None:
         if not self.require_login() or self.sm is None:
@@ -110,26 +120,33 @@ class BackupMixin:
         password = screen.ids.restore_pw.text
 
         def _do() -> None:
-            external = getattr(self, "_external_backup", None)
+            if not self._begin_op("backup"):
+                return
             try:
-                self.controller.restore_backup(source, password)
-            except Exception as exc:
-                # 恢复失败：SAF 临时副本不再保留（避免残留与误重试），原数据库未被改动
+                external = getattr(self, "_external_backup", None)
+                try:
+                    self.controller.restore_backup(source, password)
+                except Exception as exc:
+                    # 恢复失败：SAF 临时副本不再保留（避免残留与误重试），原数据库未被改动
+                    if external is not None:
+                        file_picker.cleanup_temp(external)
+                        self._external_backup = None
+                    screen.ids.backup_msg.text = f"恢复失败：{exc}（原有数据未被改动）"
+                    self.toast("恢复失败，原数据仍在")
+                    return
                 if external is not None:
                     file_picker.cleanup_temp(external)
                     self._external_backup = None
-                screen.ids.backup_msg.text = f"恢复失败：{exc}（原有数据未被改动）"
-                self.toast("恢复失败，原数据仍在")
-                return
-            if external is not None:
-                file_picker.cleanup_temp(external)
-                self._external_backup = None
-            screen.ids.backup_msg.text = "已从备份恢复数据，请重新进入核算。"
-            self.refresh_home()
-            self.refresh_history()
-            self.refresh_backup_list()
-            self.sync_settings_ui()
-            self.toast("数据已恢复")
+                self._last_export_paths = {}
+                self._last_export_uris = {}
+                screen.ids.backup_msg.text = "已从备份恢复数据，请重新进入核算。"
+                self.refresh_home()
+                self.refresh_history()
+                self.refresh_backup_list()
+                self.sync_settings_ui()
+                self.toast("数据已恢复")
+            finally:
+                self._end_op("backup")
 
         self.confirm(
             "从备份恢复",
