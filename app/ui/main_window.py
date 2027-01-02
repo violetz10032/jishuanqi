@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from ..core.distribution import (
     BASIS_LABELS,
-    BASIS_PRINCIPAL,
+    BASIS_MONEY_DEBT,
     MODE_CUSTOM,
     MODE_LABELS,
     MODE_PROPORTIONAL,
@@ -286,7 +286,9 @@ class MainWindow(QMainWindow):
         self.ed_debtor = QLineEdit()
         self.ed_debtor.setPlaceholderText("被执行人姓名或单位全称")
         self.cb_debtor_type = QComboBox()
-        self.cb_debtor_type.setToolTip("关键项：自然人多为顺序受偿，企业法人适用参与分配，将影响规则提示")
+        self.cb_debtor_type.setToolTip(
+            "自然人、其他组织：可申请参与分配，普通债权原则上按比例；企业法人（未进入破产）：按查封、扣押、冻结先后受偿。"
+        )
         for key in DEBTOR_CHOICES:
             self.cb_debtor_type.addItem(DEBTOR_TYPE_LABELS[key], key)
         self.ed_court = QLineEdit()
@@ -746,16 +748,24 @@ class MainWindow(QMainWindow):
             return
         ev = self.workflow.evaluations[row]
         rule = ev.rule
+        is_ref = getattr(rule, "authority", "statutory") == "internal_reference"
+        ref_tag = " <span style='color:#B45309'>【内部办案参考·非法律依据】</span>" if is_ref else ""
         html = [
-            f"<h3>{rule.id} {rule.title}</h3>",
+            f"<h3>{rule.id} {rule.title}{ref_tag}</h3>",
             f"<p><b>审查状态：</b>{ev.status_label}<br/><b>规则版本：</b>{rule.version}"
             f"　<b>生效日：</b>{rule.effective_date}</p>",
             f"<p><b>规则摘要：</b>{rule.summary}</p>",
-            "<p><b>法律依据：</b></p><ul>",
         ]
-        for b in rule.legal_basis:
-            html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
-        html.append("</ul>")
+        if is_ref:
+            html.append("<p><b>内部办案参考（不得作为法律依据写入分配方案）：</b></p><ul>")
+            for b in getattr(rule, "reference_basis", []):
+                html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
+            html.append("</ul>")
+        else:
+            html.append("<p><b>法律依据：</b></p><ul>")
+            for b in rule.legal_basis:
+                html.append(f"<li>{b.source}{b.article}<br/><span style='color:#52525B'>{b.text}</span></li>")
+            html.append("</ul>")
         if rule.notes:
             html.append(f"<p><b>注意事项：</b>{rule.notes}</p>")
         html.append(
@@ -814,7 +824,10 @@ class MainWindow(QMainWindow):
         self.chk_fee_offset = QCheckBox("优先扣除的费用冲抵该案债权费用项（防重复受偿）")
         form.addRow("", self.chk_fee_offset)
         self.cb_basis = QComboBox()
-        self.cb_basis.setToolTip("一般选「按尚未清偿本金」；要求按债权总额分配的选另一项")
+        self.cb_basis.setToolTip(
+            "默认「按判决确定的金钱债务（分段清偿加倍利息）」；"
+            "仅在当事人另有约定时选用「按尚未清偿本金」或「按剩余债权总额」"
+        )
         for key, label in BASIS_LABELS.items():
             self.cb_basis.addItem(label, key)
         form.addRow("分配基数：", self.cb_basis)
@@ -920,7 +933,7 @@ class MainWindow(QMainWindow):
             court_costs=costs,
             fee_case_no=self.ed_fee_case.text().strip(),
             fee_offsets_claim=self.chk_fee_offset.isChecked(),
-            basis=self.cb_basis.currentData() or BASIS_PRINCIPAL,
+            basis=self.cb_basis.currentData() or BASIS_MONEY_DEBT,
             mode=self.cb_mode.currentData(),
             settle_priority_first=self.chk_priority_first.isChecked(),
             tie_break=self.cb_tie.currentData(),
@@ -1142,15 +1155,10 @@ class MainWindow(QMainWindow):
         self.cb_start_rule.addItem("届满之日（条文表述）", "expiry_date")
         pf.addRow("加倍利息起算：", self.cb_start_rule)
         self.cb_alloc = QComboBox()
-        self.cb_alloc.addItem(
-            "费用→一般利息→本金→加倍利息（默认）", "cost,general_interest,principal,double_interest"
-        )
-        self.cb_alloc.addItem(
-            "费用→一般利息→加倍利息→本金", "cost,general_interest,double_interest,principal"
-        )
-        self.cb_alloc.addItem(
-            "本金→费用→一般利息→加倍利息", "principal,cost,general_interest,double_interest"
-        )
+        from ..core.settlement import ALLOCATION_ORDER_OPTIONS
+
+        for value, label in ALLOCATION_ORDER_OPTIONS:
+            self.cb_alloc.addItem(label, value)
         pf.addRow("清偿抵充顺序：", self.cb_alloc)
         self.chk_db_costs = QCheckBox("加倍利息基数包含诉讼费等费用")
         self.chk_db_fixed = QCheckBox("加倍利息基数包含判决确定的固定利息")

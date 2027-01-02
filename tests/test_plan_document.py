@@ -64,11 +64,11 @@ def test_distribution_matches_reference_document():
 
 
 def test_principal_basis_differs_from_total_basis():
-    """含利息时，按本金与按总额分配的份额不同，口径必须可追溯。"""
+    """默认基数为判决确定的金钱债务（分段清偿加倍利息），口径必须可追溯。"""
     wf = build_document_workflow()
     req = wf.distribution.request
-    assert req.basis == "principal"
-    assert req.to_dict()["basis_label"] == "按尚未清偿本金"
+    assert req.basis == "money_debt"
+    assert req.to_dict()["basis_label"] == "按判决确定的金钱债务（分段清偿加倍利息）"
     assert req.fee_total == Decimal("1718.89")
 
 

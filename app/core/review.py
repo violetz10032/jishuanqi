@@ -26,9 +26,23 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from .distribution import MODE_PROPORTIONAL, DistributionResult
+from .distribution import (
+    BASIS_LABELS,
+    BASIS_PRINCIPAL,
+    BASIS_TOTAL,
+    MODE_PROPORTIONAL,
+    DistributionResult,
+)
 from .models import (
+    ASSET_OWNER_CO_OWNED,
+    ASSET_OWNER_THIRD_PARTY,
+    ASSET_OWNER_UNKNOWN,
     ASSET_STATUS_FAILED,
+    DEBTOR_LEGAL_PERSON,
+    DEBTOR_TYPE_LABELS,
+    FUND_SOURCE_ASSET,
+    FUND_SOURCE_COMMON,
+    FUND_SOURCE_UNKNOWN,
     LIABILITY_GUARANTEE,
     LIABILITY_JOINT,
     LIABILITY_JOINT_SEVERAL,
@@ -180,12 +194,25 @@ _BLOCKER_TITLES = {
     "PRIORITY_ASSET_NOT_FOUND": "优先权关联的标的物不存在",
     "PRIORITY_NO_CAP": "优先受偿限额未填写",
     "PRIORITY_RANK_MISSING": "同一标的物上的优先权顺位未填写",
+    "PRIORITY_DEBTOR_MISMATCH": "优先权债权与标的物归属被执行人不一致",
+    "PRIORITY_HOLDER_MISMATCH": "优先权主体与申请执行人不一致",
+    "PRIORITY_SCOPE_MISSING": "优先权权利范围未填写",
+    "PRIORITY_NOT_SETTLED": "存在优先债权但未先行处理",
+    "THIRD_PARTY_SECURITY_UNVERIFIED": "第三人提供担保未经人工核实",
+    "THIRD_PARTY_REMAINDER_FORBIDDEN": "第三人担保标的物剩余款项不得并入被执行人普通分配",
     "ASSET_REMAINDER_UNCONFIRMED": "标的物剩余款项归属未确认",
     "ASSET_AMOUNT_UNKNOWN": "标的物实际到账金额未填写",
     "ASSET_UNVERIFIED": "标的物信息未经人工核对",
+    "ASSET_DEBTOR_MISSING": "标的物未填写财产归属被执行人",
     "ASSET_EXPENSE_OVER": "标的物处置费用高于实际到账金额",
+    "ASSET_OWNERSHIP_UNKNOWN": "标的物权属不明",
+    "ASSET_CO_OWNED_UNCONFIRMED": "共同财产/共有财产份额尚未人工核实",
+    "ASSET_CASE_NOT_FOUND": "标的物关联的执行案件不在本次任务中",
+    "ASSET_CASE_DEBTOR_MISMATCH": "标的物关联案件与财产归属被执行人不一致",
     "FUND_SOURCE_UNKNOWN": "执行款来源或归属尚未明确",
+    "FUND_SOURCE_UNVERIFIED": "资金来源尚未经人工核实",
     "FUND_DEBTOR_UNKNOWN": "款项归属主体不明",
+    "FUND_ASSET_MISMATCH": "资金来源与关联标的物不一致",
     "FEE_OVER_POOL": "执行费、诉讼费高于可分配资金池",
 }
 
@@ -216,6 +243,30 @@ def _add_blocked_reasons(report: ReviewReport, distribution: DistributionResult 
         report.add_once(code, LEVEL_BLOCKER, _BLOCKER_TITLES.get(code, "分配被阻断"), detail2, subject, "")
 
 
+def _debtors_linked(asset_debtor: str, claim_debtor: str, asset_id: str, liabilities: list) -> bool:
+    ad = (asset_debtor or "").strip()
+    cd = (claim_debtor or "").strip()
+    if not ad or not cd:
+        return False
+    if ad == cd:
+        return True
+    for rel in liabilities:
+        if not getattr(rel, "verified", False):
+            continue
+        rel_assets = list(getattr(rel, "asset_ids", None) or [])
+        if rel_assets and asset_id not in rel_assets:
+            continue
+        ltype = getattr(rel, "liability_type", "")
+        debtors = list(getattr(rel, "debtors", None) or [])
+        if ltype in (LIABILITY_JOINT, LIABILITY_JOINT_SEVERAL):
+            if ad in debtors and cd in debtors:
+                return True
+        elif ltype == LIABILITY_GUARANTEE:
+            if ad in debtors and getattr(rel, "principal_debtor", "") == cd and getattr(rel, "limit_amount", None) is not None:
+                return True
+    return False
+
+
 def run_review(
     results: list[ClaimResult],
     distribution: DistributionResult | None = None,
@@ -230,17 +281,25 @@ def run_review(
 ) -> ReviewReport:
     report = ReviewReport()
     params = params or {}
-    _ = cases, funds
+    case_list = list(cases or [])
+    fund_list = list(funds or [])
+    relation_list_all = list(liabilities or [])
 
     # ---- 1. 债权金额内部勾稽 ----
     for r in results:
-        expected_total = q2(r.principal_in + r.court_costs_in + r.general_interest + r.double_interest)
+        penalty_total = q2(getattr(r, "fixed_penalty_in", ZERO) + getattr(r, "continuous_penalty", ZERO))
+        expected_total = q2(r.principal_in + r.court_costs_in + r.general_interest + r.double_interest + penalty_total)
         if expected_total != q2(r.total_claim):
+            detail = (
+                f"本金+费用+一般利息+加倍利息+违约金={expected_total}，记录总额={r.total_claim}"
+                if penalty_total > ZERO
+                else f"本金+费用+一般利息+加倍利息={expected_total}，记录总额={r.total_claim}"
+            )
             report.add(
                 "CLAIM_TOTAL_MISMATCH",
                 LEVEL_ERROR,
                 "债权总额勾稽不一致",
-                f"本金+费用+一般利息+加倍利息={expected_total}，记录总额={r.total_claim}",
+                detail,
                 f"{r.case_no} / {r.creditor}",
             )
         expected_out = q2(r.total_claim - (r.total_paid - _unapplied(r)))
@@ -288,20 +347,20 @@ def run_review(
 
     # ---- 3. 优先权审查 ----
     asset_list = list(assets or [])
-    asset_mode = bool((distribution is not None and distribution.asset_mode) or asset_list or liabilities or funds)
-    asset_ids = {a.asset_id for a in asset_list}
+    asset_mode = bool((distribution is not None and distribution.asset_mode) or asset_list or relation_list_all)
+    asset_map = {a.asset_id: a for a in asset_list}
+    asset_ids = set(asset_map.keys())
     has_priority = any(r.is_priority for r in results)
     if (
         has_priority
         and distribution is not None
-        and not distribution.asset_mode
         and not distribution.request.settle_priority_first
     ):
-        report.add(
+        report.add_once(
             "PRIORITY_NOT_SETTLED",
             LEVEL_ERROR,
             "存在优先债权但未先行处理",
-            "已录入优先权债权，但本次分配未启用“优先债权先行”",
+            "已录入优先权债权，但本次分配未启用「优先债权先行受偿」",
         )
     for r in results:
         if not r.is_priority:
@@ -326,6 +385,40 @@ def run_review(
                 f"{r.creditor} 的优先权指向标的物 {aid}，但本次任务未录入该标的物。",
                 subject,
             )
+        if getattr(r, "priority_holder", "") and r.priority_holder.strip() != (r.creditor or "").strip():
+            report.add_once(
+                "PRIORITY_HOLDER_MISMATCH",
+                LEVEL_BLOCKER,
+                "优先权主体与申请执行人不一致",
+                f"{r.creditor} 填报的优先权主体为「{r.priority_holder}」，须核实权利人主体是否一致。",
+                subject,
+            )
+        if aid and aid in asset_map:
+            linked_asset = asset_map[aid]
+            claim_debtor = (r.debtor or "").strip()
+            asset_debtor = (linked_asset.debtor or "").strip()
+            owner_type = getattr(linked_asset, "ownership_type", "debtor")
+            share_ok = bool(getattr(linked_asset, "share_confirmed", False))
+            if owner_type == ASSET_OWNER_THIRD_PARTY or getattr(r, "priority_third_party_security", False):
+                if not (owner_type == ASSET_OWNER_THIRD_PARTY and linked_asset.verified and share_ok and r.priority_verified):
+                    report.add_once(
+                        "THIRD_PARTY_SECURITY_UNVERIFIED",
+                        LEVEL_BLOCKER,
+                        "第三人提供担保未经人工核实",
+                        f"{r.creditor} 关联的标的物「{linked_asset.asset_name}」涉及第三人提供担保，"
+                        "系统不得自动推断权利归属，须人工核实担保合同、物保人及担保范围。",
+                        subject,
+                    )
+            elif claim_debtor and asset_debtor and claim_debtor != asset_debtor:
+                if not _debtors_linked(asset_debtor, claim_debtor, aid, relation_list_all):
+                    report.add_once(
+                        "PRIORITY_DEBTOR_MISMATCH",
+                        LEVEL_BLOCKER,
+                        "优先权债权与标的物归属被执行人不一致",
+                        f"{r.creditor} 所属案件被执行人为「{claim_debtor}」，所关联标的物「{linked_asset.asset_name}」"
+                        f"归属「{asset_debtor}」，二者不一致且未经确认共同/连带/担保关系，已阻断。",
+                        subject,
+                    )
         if r.secured_amount is None:
             report.add_once(
                 "PRIORITY_NO_CAP",
@@ -384,17 +477,34 @@ def run_review(
                     subject,
                 )
         if not r.priority_scope:
-            report.add(
+            report.add_once(
                 "PRIORITY_SCOPE_MISSING",
-                LEVEL_INFO,
+                LEVEL_BLOCKER if (asset_mode and asset_list) else LEVEL_INFO,
                 "优先权权利范围未填写",
-                f"{r.creditor} 的优先权未填写权利范围（担保范围/工程款范围），建议补充。",
+                f"{r.creditor} 的优先权未填写权利范围（担保范围/工程款范围），须人工核实补充。",
                 subject,
             )
 
     # ---- 4. 执行标的物审查 ----
+    case_debtors_by_id: dict[str, str] = {}
+    case_debtors_by_no: dict[str, str] = {}
+    for c in case_list:
+        d = (getattr(c, "debtor", "") or "").strip()
+        if getattr(c, "id", ""):
+            case_debtors_by_id[c.id] = d
+        if getattr(c, "case_no", ""):
+            case_debtors_by_no[c.case_no] = d
+    for r in results:
+        d = (r.debtor or "").strip()
+        if r.case_id and r.case_id not in case_debtors_by_id:
+            case_debtors_by_id[r.case_id] = d
+        if r.case_no and r.case_no not in case_debtors_by_no:
+            case_debtors_by_no[r.case_no] = d
+
     for a in asset_list:
         subject = f"{a.asset_name}（{a.asset_id}）"
+        owner_type = getattr(a, "ownership_type", "debtor")
+        share_ok = bool(getattr(a, "share_confirmed", False))
         if not a.verified:
             report.add_once(
                 "ASSET_UNVERIFIED",
@@ -411,6 +521,61 @@ def run_review(
                 f"标的物「{a.asset_name}」未填写归属被执行人，无法确定其处置款用于清偿谁的债务。",
                 subject,
             )
+        if owner_type == ASSET_OWNER_UNKNOWN:
+            report.add_once(
+                "ASSET_OWNERSHIP_UNKNOWN",
+                LEVEL_BLOCKER,
+                "标的物权属不明",
+                f"标的物「{a.asset_name}」权属标记为不明，不得自动推断归属，须人工核实。",
+                subject,
+            )
+        elif owner_type == ASSET_OWNER_CO_OWNED and not (a.verified and share_ok):
+            report.add_once(
+                "ASSET_CO_OWNED_UNCONFIRMED",
+                LEVEL_BLOCKER,
+                "共同财产/共有财产份额尚未人工核实",
+                f"标的物「{a.asset_name}」为共同财产/共有财产，不得自动按全部份额分配，须人工核实共有份额及分割方案。",
+                subject,
+            )
+        elif owner_type == ASSET_OWNER_THIRD_PARTY:
+            if not (a.verified and share_ok):
+                report.add_once(
+                    "THIRD_PARTY_SECURITY_UNVERIFIED",
+                    LEVEL_BLOCKER,
+                    "第三人提供担保未经人工核实",
+                    f"标的物「{a.asset_name}」为第三人提供担保财产，须人工核实担保合同、物保人及担保范围。",
+                    subject,
+                )
+            if a.remainder_to_common is True:
+                report.add_once(
+                    "THIRD_PARTY_REMAINDER_FORBIDDEN",
+                    LEVEL_BLOCKER,
+                    "第三人担保标的物剩余款项不得并入被执行人普通分配",
+                    f"标的物「{a.asset_name}」为第三人担保财产，清偿担保债权后的剩余款项归物保人所有，不得并入被执行人普通分配资金池。",
+                    subject,
+                )
+        for cid in getattr(a, "execution_case_ids", None) or []:
+            if cid not in case_debtors_by_id and cid not in case_debtors_by_no:
+                report.add_once(
+                    "ASSET_CASE_NOT_FOUND",
+                    LEVEL_BLOCKER,
+                    "标的物关联的执行案件不在本次任务中",
+                    f"标的物「{a.asset_name}」关联案件 {cid} 未纳入本次任务，请核对。",
+                    subject,
+                )
+                continue
+            linked_debtor = case_debtors_by_id.get(cid, case_debtors_by_no.get(cid, ""))
+            asset_debtor = (a.debtor or "").strip()
+            if linked_debtor and asset_debtor and linked_debtor != asset_debtor:
+                third_ok = owner_type == ASSET_OWNER_THIRD_PARTY and a.verified and share_ok
+                if not third_ok and not _debtors_linked(asset_debtor, linked_debtor, a.asset_id, relation_list_all):
+                    report.add_once(
+                        "ASSET_CASE_DEBTOR_MISMATCH",
+                        LEVEL_BLOCKER,
+                        "标的物关联案件与财产归属被执行人不一致",
+                        f"标的物「{a.asset_name}」（归属 {asset_debtor}）关联案件 {cid} 的被执行人为 {linked_debtor}，须核实。",
+                        subject,
+                    )
         if a.actual_received_amount is None and a.status != ASSET_STATUS_FAILED:
             report.add_once(
                 "ASSET_AMOUNT_UNKNOWN",
@@ -439,7 +604,7 @@ def run_review(
                 f"「{a.asset_name}」成交 {a.disposal_amount} 元，实际到账 {a.actual_received_amount} 元，请核实是否含其他款项。",
                 subject,
             )
-        if a.remainder_to_common is None and asset_mode:
+        if a.remainder_to_common is None and asset_mode and owner_type != ASSET_OWNER_THIRD_PARTY:
             remaining = None
             if distribution is not None and distribution.asset_mode:
                 hit = next((x for x in distribution.asset_results if x.asset_id == a.asset_id), None)
@@ -455,6 +620,86 @@ def run_review(
                     f"标的物「{a.asset_name}」剩余款项 {remaining} 元是否并入普通债权分配资金池，须经人工确认。",
                     subject,
                 )
+
+    # ---- 4.5 资金来源审查 ----
+    fund_combos: dict[tuple, int] = {}
+    for f in fund_list:
+        ftype = getattr(f, "source_type", FUND_SOURCE_COMMON)
+        famount = q2(D(getattr(f, "amount", ZERO)))
+        if famount <= ZERO:
+            continue
+        combo = (
+            ftype,
+            (getattr(f, "debtor", "") or "").strip(),
+            str(famount),
+            (getattr(f, "source_name", "") or "").strip(),
+            (getattr(f, "asset_id", "") or "").strip(),
+        )
+        fund_combos[combo] = fund_combos.get(combo, 0) + 1
+        fsubject = f"资金来源 {getattr(f, 'source_id', '')}"
+        if ftype == FUND_SOURCE_UNKNOWN:
+            report.add_once(
+                "FUND_SOURCE_UNKNOWN",
+                LEVEL_BLOCKER,
+                "执行款来源或归属尚未明确",
+                f"{fsubject} 金额 {famount} 元来源或归属尚未明确，未参与分配，须人工核实。",
+                fsubject,
+            )
+            continue
+        if not getattr(f, "verified", False):
+            report.add_once(
+                "FUND_SOURCE_UNVERIFIED",
+                LEVEL_BLOCKER,
+                "资金来源尚未经人工核实",
+                f"{fsubject}（归属被执行人：{getattr(f, 'debtor', '') or '未填'}，金额 {famount} 元）尚未经承办人核实确认；"
+                "单一被执行人仅说明归属对象，不代表资金到账与来源已经核实，核实前只能生成草稿。",
+                fsubject,
+            )
+        if ftype == FUND_SOURCE_COMMON and not (getattr(f, "debtor", "") or "").strip():
+            report.add_once(
+                "FUND_DEBTOR_UNKNOWN",
+                LEVEL_BLOCKER,
+                "款项归属主体不明",
+                f"{fsubject} 金额 {famount} 元未填写对应被执行人，不得自动参与分配。",
+                fsubject,
+            )
+        if ftype == FUND_SOURCE_ASSET:
+            faid = (getattr(f, "asset_id", "") or "").strip()
+            if not faid or faid not in asset_map:
+                report.add_once(
+                    "FUND_ASSET_MISMATCH",
+                    LEVEL_BLOCKER,
+                    "资金来源与关联标的物不一致",
+                    f"{fsubject} 指向的标的物 {faid or '（未填）'} 不在本次任务中。",
+                    fsubject,
+                )
+            else:
+                linked = asset_map[faid]
+                fdebtor = (getattr(f, "debtor", "") or "").strip()
+                if fdebtor and linked.debtor and fdebtor != linked.debtor:
+                    report.add_once(
+                        "FUND_ASSET_MISMATCH",
+                        LEVEL_BLOCKER,
+                        "资金来源与关联标的物不一致",
+                        f"{fsubject} 归属 {fdebtor}，与标的物「{linked.asset_name}」归属 {linked.debtor} 不一致。",
+                        fsubject,
+                    )
+                if linked.actual_received_amount is not None and famount != q2(linked.actual_received_amount):
+                    report.add_once(
+                        "FUND_ASSET_MISMATCH",
+                        LEVEL_BLOCKER,
+                        "资金来源与关联标的物不一致",
+                        f"{fsubject} 金额 {famount} 元与标的物「{linked.asset_name}」实际到账 {q2(linked.actual_received_amount)} 元不一致。",
+                        fsubject,
+                    )
+    for combo, count in fund_combos.items():
+        if count > 1:
+            report.add(
+                "DUPLICATE_FUND_SOURCE",
+                LEVEL_WARNING,
+                "疑似重复录入资金来源",
+                f"同一类型、同一被执行人、同一金额的资金来源出现 {count} 笔：{combo[1] or '未填主体'} / {combo[2]} 元，请核实是否重复录入。",
+            )
 
     # ---- 5. 分配结果校验 ----
     if distribution is not None:
@@ -476,6 +721,18 @@ def run_review(
                 LEVEL_ERROR,
                 "普通债权比例分配基数为 0 却发生普通分配",
                 f"普通债权分配基数合计为 0，却分配了 {distribution.ordinary_allocated} 元，请核查基数口径。",
+            )
+        if (
+            distribution.request.mode == MODE_PROPORTIONAL
+            and distribution.request.basis in (BASIS_PRINCIPAL, BASIS_TOTAL)
+        ):
+            report.add_once(
+                "NON_DEFAULT_BASIS",
+                LEVEL_INFO,
+                "当前采用非默认分配基数",
+                f"本次比例分配选择了「{BASIS_LABELS.get(distribution.request.basis, distribution.request.basis)}」；"
+                "旧基数仅在当事人另有约定时选用，请确认并留存约定依据。",
+                action="如当事人无另行约定，建议改回默认「按判决确定的金钱债务（分段清偿加倍利息）」。",
             )
         if distribution.allocated_total > distribution.distributable:
             report.add(
@@ -554,9 +811,55 @@ def run_review(
                 )
         for w in distribution.warnings:
             report.add("DISTRIBUTION_WARNING", LEVEL_WARNING, "分配提示", w)
+        if getattr(distribution, "reserved_total", ZERO) > ZERO or any(
+            getattr(l, "payout_status", "payout") == "reserved" for l in distribution.lines
+        ):
+            report.add_once(
+                "PRIORITY_OVERDUE_RESERVED",
+                LEVEL_WARNING,
+                "存在逾期未申请优先权预留份额",
+                f"已知优先权人逾期未申请，预留份额合计 {q2(getattr(distribution, 'reserved_total', ZERO))} 元已标记为「预留」，不列为本次发放；"
+                "属内部办案参考（须核对法〔执〕明传〔2026〕3号正式下发原文，不得作为法律依据写入分配方案）。",
+                action="请核对优先权人通知送达记录、逾期未申请事实及预留款项提存/管理方案。",
+            )
         _add_blocked_reasons(report, distribution)
 
-    # ---- 6. 多被执行人与责任关系 ----
+    # ---- 6. 多被执行人与责任关系 + 主体类型与分配方式匹配 ----
+    raw_debtor_types = params.get("debtor_types")
+    if raw_debtor_types is not None:
+        debtor_types = list(dict.fromkeys(str(dt).strip() for dt in raw_debtor_types if str(dt).strip()))
+    else:
+        debtor_types = list(
+            dict.fromkeys(
+                (getattr(c, "debtor_type", "") or "").strip()
+                for c in case_list
+                if (getattr(c, "debtor_type", "") or "").strip()
+            )
+        )
+    if len(debtor_types) > 1:
+        labels = "、".join(DEBTOR_TYPE_LABELS.get(dt, dt) for dt in debtor_types)
+        report.add_once(
+            "MIXED_DEBTOR_TYPES",
+            LEVEL_WARNING,
+            "被执行人主体类型混合",
+            f"本次任务同时包含多种主体类型（{labels}），适用的参与分配与清偿顺序规则不同，请人工核实是否需要拆分核算。",
+            labels,
+            "请核对各案主体类型（自然人、其他组织、企业法人），必要时按主体分别核算。",
+        )
+    elif (
+        debtor_types == [DEBTOR_LEGAL_PERSON]
+        and distribution is not None
+        and distribution.request.mode == MODE_PROPORTIONAL
+    ):
+        report.add_once(
+            "LEGAL_PERSON_PROPORTIONAL_FORBIDDEN",
+            LEVEL_ERROR,
+            "企业法人不得直接选用「按比例分配」",
+            "被执行人为企业法人（未进入破产）时，依法不适用参与分配按比例受偿，应按查封、扣押、冻结先后顺序受偿；当前不能正式导出。",
+            "企业法人",
+            "请将分配方式改为「按执行措施先后顺序受偿」（或如已裁定受理破产，移交破产程序）。",
+        )
+
     debtors = [d for d in (params.get("debtors") or []) if d]
     if len(debtors) > 1:
         relation_list = list(liabilities or [])

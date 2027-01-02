@@ -55,6 +55,8 @@ class Rule:
     conclusion_template: str = ""
     notes: str = ""
     effective_date: str = ""
+    authority: str = "statutory"  # statutory / internal_reference
+    reference_basis: list[LegalBasis] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,7 +65,9 @@ class Rule:
             "title": self.title,
             "category": self.category,
             "summary": self.summary,
+            "authority": self.authority,
             "legal_basis": [b.to_dict() for b in self.legal_basis],
+            "reference_basis": [b.to_dict() for b in self.reference_basis],
             "applies_when": self.applies_when,
             "excludes_when": self.excludes_when,
             "manual_confirm": self.manual_confirm,
@@ -94,10 +98,12 @@ class RuleEvaluation:
             "rule_id": self.rule.id,
             "rule_version": self.rule.version,
             "title": self.rule.title,
+            "authority": self.rule.authority,
             "status": self.status,
             "reasons": list(self.reasons),
             "pending_confirmations": list(self.pending_confirmations),
             "legal_basis": [b.to_dict() for b in self.rule.legal_basis],
+            "reference_basis": [b.to_dict() for b in self.rule.reference_basis],
         }
 
 
@@ -190,6 +196,11 @@ class RuleSet:
                 LegalBasis(b.get("source", ""), b.get("article", ""), b.get("text", ""))
                 for b in raw.get("legal_basis", [])
             ],
+            authority=raw.get("authority", "statutory"),
+            reference_basis=[
+                LegalBasis(b.get("source", ""), b.get("article", ""), b.get("text", ""))
+                for b in raw.get("reference_basis", [])
+            ],
             applies_when=raw.get("applies_when", {}),
             excludes_when=raw.get("excludes_when", {}),
             manual_confirm=list(raw.get("manual_confirm", [])),
@@ -264,7 +275,9 @@ class RuleSet:
                     "id": r.id,
                     "version": r.version,
                     "title": r.title,
+                    "authority": r.authority,
                     "legal_basis": [b.to_dict() for b in r.legal_basis],
+                    "reference_basis": [b.to_dict() for b in r.reference_basis],
                     "manual_confirm": r.manual_confirm,
                 }
                 for r in self.rules
@@ -289,6 +302,10 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
     has_home_buyer = False
     has_tax = False
     has_payment = False
+    has_guarantee_bankruptcy_stop = False
+    has_lending_interest_cap = False
+    has_liquidated_damages = False
+    has_reserved_priority = False
 
     for case in cases:
         if case.debtor_type not in debtor_types:
@@ -301,6 +318,8 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
             p = claim.priority.type
             if p and p != "none":
                 has_priority = True
+                if getattr(claim.priority, "overdue_unclaimed", False):
+                    has_reserved_priority = True
             if p in ("mortgage", "pledge", "lien"):
                 has_security = True
             if p == "construction":
@@ -311,6 +330,19 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
                 has_tax = True
             if claim.payments:
                 has_payment = True
+            if getattr(claim, "is_guarantee_claim", False) and getattr(claim, "principal_debtor_bankruptcy_date", None):
+                has_guarantee_bankruptcy_stop = True
+            if (
+                getattr(claim, "lending_type", "") in ("private_lending", "financial_loan")
+                and getattr(claim, "interest_cap_annual_rate", None) is not None
+            ):
+                has_lending_interest_cap = True
+            if (
+                getattr(claim, "fixed_penalty", 0) > 0
+                or getattr(claim, "continuous_penalty", 0) > 0
+                or any(getattr(s, "is_continuous_penalty", False) for s in (claim.rate_segments or []))
+            ):
+                has_liquidated_damages = True
 
     facts: dict[str, Any] = {
         "debtor_type": debtor_types[0] if len(debtor_types) == 1 else "mixed",
@@ -326,6 +358,10 @@ def build_facts(cases: list, extra: dict[str, Any] | None = None) -> dict[str, A
         "has_home_buyer": has_home_buyer,
         "has_tax": has_tax,
         "has_payment": has_payment,
+        "has_guarantee_bankruptcy_stop": has_guarantee_bankruptcy_stop,
+        "has_lending_interest_cap": has_lending_interest_cap,
+        "has_liquidated_damages": has_liquidated_damages,
+        "has_reserved_priority": has_reserved_priority,
         # 关键法律事实一律默认「未核实」（None），不得默认为不存在：
         # 未核实时规则引擎会给出「事实不足，无法判断」，复核阶段阻断正式文书。
         "bankruptcy_accepted": None,

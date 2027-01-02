@@ -80,15 +80,19 @@ def test_three_exports_share_snapshot(tmp_path):
     wf = build_workflow()
     paths = write_reports(wf.snapshot, tmp_path, debtor="李四")
 
-    for key in ("word", "excel", "pdf"):
+    for key in ("word", "receipt", "excel", "pdf", "minutes"):
         assert paths[key].exists()
         assert paths[key].stat().st_size > 2000
 
-    # Word 中应出现快照编号
+    # 当事人版 Word 不出现内部快照编号；内部存档笔录保留快照编号
     doc = Document(str(paths["word"]))
     text = "\n".join(p.text for p in doc.paragraphs)
-    assert wf.snapshot["snapshot_id"] in text
     assert "执行财产分配方案" in text
+    assert wf.snapshot["snapshot_id"] not in text
+
+    minutes_doc = Document(str(paths["minutes"]))
+    minutes_text = "\n".join(p.text for p in minutes_doc.paragraphs)
+    assert wf.snapshot["snapshot_id"] in minutes_text
 
     # Excel 中应出现同一快照编号
     wb = load_workbook(str(paths["excel"]))

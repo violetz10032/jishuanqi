@@ -26,7 +26,12 @@ def test_ruleset_loads_and_has_version():
 def test_every_rule_has_legal_basis_and_no_auto_conclusion():
     rs = make_ruleset()
     for rule in rs.rules:
-        assert rule.legal_basis, f"{rule.id} 缺少法律依据"
+        if getattr(rule, "authority", "statutory") == "internal_reference":
+            assert rule.legal_basis == [], f"{rule.id} 为内部办案参考，不得写入 legal_basis"
+            assert rule.reference_basis, f"{rule.id} 缺少 reference_basis"
+            assert "内部办案参考" in rule.title or "内部办案参考" in rule.notes
+        else:
+            assert rule.legal_basis, f"{rule.id} 缺少法律依据"
         assert rule.manual_confirm, f"{rule.id} 缺少人工确认项"
         assert rule.auto_conclusion is False, f"{rule.id} 不得自动下结论"
         assert rule.version

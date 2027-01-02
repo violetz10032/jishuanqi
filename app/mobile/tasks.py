@@ -50,6 +50,31 @@ STEP_TITLES = (
     "导出材料",
 )
 
+BASIS_KEY_TO_LABEL: dict[str, str] = {
+    "money_debt": "按判决确定的金钱债务（分段清偿加倍利息）",
+    "principal": "按尚未清偿本金",
+    "total": "按剩余债权总额（本金+利息+费用）",
+}
+
+BASIS_LABEL_TO_KEY: dict[str, str] = {
+    "按判决确定的金钱债务（分段清偿加倍利息）": "money_debt",
+    "按尚未清偿本金": "principal",
+    "按剩余债权总额（本金+利息+费用）": "total",
+    # 兼容历史标签
+    "按剩余债权总额": "total",
+}
+
+
+def basis_key_from_label(label: str) -> str:
+    """按显式标签到键值映射解析分配基数，禁止使用子串包含猜测。"""
+    text = (label or "").strip()
+    return BASIS_LABEL_TO_KEY.get(text, "money_debt")
+
+
+def basis_label_from_key(key: str) -> str:
+    """将分配基数键值转为统一展示标签。"""
+    return BASIS_KEY_TO_LABEL.get((key or "").strip(), BASIS_KEY_TO_LABEL["money_debt"])
+
 
 def new_task_id() -> str:
     """任务唯一 ID：日期 + 随机后缀，删除后重建也不会撞号。"""
@@ -74,7 +99,7 @@ class MobileTask:
     execution_fee: str = "0"
     other_fees: str = "0"
     mode: str = "proportional"
-    basis: str = "principal"
+    basis: str = "money_debt"
     fee_case_no: str = ""
     fee_offsets: bool = False
     priority_first: bool = True
@@ -91,6 +116,13 @@ class MobileTask:
     asset_ids: list[str] = field(default_factory=list)          # 本次任务关联的执行标的物
     liabilities: list[dict[str, Any]] = field(default_factory=list)  # 多被执行人责任关系（LiabilityRelation.to_dict）
     unknown_fund_amount: str = "0"                              # 来源/归属尚未明确的到位款
+    # ---- 第三阶段新增 ----
+    fund_sources: list[dict[str, Any]] = field(default_factory=list)  # 逐笔资金来源明细（FundSource.to_dict）
+    # ---- 第四阶段新增 ----
+    common_fund_verified: bool = False                          # 单笔普通到账款是否已人工核实（不得因单被执行人自动为 True）
+    common_fund_verification: dict[str, Any] = field(default_factory=dict)  # {actor, at, note, amount, debtor, source_name}
+    common_fund_source_name: str = ""                           # 单笔普通到账具体来源说明（如银行扣划、主动履行）
+    entry_mode: str = "full"                                    # 入口模式：quick（快速计算）/ full（完整计算）
 
     # ---------- 展示 ----------
     @property
@@ -159,6 +191,11 @@ class MobileTask:
             "asset_ids": list(self.asset_ids),
             "liabilities": [dict(x) for x in (self.liabilities or [])],
             "unknown_fund_amount": str(self.unknown_fund_amount or "0"),
+            "fund_sources": [dict(x) for x in (self.fund_sources or [])],
+            "common_fund_verified": bool(self.common_fund_verified),
+            "common_fund_verification": dict(self.common_fund_verification or {}),
+            "common_fund_source_name": self.common_fund_source_name or "",
+            "entry_mode": self.entry_mode if self.entry_mode in ("quick", "full") else "full",
         }
 
     @classmethod
@@ -167,6 +204,7 @@ class MobileTask:
         for key, value in (data.get("facts") or {}).items():
             if key in facts and value in (FACT_UNKNOWN, FACT_YES, FACT_NO):
                 facts[key] = value
+        mode_raw = data.get("entry_mode", "full")
         return cls(
             id=data["id"],
             name=data.get("name", ""),
@@ -176,7 +214,7 @@ class MobileTask:
             execution_fee=str(data.get("execution_fee", "0")),
             other_fees=str(data.get("other_fees", "0")),
             mode=data.get("mode", "proportional"),
-            basis=data.get("basis", "principal"),
+            basis=data.get("basis", "money_debt"),
             fee_case_no=data.get("fee_case_no", ""),
             fee_offsets=bool(data.get("fee_offsets", False)),
             priority_first=bool(data.get("priority_first", True)),
@@ -192,4 +230,9 @@ class MobileTask:
             asset_ids=list(data.get("asset_ids") or []),
             liabilities=[dict(x) for x in (data.get("liabilities") or []) if isinstance(x, dict)],
             unknown_fund_amount=str(data.get("unknown_fund_amount", "0") or "0"),
+            fund_sources=[dict(x) for x in (data.get("fund_sources") or []) if isinstance(x, dict)],
+            common_fund_verified=bool(data.get("common_fund_verified", False)),
+            common_fund_verification=dict(data.get("common_fund_verification") or {}),
+            common_fund_source_name=str(data.get("common_fund_source_name", "") or ""),
+            entry_mode=mode_raw if mode_raw in ("quick", "full") else "full",
         )

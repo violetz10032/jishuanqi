@@ -13,6 +13,7 @@ on:
       - "feat/**"
     paths:
       - "app/**"
+      - "assets/**"
       - "main.py"
       - "buildozer.spec"
       - ".github/workflows/android.yml"
@@ -34,7 +35,7 @@ jobs:
       - name: Run automated tests
         run: |
           python -m pip install --upgrade pip
-          pip install pytest openpyxl python-docx reportlab pycryptodome cryptography fpdf2 fonttools pypdf
+          pip install pytest openpyxl python-docx reportlab pycryptodome cryptography fpdf2 fonttools pypdf pillow
           pytest -q -k "not test_ui_logic"
 
       - name: Install Buildozer system dependencies
@@ -86,12 +87,73 @@ jobs:
         run: |
           yes | buildozer -v android debug
 
-      - name: Show APK files
-        run: ls -lh bin/ || true
+      - name: Prepare build metadata
+        id: meta
+        run: |
+          APP_VER=$(python3 -c 'import re, pathlib; m = re.search(r"^version\s*=\s*(\S+)", pathlib.Path("buildozer.spec").read_text(encoding="utf-8"), re.M); print(m.group(1) if m else "0.0.0")')
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u +%Y%m%d)"
+          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Build metadata: v${APP_VER} (${BUILD_DATE}, ${SHORT_SHA})"
+
+      - name: Verify APK files and packaged launcher icons
+        run: |
+          ls -lh bin/ || true
+          python - <<'PY'
+          import io
+          import os
+          import pathlib
+          import zipfile
+          from PIL import Image
+
+          apks = sorted(pathlib.Path("bin").glob("*.apk"))
+          assert apks, "未找到构建产出的 APK"
+          apk_path = apks[0]
+          print("Inspecting APK:", apk_path)
+          with zipfile.ZipFile(apk_path) as zf:
+              names = set(zf.namelist())
+              required = [
+                  "res/mipmap/icon.png",
+                  "res/mipmap/icon_foreground.png",
+                  "res/mipmap/icon_background.png",
+                  "res/mipmap/icon_monochrome.png",
+                  "res/mipmap-anydpi-v26/icon.xml",
+                  "res/mipmap-anydpi-v33/icon.xml",
+              ]
+              for entry in required:
+                  assert entry in names, f"APK 缺少桌面图标资源: {entry}"
+              # 校验主图标尺寸与蓝色主色调，确认并非 Kivy 默认灰白 128x128 图标
+              legacy_im = Image.open(io.BytesIO(zf.read("res/mipmap/icon.png"))).convert("RGBA")
+              fg_im = Image.open(io.BytesIO(zf.read("res/mipmap/icon_foreground.png"))).convert("RGBA")
+              bg_im = Image.open(io.BytesIO(zf.read("res/mipmap/icon_background.png"))).convert("RGB")
+              mono_im = Image.open(io.BytesIO(zf.read("res/mipmap/icon_monochrome.png"))).convert("RGBA")
+              print("legacy:", legacy_im.size, "fg:", fg_im.size, "bg:", bg_im.size, "mono:", mono_im.size)
+              assert legacy_im.size == (512, 512), f"期望 legacy 512x512，实际 {legacy_im.size}"
+              assert fg_im.size == (512, 512) and bg_im.size == (512, 512) and mono_im.size == (512, 512)
+              # 背景应为宝蓝色（B 明显大于 R）
+              r, g, b = bg_im.getpixel((256, 256))
+              assert b > r + 80, f"Adaptive 背景色异常，非蓝金色基准: RGB=({r},{g},{b})"
+              print("APK_LAUNCHER_ICONS_VERIFIED_OK")
+
+          ver = os.environ["APP_VER"]
+          bdate = os.environ["BUILD_DATE"]
+          sha = os.environ["SHORT_SHA"]
+          renamed = apk_path.with_name(f"execfund-v{ver}-{bdate}-{sha}-arm64-v8a-debug.apk")
+          if apk_path != renamed:
+              apk_path.rename(renamed)
+          print("Final APK:", renamed)
+          PY
+          ls -lh bin/
+        env:
+          APP_VER: ${{ steps.meta.outputs.version }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: execfund-android-apk
+          name: execfund-android-apk-v${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
           path: bin/*.apk
           if-no-files-found: error

@@ -178,11 +178,16 @@ def test_docx_lite_fallback_produces_valid_docx(session, tmp_path):
         names = zf.namelist()
         xml = zf.read("word/document.xml").decode("utf-8")
     assert "word/document.xml" in names
+    assert "word/footer1.xml" in names
     assert "[Content_Types].xml" in names
     assert "执行财产分配方案" in xml
     assert "分配明细表" in xml
     assert "分配法律依据" in xml
-    assert c.workflow.snapshot["payload_hash"] in xml
+    assert c.workflow.snapshot["payload_hash"] not in xml
+    minutes_out = build_docx(c.workflow.snapshot, tmp_path / "minutes.docx", debtor="李四", kind="minutes")
+    with ZipFile(minutes_out) as zf:
+        m_xml = zf.read("word/document.xml").decode("utf-8")
+    assert c.workflow.snapshot["payload_hash"] in m_xml
 
 
 def test_mobile_new_case_ids_unique_after_delete_and_export_minutes(session, tmp_path):

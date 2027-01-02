@@ -31,8 +31,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import (
+    LENDING_TYPE_LABELS,
     PRIORITY_LABELS,
     Claim,
+    ExclusionPeriod,
     Payment,
     Priority,
     RateSegment,
@@ -182,7 +184,7 @@ class ChangePassphraseDialog(QDialog):
 class ClaimDialog(QDialog):
     """录入 / 编辑一条债权。"""
 
-    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注"]
+    SEG_HEADERS = ["起始日", "截止日(可空)", "年利率%", "LPR倍数", "LPR加点%", "LPR期限(1y/5y)", "备注", "连续违约金(是/否)"]
     PAY_HEADERS = ["日期", "金额", "方式", "备注"]
 
     def __init__(self, claim: Claim | None = None, case_id: str = "", parent: QWidget | None = None) -> None:
@@ -234,15 +236,53 @@ class ClaimDialog(QDialog):
         row.addWidget(QLabel("判决确定固定利息")); row.addWidget(self.ed_fixed)
         form.addRow("金额构成：", self._wrap(row))
 
+        row_pen = QHBoxLayout()
+        self.ed_fixed_penalty = QLineEdit("0")
+        self.ed_fixed_penalty.setToolTip("内部办案参考（第20条）：固定数额违约金计入加倍部分债务利息基数")
+        self.ed_cont_penalty = QLineEdit("0")
+        self.ed_cont_penalty.setToolTip("内部办案参考（第20条）：按比率连续计算的违约金已核算额，不计入加倍部分债务利息基数")
+        row_pen.addWidget(QLabel("固定违约金")); row_pen.addWidget(self.ed_fixed_penalty)
+        row_pen.addWidget(QLabel("连续违约金(已核算)")); row_pen.addWidget(self.ed_cont_penalty)
+        form.addRow("违约金(参考)：", self._wrap(row_pen))
+
         row2 = QHBoxLayout()
         self.ed_istart = QLineEdit()
         self.ed_istart.setPlaceholderText("YYYY-MM-DD，如 2024-05-12")
         self.ed_istart.setToolTip("一般利息起算日，通常为判决生效日或履行期限届满次日，必填")
         self.ed_iend = QLineEdit()
         self.ed_iend.setPlaceholderText("留空表示计至截止日")
+        self.ed_stop_date = QLineEdit()
+        self.ed_stop_date.setPlaceholderText("YYYY-MM-DD（自该日起停息，不含当日）")
+        self.ed_stop_date.setToolTip("全部利息停止日：不含当日，自该日起停止计算一般利息与加倍利息")
         row2.addWidget(QLabel("一般利息起算日")); row2.addWidget(self.ed_istart)
         row2.addWidget(QLabel("一般利息止算日")); row2.addWidget(self.ed_iend)
         form.addRow("计息期间：", self._wrap(row2))
+        form.addRow("全部利息停止日：", self.ed_stop_date)
+        row_g = QHBoxLayout()
+        self.chk_guarantee = QCheckBox("属担保债务（内部参考：主债务人破产受理后停息）")
+        self.ed_pd_bk_date = QLineEdit()
+        self.ed_pd_bk_date.setPlaceholderText("主债务人破产受理日 YYYY-MM-DD（不含当日）")
+        row_g.addWidget(self.chk_guarantee); row_g.addWidget(self.ed_pd_bk_date)
+        form.addRow("担保破产停息：", self._wrap(row_g))
+
+        row_cap = QHBoxLayout()
+        self.cb_lending_type = QComboBox()
+        for key, label in LENDING_TYPE_LABELS.items():
+            self.cb_lending_type.addItem(label, key)
+        self.ed_cap_rate = QLineEdit()
+        self.ed_cap_rate.setPlaceholderText("上限年利率%（如 24）")
+        self.cb_cap_day_basis = QComboBox()
+        self.cb_cap_day_basis.addItem("沿用全局", None)
+        self.cb_cap_day_basis.addItem("365日", 365)
+        self.cb_cap_day_basis.addItem("360日", 360)
+        cap_tip = "内部办案参考：一般利息+加倍利息超上限部分不计加倍利息（不调减一般利息），不得作为法律依据写入分配方案"
+        self.cb_lending_type.setToolTip(cap_tip)
+        self.ed_cap_rate.setToolTip(cap_tip)
+        self.cb_cap_day_basis.setToolTip(cap_tip)
+        row_cap.addWidget(self.cb_lending_type)
+        row_cap.addWidget(self.ed_cap_rate)
+        row_cap.addWidget(self.cb_cap_day_basis)
+        form.addRow("借贷利率上限：", self._wrap(row_cap))
 
         self.cb_base_fixed = QCheckBox("以判决本金固定为计息基数（不随清偿减少）")
         form.addRow("", self.cb_base_fixed)
@@ -261,6 +301,7 @@ class ClaimDialog(QDialog):
             "LPR 加点，填百分点数，如 3.5 表示 LPR+3.5%",
             "LPR 品种：1y 一年期 / 5y 五年期以上",
             "备注，如「判决主文第一项」",
+            "内部办案参考：填「是」表示按比率连续计算的违约金，不计入加倍利息基数",
         ]
         for col, text in enumerate(seg_tips):
             self.tb_seg.horizontalHeaderItem(col).setToolTip(text)
@@ -274,6 +315,22 @@ class ClaimDialog(QDialog):
         seg_btns.addWidget(btn_add_seg); seg_btns.addWidget(btn_del_seg); seg_btns.addStretch(1)
         seg_layout.addLayout(seg_btns)
         root.addWidget(seg_box)
+
+        # ---- 加倍利息排除区间 ----
+        ex_box = QGroupBox("加倍利息排除区间（闭区间，法释〔2014〕8号第3条：非因被执行人申请的中止、暂缓执行期间等）")
+        ex_layout = QVBoxLayout(ex_box)
+        self.tb_ex = QTableWidget(0, 3)
+        self.tb_ex.setHorizontalHeaderLabels(["起始日", "截止日", "原因"])
+        self.tb_ex.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        ex_layout.addWidget(self.tb_ex)
+        ex_btns = QHBoxLayout()
+        btn_add_ex = QPushButton("增加排除区间")
+        btn_del_ex = QPushButton("删除选中区间")
+        btn_add_ex.clicked.connect(lambda: self.tb_ex.insertRow(self.tb_ex.rowCount()))
+        btn_del_ex.clicked.connect(lambda: self._remove_row(self.tb_ex))
+        ex_btns.addWidget(btn_add_ex); ex_btns.addWidget(btn_del_ex); ex_btns.addStretch(1)
+        ex_layout.addLayout(ex_btns)
+        root.addWidget(ex_box)
 
         # ---- 清偿记录 ----
         pay_box = QGroupBox("历史清偿记录（含分次扣划）")
@@ -324,6 +381,8 @@ class ClaimDialog(QDialog):
         prow2.addWidget(self.cb_registered)
         prow2.addWidget(QLabel("人工指定顺位")); prow2.addWidget(self.sp_rank); prow2.addStretch(1)
         pf.addRow("", self._wrap(prow2))
+        self.cb_overdue_unclaimed = QCheckBox("已知优先权人逾期未申请（内部参考：份额预留、不列为发放）")
+        pf.addRow("", self.cb_overdue_unclaimed)
         root.addWidget(pri_box)
 
         self.ed_note = QTextEdit()
@@ -363,8 +422,27 @@ class ClaimDialog(QDialog):
         self.ed_principal.setText(str(claim.principal))
         self.ed_costs.setText(str(claim.court_costs))
         self.ed_fixed.setText(str(claim.fixed_interest))
+        self.ed_fixed_penalty.setText(str(claim.fixed_penalty))
+        self.ed_cont_penalty.setText(str(claim.continuous_penalty))
         self.ed_istart.setText(claim.interest_start.isoformat() if claim.interest_start else "")
         self.ed_iend.setText(claim.interest_end.isoformat() if claim.interest_end else "")
+        self.ed_stop_date.setText(claim.interest_stop_date.isoformat() if claim.interest_stop_date else "")
+        self.chk_guarantee.setChecked(bool(claim.is_guarantee_claim))
+        self.ed_pd_bk_date.setText(
+            claim.principal_debtor_bankruptcy_date.isoformat() if claim.principal_debtor_bankruptcy_date else ""
+        )
+        lt_idx = self.cb_lending_type.findData(claim.lending_type)
+        if lt_idx >= 0:
+            self.cb_lending_type.setCurrentIndex(lt_idx)
+        if claim.interest_cap_annual_rate is not None:
+            pct = format(claim.interest_cap_annual_rate * Decimal("100"), "f")
+            pct = pct.rstrip("0").rstrip(".") if "." in pct else pct
+            self.ed_cap_rate.setText(pct)
+        else:
+            self.ed_cap_rate.setText("")
+        cb_idx = self.cb_cap_day_basis.findData(claim.interest_cap_day_basis)
+        if cb_idx >= 0:
+            self.cb_cap_day_basis.setCurrentIndex(cb_idx)
         self.cb_base_fixed.setChecked(claim.interest_base_fixed)
 
         for seg in claim.rate_segments:
@@ -377,6 +455,14 @@ class ClaimDialog(QDialog):
             self.tb_seg.setItem(r, 4, QTableWidgetItem(f"{seg.lpr_plus * 100}" if seg.lpr_plus is not None else ""))
             self.tb_seg.setItem(r, 5, QTableWidgetItem(seg.lpr_term or "1y"))
             self.tb_seg.setItem(r, 6, QTableWidgetItem(seg.label))
+            self.tb_seg.setItem(r, 7, QTableWidgetItem("是" if seg.is_continuous_penalty else "否"))
+
+        for ex in claim.double_exclusions:
+            r = self.tb_ex.rowCount()
+            self.tb_ex.insertRow(r)
+            self.tb_ex.setItem(r, 0, QTableWidgetItem(ex.start.isoformat()))
+            self.tb_ex.setItem(r, 1, QTableWidgetItem(ex.end.isoformat()))
+            self.tb_ex.setItem(r, 2, QTableWidgetItem(ex.reason))
 
         for pay in claim.payments:
             r = self.tb_pay.rowCount()
@@ -392,6 +478,7 @@ class ClaimDialog(QDialog):
         self.ed_secured.setText(str(claim.priority.secured_amount) if claim.priority.secured_amount is not None else "")
         self.ed_subject.setText(claim.priority.subject)
         self.cb_registered.setChecked(bool(claim.priority.registered))
+        self.cb_overdue_unclaimed.setChecked(bool(claim.priority.overdue_unclaimed))
         if claim.priority.rank is not None:
             self.sp_rank.setValue(claim.priority.rank)
         self.ed_note.setPlainText(claim.note)
@@ -403,7 +490,7 @@ class ClaimDialog(QDialog):
 
         segments: list[RateSegment] = []
         for r in range(self.tb_seg.rowCount()):
-            cells = [self._cell(self.tb_seg, r, c) for c in range(7)]
+            cells = [self._cell(self.tb_seg, r, c) for c in range(8)]
             if not any(cells):
                 continue
             start = parse_date(cells[0], "分段起始日")
@@ -421,6 +508,7 @@ class ClaimDialog(QDialog):
             filled = [x for x in (annual, mult, plus) if x is not None]
             if len(filled) != 1:
                 raise ValueError(f"第 {r + 1} 行分段必须且只能填写年利率 / LPR倍数 / LPR加点 中的一项")
+            is_cont_pen = cells[7] in ("是", "1", "true", "True", "yes", "Y")
             segments.append(
                 RateSegment(
                     start=start,
@@ -430,8 +518,20 @@ class ClaimDialog(QDialog):
                     lpr_plus=plus,
                     lpr_term=lpr_term,
                     label=cells[6],
+                    is_continuous_penalty=is_cont_pen,
                 )
             )
+
+        double_exclusions: list[ExclusionPeriod] = []
+        for r in range(self.tb_ex.rowCount()):
+            cells = [self._cell(self.tb_ex, r, c) for c in range(3)]
+            if not any(cells):
+                continue
+            ex_start = parse_date(cells[0], "排除起始日")
+            ex_end = parse_date(cells[1], "排除截止日")
+            if ex_start is None or ex_end is None:
+                raise ValueError(f"第 {r + 1} 行排除区间缺少起始日或截止日")
+            double_exclusions.append(ExclusionPeriod(start=ex_start, end=ex_end, reason=cells[2]))
 
         payments: list[Payment] = []
         for r in range(self.tb_pay.rowCount()):
@@ -446,12 +546,22 @@ class ClaimDialog(QDialog):
 
         priority_type = self.cb_priority.currentData()
         rank_text = self.sp_rank.value()
+        old_p = self._claim.priority if self._claim else None
         priority = Priority(
             type=priority_type,
             secured_amount=parse_money(self.ed_secured.text(), "优先受偿限额") if self.ed_secured.text().strip() else None,
             subject=self.ed_subject.text().strip(),
             registered=self.cb_registered.isChecked() or None,
             rank=int(rank_text) if rank_text else None,
+            note=old_p.note if old_p else "",
+            asset_id=old_p.asset_id if old_p else "",
+            registration_date=old_p.registration_date if old_p else None,
+            scope=old_p.scope if old_p else "",
+            verified=old_p.verified if old_p else False,
+            verification=dict(old_p.verification) if old_p else {},
+            holder=old_p.holder if old_p else "",
+            third_party_security=old_p.third_party_security if old_p else False,
+            overdue_unclaimed=self.cb_overdue_unclaimed.isChecked(),
         )
 
         return Claim(
@@ -460,6 +570,8 @@ class ClaimDialog(QDialog):
             principal=parse_money(self.ed_principal.text(), "判决本金"),
             court_costs=parse_money(self.ed_costs.text(), "诉讼费等费用"),
             fixed_interest=parse_money(self.ed_fixed.text(), "判决确定固定利息"),
+            fixed_penalty=parse_money(self.ed_fixed_penalty.text(), "固定违约金"),
+            continuous_penalty=parse_money(self.ed_cont_penalty.text(), "连续违约金"),
             rate_segments=segments,
             interest_start=parse_date(self.ed_istart.text(), "一般利息起算日"),
             interest_end=parse_date(self.ed_iend.text(), "一般利息止算日"),
@@ -467,6 +579,13 @@ class ClaimDialog(QDialog):
             priority=priority,
             note=self.ed_note.toPlainText().strip(),
             interest_base_fixed=self.cb_base_fixed.isChecked(),
+            double_exclusions=double_exclusions,
+            interest_stop_date=parse_date(self.ed_stop_date.text(), "全部利息停止日"),
+            is_guarantee_claim=self.chk_guarantee.isChecked(),
+            principal_debtor_bankruptcy_date=parse_date(self.ed_pd_bk_date.text(), "主债务人破产受理日"),
+            lending_type=self.cb_lending_type.currentData() or "",
+            interest_cap_annual_rate=parse_rate_percent(self.ed_cap_rate.text(), "利率上限年利率"),
+            interest_cap_day_basis=self.cb_cap_day_basis.currentData(),
         )
 
     @staticmethod

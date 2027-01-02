@@ -183,7 +183,11 @@ def main() -> int:
         item = next(it for t in tasks for it in t["items"] if not it["confirmed"])
         app.toggle_rule_item(tasks[0]["rule_id"], item["item"], True)
     assert not [t for t in c.rule_tasks() if t["status"] == "applicable"], "规则确认未收敛"
-    print("[9] 复核页规则逐项确认 OK，剩余阻断：", c.review_blockers())
+    if c.needs_common_fund_verification():
+        review_screen.ids.review_actor.text = "冒烟复核人"
+        review_screen.ids.fund_source_desc.text = "案款专户到账"
+        app.verify_common_fund_now()
+    print("[9] 复核页规则与资金逐项确认 OK，剩余阻断：", c.review_blockers())
 
     # 9. 草稿导出（阻断未清或未签署时）与正式导出
     app.goto_task_export()

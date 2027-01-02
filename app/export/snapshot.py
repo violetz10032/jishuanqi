@@ -174,6 +174,30 @@ def validate_consistency(snapshot: dict[str, Any]) -> list[str]:
             errors.append(f"债权 {line.get('claim_id')} 分配后剩余额不一致")
         if after < ZERO:
             errors.append(f"债权 {line.get('claim_id')} 分配后剩余额为负")
+        reserved = _q(_dec(line.get("reserved_amount")))
+        if reserved < ZERO or reserved > total:
+            errors.append(f"债权 {line.get('claim_id')} 预留金额超出有效范围（{reserved} / 分配额 {total}）")
+        if "disbursed_amount" in line and _q(_dec(line.get("disbursed_amount"))) != _q(total - reserved):
+            errors.append(
+                f"债权 {line.get('claim_id')} 本次发放金额不一致：记录 {line.get('disbursed_amount')}，应为 {_q(total - reserved)}"
+            )
+
+    sum_reserved = _q(sum((_dec(l.get("reserved_amount")) for l in lines), ZERO))
+    if "reserved_total" in dist and _q(_dec(dist.get("reserved_total"))) != sum_reserved:
+        errors.append(f"预留合计不一致：快照 {dist.get('reserved_total')}，明细合计 {sum_reserved}")
+    if "disbursed_total" in dist and _q(_dec(dist.get("disbursed_total"))) != _q(allocated - sum_reserved):
+        errors.append(
+            f"本次发放合计不一致：快照 {dist.get('disbursed_total')}，应为 {_q(allocated - sum_reserved)}"
+        )
+
+    sum_before = _q(sum((_dec(l.get("remaining_before")) for l in lines), ZERO))
+    sum_offset = _q(sum((_dec(l.get("fee_offset")) for l in lines), ZERO))
+    sum_after = _q(sum((_dec(l.get("remaining_after")) for l in lines), ZERO))
+    if sum_before != _q(sum_offset + allocated + sum_after):
+        errors.append(
+            f"债权余额未闭合：分配前 {sum_before} ≠ 冲抵 {sum_offset} + 已分配 {allocated} + 分配后 {sum_after}"
+        )
+
     if dist.get("asset_mode"):
         rec = dist.get("reconciliation") or {}
         delta = _q(_dec(rec.get("delta")))
@@ -187,15 +211,52 @@ def validate_consistency(snapshot: dict[str, Any]) -> list[str]:
             + _dec(rec.get("unknown_source_amount"))
             + _dec(rec.get("unattributed_total"))
         )
-        if recomposed != _q(_dec(rec.get("gross_funds"))):
+        gross_funds = _q(_dec(rec.get("gross_funds")))
+        if recomposed != gross_funds:
             errors.append("资金去向合计与资金总额不一致")
+        asset_results = dist.get("asset_results") or []
+        asset_gross_sum = _q(sum((_dec(a.get("gross_received")) for a in asset_results), ZERO))
+        asset_exp_sum = _q(sum((_dec(a.get("expense_total")) for a in asset_results), ZERO))
+        net_sum = _q(sum((_dec(a.get("net_proceeds")) for a in asset_results), ZERO))
+        if _q(asset_gross_sum - asset_exp_sum) != net_sum:
+            errors.append(f"标的物净处置款不一致：到账 {asset_gross_sum} − 费用 {asset_exp_sum} ≠ 净额 {net_sum}")
+        if asset_gross_sum != _q(_dec(rec.get("asset_gross"))):
+            errors.append(f"标的物到账合计不一致：明细 {asset_gross_sum}，汇总 {rec.get('asset_gross')}")
+        funds = snapshot.get("funds") or []
+        common_sum = _q(sum((_dec(f.get("amount")) for f in funds if f.get("source_type") == "common"), ZERO))
+        unknown_sum = _q(sum((_dec(f.get("amount")) for f in funds if f.get("source_type") == "unknown"), ZERO))
+        if "common_gross" in rec and common_sum != _q(_dec(rec.get("common_gross"))):
+            errors.append(f"普通到账款合计不一致：明细 {common_sum}，汇总 {rec.get('common_gross')}")
+        if unknown_sum != _q(_dec(rec.get("unknown_source_amount"))):
+            errors.append(f"来源不明款合计不一致：明细 {unknown_sum}，汇总 {rec.get('unknown_source_amount')}")
+        if _q(asset_gross_sum + common_sum + unknown_sum) != gross_funds:
+            errors.append(
+                f"资金来源合计与资金总额不一致：标的物 {asset_gross_sum} + 普通 {common_sum} + 不明 {unknown_sum} ≠ 总额 {gross_funds}"
+            )
+        if _q(_dec(rec.get("allocated_total"))) != allocated:
+            errors.append("汇总已分配金额与分配明细合计不一致")
+        if _q(_dec(rec.get("distributable"))) != distributable:
+            errors.append("汇总可分配金额与分配结果不一致")
+        if _q(_dec(rec.get("unallocated"))) != unallocated:
+            errors.append("汇总未分配余额与分配结果不一致")
+        prio_lines = _q(sum((_dec(l.get("priority_amount")) for l in lines), ZERO))
+        prio_assets = _q(sum((_dec(a.get("priority_paid_total")) for a in asset_results), ZERO))
+        if prio_lines != prio_assets or prio_lines != _q(_dec(rec.get("priority_paid"))):
+            errors.append(f"优先受偿合计不一致：债权行 {prio_lines}，标的物 {prio_assets}，汇总 {rec.get('priority_paid')}")
         asset_sum = _q(
             sum(
-                (_dec(a.get("priority_paid_total")) + _dec(a.get("remainder")) for a in dist.get("asset_results") or []),
+                (_dec(a.get("priority_paid_total")) + _dec(a.get("remainder")) for a in asset_results),
                 ZERO,
             )
         )
-        net_sum = _q(sum((_dec(a.get("net_proceeds")) for a in dist.get("asset_results") or []), ZERO))
         if asset_sum != net_sum:
             errors.append(f"标的物净处置款去向不一致：净额 {net_sum}，优先受偿+剩余 {asset_sum}")
+    else:
+        funds = snapshot.get("funds") or []
+        common_funds = [f for f in funds if f.get("source_type") == "common" and _dec(f.get("amount")) > ZERO]
+        if common_funds:
+            common_sum = _q(sum((_dec(f.get("amount")) for f in common_funds), ZERO))
+            req_amount = _q(_dec((dist.get("request") or {}).get("amount")))
+            if common_sum != req_amount:
+                errors.append(f"资金来源合计与到位款项不一致：来源明细 {common_sum}，到位款项 {req_amount}")
     return errors

@@ -34,6 +34,7 @@ BUCKET_LABELS = {
     "cost": "实现债权费用",
     "general_interest": "一般债务利息",
     "principal": "本金",
+    "principal_and_interest": "本息并还（按未清偿比例）",
     "double_interest": "加倍部分债务利息",
 }
 
@@ -81,6 +82,7 @@ def run_workflow(
     assets: list | None = None,
     liabilities: list | None = None,
     funds: list | None = None,
+    use_asset_engine: bool | None = None,
 ) -> WorkflowResult:
     confirmations = confirmations or {}
     params = params or EngineParams()
@@ -98,13 +100,14 @@ def run_workflow(
     if request is not None:
         if not request.rank_map:
             request.rank_map = {item["type"]: int(item.get("rank", 100)) for item in rule_set.priority_order}
+        engine_funds = fund_list if use_asset_engine is not False else []
         distribution = distribute(
             results,
             request,
             rank_of=rule_set.priority_rank,
             assets=asset_list,
             relations=relation_list,
-            pool_sources=fund_list,
+            pool_sources=engine_funds,
         )
 
     debtors: list[str] = []
@@ -113,10 +116,18 @@ def run_workflow(
         if name and name not in debtors:
             debtors.append(name)
     for a in asset_list:
+        if (
+            getattr(a, "ownership_type", "") == "third_party"
+            and getattr(a, "verified", False)
+            and getattr(a, "share_confirmed", False)
+        ):
+            continue
         name = (getattr(a, "debtor", "") or "").strip()
         if name and name not in debtors:
             debtors.append(name)
     for f in fund_list:
+        if getattr(f, "source_type", "") == "unknown":
+            continue
         name = (getattr(f, "debtor", "") or "").strip()
         if name and name not in debtors:
             debtors.append(name)
@@ -128,6 +139,12 @@ def run_workflow(
         for seg in claim.rate_segments
     )
 
+    debtor_types: list[str] = []
+    for c in cases:
+        dt = (getattr(c, "debtor_type", "") or "").strip()
+        if dt and dt not in debtor_types:
+            debtor_types.append(dt)
+
     key_facts = {item["field"]: facts.get(item["field"]) for item in KEY_FACTS}
     review = run_review(
         results,
@@ -138,6 +155,7 @@ def run_workflow(
             "lpr_used": lpr_used,
             "params": params.to_dict(),
             "debtors": debtors,
+            "debtor_types": debtor_types,
         },
         key_facts=key_facts,
         cases=cases,
@@ -177,6 +195,20 @@ def run_workflow(
     )
 
 
+class ExportPaths(dict):
+    """导出文件路径表；warnings 记录未能生成的可选材料及原因。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.warnings: list[str] = []
+
+
+def _safe_file_stem(text: str, fallback: str = "执行案件") -> str:
+    cleaned = "".join(ch for ch in str(text or "").strip() if ch not in '\\/:*?"<>|\r\n\t')
+    cleaned = cleaned.strip(" .-_")
+    return cleaned[:24] or fallback
+
+
 def write_reports(
     snapshot: dict[str, Any],
     out_dir: str | Path,
@@ -185,37 +217,53 @@ def write_reports(
     prefix: str = "",
     court: str = "",
 ) -> dict[str, Path]:
-    """按同一份快照生成 Word（方案+笔录）、Excel、PDF。"""
+    """按同一份快照生成当事人正式文书（分配方案 Word、送达及意见确认书 Word、核算明细表 Excel、PDF）及内部存档评议笔录。"""
     from .export.docx_lite import build_docx
-    from .export.word_export import DOCX_AVAILABLE, export_minutes, export_word
+    from .export.word_export import DOCX_AVAILABLE, export_minutes, export_receipt, export_word
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    base = prefix or snapshot.get("snapshot_id", "snapshot")
+    is_draft = bool(snapshot.get("draft"))
+    cases = snapshot.get("cases") or []
+    debtor_name = debtor or (cases[0].get("debtor", "") if cases else "")
+    cutoff_tag = str(snapshot.get("cutoff") or "").replace("-", "")
+    if prefix:
+        stem = prefix.rstrip("-")
+    else:
+        name_part = _safe_file_stem(debtor_name, "执行案件")
+        date_part = f"-{cutoff_tag}" if cutoff_tag else ""
+        stem = f"{'草稿-待复核-' if is_draft else ''}{name_part}{date_part}"
+
     court = court or (snapshot.get("meta") or {}).get("court", "")
-    word_path = out / f"{base}.docx"
-    minutes_path = out / f"{base}-评议笔录.docx"
+    word_path = out / f"{stem}-执行财产分配方案.docx"
+    receipt_path = out / f"{stem}-分配方案送达及意见确认书.docx"
+    minutes_path = out / f"{stem}-合议庭评议笔录（内部存档）.docx"
+    excel_path = out / f"{stem}-执行款核算明细表.xlsx"
     if DOCX_AVAILABLE:
         export_word(snapshot, word_path, court=court, debtor=debtor)
+        export_receipt(snapshot, receipt_path, court=court, debtor=debtor)
         export_minutes(snapshot, minutes_path, court=court, debtor=debtor)
     else:
-        build_docx(snapshot, word_path, debtor=debtor, court=court)
+        build_docx(snapshot, word_path, debtor=debtor, court=court, kind="plan")
+        build_docx(snapshot, receipt_path, debtor=debtor, court=court, kind="receipt")
         build_docx(snapshot, minutes_path, debtor=debtor, court=court, kind="minutes")
-    result = {
+    result = ExportPaths({
         "word": word_path,
+        "receipt": receipt_path,
+        "excel": export_excel(snapshot, excel_path),
         "minutes": minutes_path,
-        "excel": export_excel(snapshot, out / f"{base}.xlsx"),
-    }
-    # 安卓包不内置 reportlab（其配方依赖的下载源对 CI 不可用），此时用纯 Python
-    # 的 fpdf2 方案生成同一份快照的 PDF，保证手机端也能出齐 Word/Excel/PDF 三种材料。
+    })
+    # 安卓包不内置 reportlab，改用纯 Python 的 fpdf2。PDF 是可选材料：
+    # 缺库、缺中文字体或排版失败时保留已生成的 Word / Excel，并把原因告诉使用人。
+    pdf_path = out / f"{stem}-执行财产分配方案.pdf"
     try:
-        from .export.pdf_export import export_pdf
-    except ImportError:
         try:
-            from .export.pdf_lite import export_pdf_lite
+            from .export.pdf_export import export_pdf as make_pdf
         except ImportError:
-            return result
-        result["pdf"] = export_pdf_lite(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
-        return result
-    result["pdf"] = export_pdf(snapshot, out / f"{base}.pdf", debtor=debtor, court=court)
+            from .export.pdf_lite import export_pdf_lite as make_pdf
+        result["pdf"] = make_pdf(snapshot, pdf_path, debtor=debtor, court=court)
+    except Exception as exc:
+        pdf_path.unlink(missing_ok=True)
+        result.warnings.append(f"PDF 未生成（{type(exc).__name__}：{exc}）")
     return result
+

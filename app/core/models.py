@@ -143,6 +143,7 @@ class RateSegment:
     lpr_plus: Decimal | None = None
     lpr_term: str = "1y"
     label: str = ""
+    is_continuous_penalty: bool = False  # 按比率连续计算的违约金（内部办案参考：不计入加倍利息基数）
 
     def __post_init__(self) -> None:
         for name in ("annual_rate", "lpr_multiple", "lpr_plus"):
@@ -159,6 +160,7 @@ class RateSegment:
             raise ValueError(f"未知的 LPR 期限品种：{self.lpr_term}（仅支持 1y / 5y）")
         if self.end is not None and self.end < self.start:
             raise ValueError("利率分段截止日不能早于起始日")
+        self.is_continuous_penalty = bool(self.is_continuous_penalty)
 
     @property
     def mode(self) -> str:
@@ -186,6 +188,7 @@ class RateSegment:
             "lpr_plus": str(self.lpr_plus) if self.lpr_plus is not None else None,
             "lpr_term": self.lpr_term,
             "label": self.label,
+            "is_continuous_penalty": self.is_continuous_penalty,
         }
 
     @classmethod
@@ -198,6 +201,7 @@ class RateSegment:
             lpr_plus=_num(data["lpr_plus"]) if data.get("lpr_plus") else None,
             lpr_term=data.get("lpr_term") or "1y",
             label=data.get("label", ""),
+            is_continuous_penalty=bool(data.get("is_continuous_penalty", False)),
         )
 
 
@@ -245,10 +249,23 @@ FUND_SOURCE_LABELS = {
 }
 
 
+# ---- 执行款核实状态 ----
+FUND_VERIFY_VERIFIED = "verified"        # 已人工核实
+FUND_VERIFY_UNVERIFIED = "unverified"    # 待人工核实
+FUND_VERIFY_UNKNOWN = "unknown"          # 来源/归属不明
+
+FUND_VERIFY_LABELS = {
+    FUND_VERIFY_VERIFIED: "已核实",
+    FUND_VERIFY_UNVERIFIED: "待核实",
+    FUND_VERIFY_UNKNOWN: "来源/归属不明",
+}
+
+
 @dataclass
 class FundSource:
     """本次到位执行款的来源明细。
 
+    每笔资金至少记录：金额、来源、对应被执行人、对应执行标的物（如有）、核实状态。
     来源不明的款项不进入任何分配池，只计入"待核实"，并由复核阻断正式导出。
     """
 
@@ -258,6 +275,9 @@ class FundSource:
     asset_id: str = ""
     debtor: str = ""
     note: str = ""
+    source_name: str = ""
+    verified: bool = False
+    verification: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.source_type not in FUND_SOURCE_LABELS:
@@ -267,19 +287,39 @@ class FundSource:
             raise ValueError("执行款来源金额不能为负数")
         self.asset_id = (self.asset_id or "").strip()
         self.debtor = (self.debtor or "").strip()
+        self.source_name = (self.source_name or "").strip()
+        self.verification = dict(self.verification or {})
+        if self.source_type == FUND_SOURCE_UNKNOWN:
+            # 来源或归属不明的款项不得标记为已核实
+            self.verified = False
 
     @property
     def type_label(self) -> str:
         return FUND_SOURCE_LABELS.get(self.source_type, self.source_type)
+
+    @property
+    def verify_status(self) -> str:
+        if self.source_type == FUND_SOURCE_UNKNOWN:
+            return FUND_VERIFY_UNKNOWN
+        return FUND_VERIFY_VERIFIED if self.verified else FUND_VERIFY_UNVERIFIED
+
+    @property
+    def verify_status_label(self) -> str:
+        return FUND_VERIFY_LABELS.get(self.verify_status, self.verify_status)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "source_id": self.source_id,
             "source_type": self.source_type,
             "source_type_label": self.type_label,
+            "source_name": self.source_name,
             "amount": str(self.amount),
             "asset_id": self.asset_id,
             "debtor": self.debtor,
+            "verified": self.verified,
+            "verify_status": self.verify_status,
+            "verify_status_label": self.verify_status_label,
+            "verification": dict(self.verification),
             "note": self.note,
         }
 
@@ -292,6 +332,9 @@ class FundSource:
             asset_id=data.get("asset_id", ""),
             debtor=data.get("debtor", ""),
             note=data.get("note", ""),
+            source_name=data.get("source_name", ""),
+            verified=bool(data.get("verified", False)),
+            verification=dict(data.get("verification") or {}),
         )
 
 
@@ -314,6 +357,20 @@ class AssetExpense:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AssetExpense":
         return cls(name=data.get("name", ""), amount=_num(data.get("amount", "0")), note=data.get("note", ""))
+
+
+# ---- 标的物权属情形（共同财产 / 第三人担保不得自动推断）----
+ASSET_OWNER_DEBTOR = "debtor"             # 被执行人单独财产
+ASSET_OWNER_CO_OWNED = "co_owned"         # 共同财产 / 共有财产（须人工核实份额）
+ASSET_OWNER_THIRD_PARTY = "third_party"   # 第三人提供担保财产（须人工核实担保范围）
+ASSET_OWNER_UNKNOWN = "unknown"           # 权属不明（待核实）
+
+ASSET_OWNER_LABELS = {
+    ASSET_OWNER_DEBTOR: "被执行人单独财产",
+    ASSET_OWNER_CO_OWNED: "共同财产/共有财产（需核实份额）",
+    ASSET_OWNER_THIRD_PARTY: "第三人提供担保财产（需核实担保关系）",
+    ASSET_OWNER_UNKNOWN: "权属不明（待核实）",
+}
 
 
 @dataclass
@@ -343,6 +400,10 @@ class EnforcementAsset:
     verified: bool = False                        # 标的物及处置款信息是否经人工核对
     verification: dict[str, str] = field(default_factory=dict)
     note: str = ""
+    ownership_type: str = ASSET_OWNER_DEBTOR      # 权属情形：单独 / 共同财产 / 第三人担保 / 权属不明
+    owner_name: str = ""                          # 共有权人或第三人物保人名称
+    share_confirmed: bool = False                 # 共有份额或第三人担保关系是否经人工核实确认
+    ownership_note: str = ""                      # 权属及份额/担保核实说明
 
     def __post_init__(self) -> None:
         for name in ("appraisal_amount", "disposal_amount", "actual_received_amount"):
@@ -355,6 +416,11 @@ class EnforcementAsset:
             self.asset_type = ASSET_OTHER
         if self.status not in ASSET_STATUS_LABELS:
             self.status = ASSET_STATUS_UNKNOWN
+        if self.ownership_type not in ASSET_OWNER_LABELS:
+            self.ownership_type = ASSET_OWNER_UNKNOWN
+        self.debtor = (self.debtor or "").strip()
+        self.owner_name = (self.owner_name or "").strip()
+        self.ownership_note = (self.ownership_note or "").strip()
         self.execution_case_ids = list(self.execution_case_ids or [])
         self.expense_items = [
             item if isinstance(item, AssetExpense) else AssetExpense.from_dict(item)
@@ -368,6 +434,10 @@ class EnforcementAsset:
     @property
     def status_label(self) -> str:
         return ASSET_STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def ownership_label(self) -> str:
+        return ASSET_OWNER_LABELS.get(self.ownership_type, self.ownership_type)
 
     @property
     def expense_total(self) -> Decimal:
@@ -401,6 +471,11 @@ class EnforcementAsset:
             "verified": self.verified,
             "verification": dict(self.verification),
             "note": self.note,
+            "ownership_type": self.ownership_type,
+            "ownership_label": self.ownership_label,
+            "owner_name": self.owner_name,
+            "share_confirmed": self.share_confirmed,
+            "ownership_note": self.ownership_note,
         }
 
     @classmethod
@@ -424,6 +499,10 @@ class EnforcementAsset:
             verified=bool(data.get("verified", False)),
             verification=dict(data.get("verification") or {}),
             note=data.get("note", ""),
+            ownership_type=data.get("ownership_type", ASSET_OWNER_DEBTOR),
+            owner_name=data.get("owner_name", ""),
+            share_confirmed=bool(data.get("share_confirmed", False)),
+            ownership_note=data.get("ownership_note", ""),
         )
 
 
@@ -516,6 +595,9 @@ class Priority:
     scope: str = ""            # 权利范围（担保合同/判决主文确定的范围）
     verified: bool = False     # 优先权类型、标的物、顺位、登记及限额是否经人工核对
     verification: dict[str, str] = field(default_factory=dict)
+    holder: str = ""           # 优先权主体（留空默认与债权人一致；若不一致须人工核实）
+    third_party_security: bool = False  # 是否涉及第三人提供担保（不得自动推断，须人工核实）
+    overdue_unclaimed: bool = False     # 已知优先权人逾期未申请（内部办案参考：份额预留、不列为发放）
 
     def __post_init__(self) -> None:
         if self.secured_amount is not None:
@@ -524,6 +606,9 @@ class Priority:
                 raise ValueError("优先受偿限额不能为负数")
         self.asset_id = (self.asset_id or "").strip()
         self.scope = self.scope or ""
+        self.holder = (self.holder or "").strip()
+        self.third_party_security = bool(self.third_party_security)
+        self.overdue_unclaimed = bool(self.overdue_unclaimed)
         self.verification = dict(self.verification or {})
 
     @property
@@ -547,6 +632,9 @@ class Priority:
             "scope": self.scope,
             "verified": self.verified,
             "verification": dict(self.verification),
+            "holder": self.holder,
+            "third_party_security": self.third_party_security,
+            "overdue_unclaimed": self.overdue_unclaimed,
         }
 
     @classmethod
@@ -563,7 +651,53 @@ class Priority:
             scope=data.get("scope", ""),
             verified=bool(data.get("verified", False)),
             verification=dict(data.get("verification") or {}),
+            holder=data.get("holder", ""),
+            third_party_security=bool(data.get("third_party_security", False)),
+            overdue_unclaimed=bool(data.get("overdue_unclaimed", False)),
         )
+
+
+@dataclass
+class ExclusionPeriod:
+    """加倍部分债务利息排除区间（闭区间 [start, end]，法释〔2014〕8 号第 3 条）。"""
+
+    start: date
+    end: date
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.end < self.start:
+            raise ValueError("排除区间截止日不能早于起始日")
+        self.reason = (self.reason or "").strip()
+
+    def contains(self, day: date) -> bool:
+        return self.start <= day <= self.end
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ExclusionPeriod":
+        return cls(
+            start=date.fromisoformat(data["start"]),
+            end=date.fromisoformat(data["end"]),
+            reason=data.get("reason", ""),
+        )
+
+
+# ---- 借贷类型（内部办案参考：法〔执〕明传〔2026〕3号 第16条利率上限截断） ----
+LENDING_NONE = ""
+LENDING_PRIVATE = "private_lending"
+LENDING_FINANCIAL = "financial_loan"
+LENDING_TYPE_LABELS = {
+    LENDING_NONE: "不适用/普通案件",
+    LENDING_PRIVATE: "民间借贷",
+    LENDING_FINANCIAL: "金融借款",
+}
 
 
 @dataclass
@@ -583,10 +717,35 @@ class Claim:
     priority: Priority = field(default_factory=Priority)
     note: str = ""
     interest_base_fixed: bool = False
+    double_exclusions: list[ExclusionPeriod] = field(default_factory=list)
+    interest_stop_date: date | None = None  # 全部利息停止日（不含当日，自该日起停止计息）
+    is_guarantee_claim: bool = False        # 是否属担保债务（内部办案参考：主债务人破产受理后停息）
+    principal_debtor_bankruptcy_date: date | None = None  # 主债务人破产受理日（不含当日）
+    lending_type: str = LENDING_NONE        # 民间借贷 / 金融借款（内部办案参考：利率上限截断）
+    interest_cap_annual_rate: Decimal | None = None  # 一般利息+加倍利息年化上限（小数，如 0.24 表示 24%）
+    interest_cap_day_basis: int | None = None        # 上限折算日基数（None 沿用全局 / 360 / 365）
+    fixed_penalty: Decimal = Decimal("0")            # 固定数额违约金（内部办案参考：计入加倍利息基数）
+    continuous_penalty: Decimal = Decimal("0")       # 按比率连续计算的违约金已核算额（不计入加倍利息基数）
 
     def __post_init__(self) -> None:
-        for name in ("principal", "court_costs", "fixed_interest"):
-            setattr(self, name, _num(getattr(self, name)))
+        for name in ("principal", "court_costs", "fixed_interest", "fixed_penalty", "continuous_penalty"):
+            val = _num(getattr(self, name))
+            if name in ("fixed_penalty", "continuous_penalty") and val < 0:
+                raise ValueError("违约金金额不能为负数")
+            setattr(self, name, val)
+        self.double_exclusions = [
+            e if isinstance(e, ExclusionPeriod) else ExclusionPeriod.from_dict(e)
+            for e in (self.double_exclusions or [])
+        ]
+        self.lending_type = (self.lending_type or "").strip()
+        if self.lending_type not in LENDING_TYPE_LABELS:
+            raise ValueError(f"未知的借贷类型：{self.lending_type}")
+        if self.interest_cap_annual_rate is not None:
+            self.interest_cap_annual_rate = _num(self.interest_cap_annual_rate)
+            if self.interest_cap_annual_rate < 0:
+                raise ValueError("利率上限年利率不能为负数")
+        if self.interest_cap_day_basis not in (None, 360, 365):
+            raise ValueError(f"未知的上限折算日基数：{self.interest_cap_day_basis}（仅支持 360 / 365 或留空）")
 
     def sorted_payments(self) -> list[Payment]:
         return sorted(self.payments, key=lambda p: p.date)
@@ -606,10 +765,26 @@ class Claim:
             "priority": self.priority.to_dict(),
             "note": self.note,
             "interest_base_fixed": self.interest_base_fixed,
+            "double_exclusions": [e.to_dict() for e in self.double_exclusions],
+            "interest_stop_date": self.interest_stop_date.isoformat() if self.interest_stop_date else None,
+            "is_guarantee_claim": bool(self.is_guarantee_claim),
+            "principal_debtor_bankruptcy_date": (
+                self.principal_debtor_bankruptcy_date.isoformat() if self.principal_debtor_bankruptcy_date else None
+            ),
+            "lending_type": self.lending_type,
+            "interest_cap_annual_rate": (
+                str(self.interest_cap_annual_rate) if self.interest_cap_annual_rate is not None else None
+            ),
+            "interest_cap_day_basis": self.interest_cap_day_basis,
+            "fixed_penalty": str(self.fixed_penalty),
+            "continuous_penalty": str(self.continuous_penalty),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Claim":
+        cap_basis_raw = data.get("interest_cap_day_basis")
+        cap_basis = int(cap_basis_raw) if cap_basis_raw not in (None, "") else None
+        cap_rate_raw = data.get("interest_cap_annual_rate")
         return cls(
             id=data["id"],
             creditor=data.get("creditor", ""),
@@ -624,6 +799,19 @@ class Claim:
             priority=Priority.from_dict(data.get("priority") or {}),
             note=data.get("note", ""),
             interest_base_fixed=bool(data.get("interest_base_fixed", False)),
+            double_exclusions=[ExclusionPeriod.from_dict(e) for e in (data.get("double_exclusions") or [])],
+            interest_stop_date=date.fromisoformat(data["interest_stop_date"]) if data.get("interest_stop_date") else None,
+            is_guarantee_claim=bool(data.get("is_guarantee_claim", False)),
+            principal_debtor_bankruptcy_date=(
+                date.fromisoformat(data["principal_debtor_bankruptcy_date"])
+                if data.get("principal_debtor_bankruptcy_date")
+                else None
+            ),
+            lending_type=data.get("lending_type", LENDING_NONE) or LENDING_NONE,
+            interest_cap_annual_rate=_num(cap_rate_raw) if cap_rate_raw not in (None, "") else None,
+            interest_cap_day_basis=cap_basis,
+            fixed_penalty=_num(data.get("fixed_penalty", "0")),
+            continuous_penalty=_num(data.get("continuous_penalty", "0")),
         )
 
 
